@@ -1,0 +1,59 @@
+import { prisma } from "@/lib/prisma";
+
+export async function GET(request: Request) {
+  try {
+    const { searchParams } = new URL(request.url);
+    const tournamentId = searchParams.get("tournamentId");
+
+    if (!tournamentId) {
+      return Response.json(
+        { error: "Missing tournamentId" },
+        { status: 400 }
+      );
+    }
+
+    const teams = await prisma.team.findMany({
+      where: {
+        tournamentId,
+      },
+      orderBy: {
+        teamNumber: "asc",
+      },
+    });
+
+    return Response.json(teams);
+  } catch (error) {
+    return Response.json(
+      { error: "Failed to load teams" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+
+    if (!body.tournamentId || !body.teamNumber) {
+      return Response.json(
+        { error: "Missing tournamentId or teamNumber" },
+        { status: 400 }
+      );
+    }
+
+    const team = await prisma.team.create({
+      data: {
+        tournamentId: body.tournamentId,
+        teamNumber: String(body.teamNumber),
+        name: body.name || null,
+      },
+    });
+
+    return Response.json(team);
+  } catch (error) {
+    return Response.json(
+      { error: "Failed to create team" },
+      { status: 500 }
+    );
+  }
+}

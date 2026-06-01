@@ -1,0 +1,221 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+type Tournament = {
+  id: string;
+  name: string;
+  rounds: number;
+  format: string;
+};
+
+type Team = {
+  id: string;
+  teamNumber: string;
+  name: string | null;
+};
+
+type Pairing = {
+  id: string;
+  tournamentId: string;
+  roundNumber: number;
+  prosecutionId: string;
+  defenseId: string;
+  room: string | null;
+  prosecutionTeam: Team | null;
+  defenseTeam: Team | null;
+};
+
+type Ballot = {
+  id: string;
+  pairingId: string;
+  judgeName: string;
+  prosecutionTotal: number | null;
+  defenseTotal: number | null;
+  winnerTeamId: string | null;
+  margin: number | null;
+  createdAt: string;
+};
+
+export default function BallotReviewPage() {
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [ballots, setBallots] = useState<Ballot[]>([]);
+  const [message, setMessage] = useState("");
+
+  const pairingMap = useMemo(() => {
+    return new Map(pairings.map((pairing) => [pairing.id, pairing]));
+  }, [pairings]);
+
+  const filteredBallots = useMemo(() => {
+    const pairingIds = new Set(pairings.map((pairing) => pairing.id));
+
+    return ballots.filter((ballot) => pairingIds.has(ballot.pairingId));
+  }, [ballots, pairings]);
+
+  useEffect(() => {
+    async function loadTournaments() {
+      const res = await fetch("/api/tournaments");
+      const data = await res.json();
+
+      setTournaments(data);
+
+      if (data.length > 0) {
+        setSelectedTournamentId(data[0].id);
+      }
+    }
+
+    loadTournaments();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTournamentId) return;
+
+    async function loadData() {
+      const pairingsRes = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
+      const pairingsData = await pairingsRes.json();
+
+      const ballotsRes = await fetch("/api/ballots");
+      const ballotsData = await ballotsRes.json();
+
+      setPairings(pairingsData);
+      setBallots(ballotsData);
+    }
+
+    loadData();
+  }, [selectedTournamentId]);
+
+  async function deleteBallot(ballotId: string) {
+    const confirmed = window.confirm(
+      "Delete this ballot? This removes the ballot and all score items."
+    );
+
+    if (!confirmed) return;
+
+    setMessage("");
+
+    const res = await fetch(`/api/ballots?id=${ballotId}`, {
+      method: "DELETE",
+    });
+
+    const data = await res.json();
+
+    if (res.ok) {
+      setBallots((current) => current.filter((ballot) => ballot.id !== ballotId));
+      setMessage("Ballot deleted.");
+    } else {
+      setMessage(data.error || "Failed to delete ballot.");
+    }
+  }
+
+  function getWinnerLabel(ballot: Ballot, pairing?: Pairing) {
+    if (!pairing || !ballot.winnerTeamId) return "Tie";
+
+    if (ballot.winnerTeamId === pairing.prosecutionId) {
+      return `π Team ${pairing.prosecutionTeam?.teamNumber || "?"}`;
+    }
+
+    if (ballot.winnerTeamId === pairing.defenseId) {
+      return `Δ Team ${pairing.defenseTeam?.teamNumber || "?"}`;
+    }
+
+    return "Unknown";
+  }
+
+  return (
+    <main className="min-h-screen bg-white p-10 text-black">
+      <div className="mx-auto max-w-6xl space-y-8">
+        <div>
+          <a href="/" className="text-sm text-black hover:underline">
+            ← Back
+          </a>
+          <h1 className="mt-6 text-3xl font-semibold text-black">
+            Ballot Review
+          </h1>
+          <p className="mt-2 text-black">
+            Review submitted paper ballot entries and delete mistaken entries.
+          </p>
+        </div>
+
+        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+          <label className="block text-sm font-medium text-black">
+            Tournament
+          </label>
+          <select
+            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+            value={selectedTournamentId}
+            onChange={(e) => setSelectedTournamentId(e.target.value)}
+          >
+            {tournaments.map((tournament) => (
+              <option key={tournament.id} value={tournament.id}>
+                {tournament.name} · {tournament.format}
+              </option>
+            ))}
+          </select>
+
+          {message && <p className="mt-4 text-sm text-black">{message}</p>}
+        </section>
+
+        <section className="space-y-4">
+          {filteredBallots.length === 0 && (
+            <div className="rounded-2xl border border-neutral-300 bg-white p-6 text-black">
+              No ballots found for this tournament.
+            </div>
+          )}
+
+          {filteredBallots.map((ballot) => {
+            const pairing = pairingMap.get(ballot.pairingId);
+
+            return (
+              <div
+                key={ballot.id}
+                className="rounded-2xl border border-neutral-300 bg-white p-6"
+              >
+                <div className="grid gap-4 md:grid-cols-[1.2fr_1fr_auto] md:items-center">
+                  <div>
+                    <p className="text-sm font-medium text-black">
+                      Round {pairing?.roundNumber || "?"} · Room{" "}
+                      {pairing?.room || "—"} · Judge {ballot.judgeName}
+                    </p>
+                    <h2 className="mt-2 text-xl font-semibold text-black">
+                      π Team {pairing?.prosecutionTeam?.teamNumber || "?"} vs Δ
+                      Team {pairing?.defenseTeam?.teamNumber || "?"}
+                    </h2>
+                    <p className="mt-2 text-sm text-black">
+                      Winner: {getWinnerLabel(ballot, pairing)} · Margin{" "}
+                      {ballot.margin ?? 0}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3 text-center">
+                    <div className="rounded-xl border border-neutral-300 bg-white p-4">
+                      <p className="text-sm text-black">π Total</p>
+                      <p className="text-2xl font-semibold text-black">
+                        {ballot.prosecutionTotal ?? 0}
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border border-neutral-300 bg-white p-4">
+                      <p className="text-sm text-black">Δ Total</p>
+                      <p className="text-2xl font-semibold text-black">
+                        {ballot.defenseTotal ?? 0}
+                      </p>
+                    </div>
+                  </div>
+
+                  <button
+                    onClick={() => deleteBallot(ballot.id)}
+                    className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                  >
+                    Delete
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      </div>
+    </main>
+  );
+}

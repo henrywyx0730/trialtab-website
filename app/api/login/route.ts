@@ -1,0 +1,60 @@
+import { prisma } from "@/lib/prisma";
+
+export async function POST(request: Request) {
+  try {
+    const body = await request.json();
+    const accessCode = String(body.accessCode || "").trim();
+
+    if (!accessCode) {
+      return Response.json(
+        { error: "Missing access code" },
+        { status: 400 }
+      );
+    }
+
+    const account = await prisma.userAccount.findFirst({
+      where: {
+        accessCode,
+      },
+    });
+
+    if (!account) {
+      return Response.json(
+        { error: "Invalid access code" },
+        { status: 401 }
+      );
+    }
+
+    let redirectTo = "/login";
+
+    if (account.role === "ADMIN") {
+      redirectTo = "/admin";
+    }
+
+    if (account.role === "JUDGE") {
+      redirectTo = "/judge";
+    }
+
+    if (account.role === "TEAM") {
+      redirectTo = "/team";
+    }
+
+    return Response.json({
+      id: account.id,
+      role: account.role,
+      name: account.name,
+      email: account.email,
+      tournamentId: account.tournamentId,
+      teamId: account.teamId,
+      judgeId: account.judgeId,
+      redirectTo,
+    });
+  } catch (error) {
+    console.error(error);
+
+    return Response.json(
+      { error: "Failed to log in" },
+      { status: 500 }
+    );
+  }
+}

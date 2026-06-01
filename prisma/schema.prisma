@@ -1,0 +1,168 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../app/generated/prisma"
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+model Tournament {
+  id        String   @id @default(cuid())
+  name      String
+  rounds    Int
+  format    String   // "6v6" or "4v4"
+  createdAt DateTime @default(now())
+
+  teams        Team[]
+  pairings     Pairing[]
+  judges       Judge[]
+  userAccounts UserAccount[]
+}
+
+model Team {
+  id           String @id @default(cuid())
+  tournamentId String
+  teamNumber   String
+  name         String?
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+  members    TeamMember[]
+}
+
+model Pairing {
+  id            String @id @default(cuid())
+  tournamentId  String
+  roundNumber   Int
+  prosecutionId String
+  defenseId     String
+  room          String?
+
+  tournament       Tournament @relation(fields: [tournamentId], references: [id])
+  ballots          Ballot[]
+  judgeAssignments JudgeAssignment[]
+  roleAssignments  RoundRoleAssignment[]
+}
+
+model Ballot {
+  id        String @id @default(cuid())
+  pairingId String
+  judgeName String
+
+  prosecutionTotal Int?
+  defenseTotal     Int?
+  winnerTeamId     String?
+  margin           Int?
+  generalComments  String?
+
+  submitted Boolean  @default(false)
+  createdAt  DateTime @default(now())
+
+  pairing          Pairing @relation(fields: [pairingId], references: [id])
+  scores           Score[]
+  awardNominations AwardNomination[]
+}
+
+model Score {
+  id       String @id @default(cuid())
+  ballotId String
+
+  side     String // "P" or "D"
+  category String // opening, direct_exam, witness_direct, witness_cross, cross_exam, closing
+  slot     Int?
+  value    Int
+  comment  String?
+
+  ballot Ballot @relation(fields: [ballotId], references: [id])
+}
+
+model Judge {
+  id            String   @id @default(cuid())
+  tournamentId  String
+  name          String
+  email         String?
+  accessCode    String
+  experience    String?
+  preferences   String?
+  notes         String?
+  canJudgeFinal Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  tournament  Tournament @relation(fields: [tournamentId], references: [id])
+  assignments JudgeAssignment[]
+  conflicts   JudgeConflict[]
+}
+
+model JudgeConflict {
+  id      String @id @default(cuid())
+  judgeId String
+  teamId  String?
+  note    String?
+
+  judge Judge @relation(fields: [judgeId], references: [id])
+}
+
+model TeamMember {
+  id             String   @id @default(cuid())
+  teamId         String
+  name           String
+  preferredRole  String? // "Attorney", "Witness", or "Both"
+  sidePreference String? // "P", "D", or "Either"
+  characterName  String?
+  notes          String?
+  createdAt      DateTime @default(now())
+
+  team            Team @relation(fields: [teamId], references: [id])
+  roleAssignments RoundRoleAssignment[]
+}
+
+model RoundRoleAssignment {
+  id          String @id @default(cuid())
+  pairingId   String
+  teamId      String
+  memberId    String
+  side        String // "P" or "D"
+  role        String // opening, closing, direct_attorney, witness, cross_attorney
+  witnessSlot Int?
+
+  pairing Pairing    @relation(fields: [pairingId], references: [id])
+  member  TeamMember @relation(fields: [memberId], references: [id])
+}
+
+model JudgeAssignment {
+  id        String   @id @default(cuid())
+  pairingId String
+  judgeId   String
+  status    String   @default("assigned") // assigned, submitted
+  createdAt DateTime @default(now())
+
+  pairing Pairing @relation(fields: [pairingId], references: [id])
+  judge   Judge   @relation(fields: [judgeId], references: [id])
+}
+
+model AwardNomination {
+  id          String @id @default(cuid())
+  ballotId    String
+  teamId      String?
+  studentName String
+  category    String // attorney or witness
+  side        String // "P" or "D"
+  rank        Int
+  points      Int
+
+  ballot Ballot @relation(fields: [ballotId], references: [id])
+}
+
+model UserAccount {
+  id           String   @id @default(cuid())
+  tournamentId String
+  role         String   // "ADMIN", "JUDGE", or "TEAM"
+  name         String
+  email        String?
+  accessCode   String
+  teamId       String?
+  judgeId      String?
+  createdAt    DateTime @default(now())
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+}
