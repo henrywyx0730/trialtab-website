@@ -49,3 +49,7 @@ next-env.d.ts
 /prisma/dev.db-journal
 /tmp-seed-*.ts
 /tmp-seed-*.mjs
+
+# Temporary maintenance scripts
+/tmp-*.ts
+/tmp-*.mjs
