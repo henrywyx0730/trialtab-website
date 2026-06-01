@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       data: {
         name: body.name,
         rounds: Number(body.rounds),
-        format: body.format,
+        format: "4v4",
       },
     });
 
