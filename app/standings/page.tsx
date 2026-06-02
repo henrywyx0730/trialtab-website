@@ -39,17 +39,16 @@ export default function StandingsPage() {
       const data = await res.json();
 
       setTournaments(data);
-
-      if (data.length > 0) {
-        setSelectedTournamentId(data[0].id);
-      }
     }
 
     loadTournaments();
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) return;
+    if (!selectedTournamentId) {
+      setStandings([]);
+      return;
+    }
 
     async function loadStandings() {
       setMessage("");
@@ -70,7 +69,10 @@ export default function StandingsPage() {
   }, [selectedTournamentId]);
 
   async function refreshStandings() {
-    if (!selectedTournamentId) return;
+    if (!selectedTournamentId) {
+      setStandings([]);
+      return;
+    }
 
     const res = await fetch(
       `/api/standings?tournamentId=${selectedTournamentId}`
@@ -110,6 +112,7 @@ export default function StandingsPage() {
               value={selectedTournamentId}
               onChange={(e) => setSelectedTournamentId(e.target.value)}
             >
+              <option value="">Please Select</option>
               {tournaments.map((tournament) => (
                 <option key={tournament.id} value={tournament.id}>
                   {tournament.name} · {tournament.format} · {tournament.rounds} rounds

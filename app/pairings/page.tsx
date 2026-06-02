@@ -49,17 +49,19 @@ export default function PairingsPage() {
       const data = await res.json();
 
       setTournaments(data);
-
-      if (data.length > 0) {
-        setSelectedTournamentId(data[0].id);
-      }
     }
 
     loadTournaments();
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) return;
+    if (!selectedTournamentId) {
+      setTeams([]);
+      setPairings([]);
+      setProsecutionId("");
+      setDefenseId("");
+      return;
+    }
 
     async function loadData() {
       const [teamsRes, pairingsRes] = await Promise.all([
@@ -143,6 +145,7 @@ export default function PairingsPage() {
             value={selectedTournamentId}
             onChange={(e) => setSelectedTournamentId(e.target.value)}
           >
+            <option value="">Please Select</option>
             {tournaments.map((tournament) => (
               <option key={tournament.id} value={tournament.id}>
                 {tournament.name} · {tournament.format} · {tournament.rounds} rounds
@@ -197,6 +200,7 @@ export default function PairingsPage() {
               onChange={(e) => setProsecutionId(e.target.value)}
               required
             >
+              <option value="">Please Select</option>
               {teams.map((team) => (
                 <option key={team.id} value={team.id}>
                   Team {team.teamNumber}
@@ -216,6 +220,7 @@ export default function PairingsPage() {
               onChange={(e) => setDefenseId(e.target.value)}
               required
             >
+              <option value="">Please Select</option>
               {teams.map((team) => (
                 <option key={team.id} value={team.id}>
                   Team {team.teamNumber}

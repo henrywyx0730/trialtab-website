@@ -60,17 +60,17 @@ export default function BallotReviewPage() {
       const data = await res.json();
 
       setTournaments(data);
-
-      if (data.length > 0) {
-        setSelectedTournamentId(data[0].id);
-      }
     }
 
     loadTournaments();
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) return;
+    if (!selectedTournamentId) {
+      setPairings([]);
+      setBallots([]);
+      return;
+    }
 
     async function loadData() {
       const pairingsRes = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
@@ -147,6 +147,7 @@ export default function BallotReviewPage() {
             value={selectedTournamentId}
             onChange={(e) => setSelectedTournamentId(e.target.value)}
           >
+            <option value="">Please Select</option>
             {tournaments.map((tournament) => (
               <option key={tournament.id} value={tournament.id}>
                 {tournament.name} · {tournament.format}

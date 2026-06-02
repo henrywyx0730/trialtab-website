@@ -37,6 +37,12 @@ const workflow = [
     title: "Standings & Export",
     description: "Calculate rankings and export standings / ballots CSV.",
   },
+  {
+    href: "/awards",
+    label: "07",
+    title: "Individual Awards",
+    description: "Calculate OA / OW standings from paper ballot award sections.",
+  },
 ];
 
 export default function Home() {
@@ -61,7 +67,7 @@ export default function Home() {
           <div className="mt-8 rounded-2xl border border-neutral-300 bg-neutral-50 p-5 text-sm leading-6 text-black">
             <p className="font-semibold">v0.1 Workflow</p>
             <p className="mt-2">
-              Setup → Teams → Pairings → Paper Ballot Entry → Ballot Review → Standings & Export
+              Setup → Teams → Pairings → Paper Ballot Entry → Ballot Review → Standings & Export → Individual Awards
             </p>
           </div>
         </section>

@@ -15,6 +15,13 @@ type Team = {
   name: string | null;
 };
 
+type TeamMember = {
+  id: string;
+  teamId: string;
+  name: string;
+  preferredRole: string | null;
+};
+
 type Pairing = {
   id: string;
   tournamentId: string;
@@ -43,6 +50,14 @@ type WitnessBlock = {
   directWitnessKey: string;
   crossingAttorneyKey: string;
   crossWitnessKey: string;
+};
+
+type AwardInput = {
+  key: string;
+  category: "attorney" | "witness";
+  rank: number;
+  side: "" | "P" | "D";
+  studentName: string;
 };
 
 function getWitnessCount(format?: string) {
@@ -207,6 +222,30 @@ function clampScore(value: string) {
   return String(Math.max(1, Math.min(10, numberValue)));
 }
 
+function displayStudentName(name: string) {
+  return name
+    .replace(/^\d{3}-/, "")
+    .replace(/\s+(Attorney|Witness)$/i, "");
+}
+
+function buildAwardInputs(): AwardInput[] {
+  const awards: AwardInput[] = [];
+
+  for (const category of ["attorney", "witness"] as const) {
+    for (let rank = 1; rank <= 4; rank += 1) {
+      awards.push({
+        key: `${category}-${rank}`,
+        category,
+        rank,
+        side: "",
+        studentName: "",
+      });
+    }
+  }
+
+  return awards;
+}
+
 export default function BallotsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
@@ -214,6 +253,9 @@ export default function BallotsPage() {
   const [selectedPairingId, setSelectedPairingId] = useState("");
   const [judgeName, setJudgeName] = useState("");
   const [scores, setScores] = useState<ScoreInput[]>([]);
+  const [awards, setAwards] = useState<AwardInput[]>(buildAwardInputs());
+  const [prosecutionMembers, setProsecutionMembers] = useState<TeamMember[]>([]);
+  const [defenseMembers, setDefenseMembers] = useState<TeamMember[]>([]);
   const [message, setMessage] = useState("");
 
   const selectedTournament = useMemo(
@@ -230,6 +272,31 @@ export default function BallotsPage() {
     () => buildWitnessBlocks(selectedTournament?.format),
     [selectedTournament?.format]
   );
+
+  useEffect(() => {
+    async function loadPairingMembers() {
+      if (!selectedPairing) {
+        setProsecutionMembers([]);
+        setDefenseMembers([]);
+        return;
+      }
+
+      const [prosecutionRes, defenseRes] = await Promise.all([
+        fetch(`/api/team-members?teamId=${selectedPairing.prosecutionId}`),
+        fetch(`/api/team-members?teamId=${selectedPairing.defenseId}`),
+      ]);
+
+      const [prosecutionData, defenseData] = await Promise.all([
+        prosecutionRes.json(),
+        defenseRes.json(),
+      ]);
+
+      setProsecutionMembers(prosecutionData);
+      setDefenseMembers(defenseData);
+    }
+
+    loadPairingMembers();
+  }, [selectedPairing]);
 
   const scoreMap = useMemo(() => {
     return new Map(scores.map((score) => [score.key, score]));
@@ -249,29 +316,24 @@ export default function BallotsPage() {
       const data = await res.json();
 
       setTournaments(data);
-
-      if (data.length > 0) {
-        setSelectedTournamentId(data[0].id);
-      }
     }
 
     loadTournaments();
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) return;
+    if (!selectedTournamentId) {
+      setPairings([]);
+      setSelectedPairingId("");
+      return;
+    }
 
     async function loadPairings() {
       const res = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
       const data = await res.json();
 
       setPairings(data);
-
-      if (data.length > 0) {
-        setSelectedPairingId(data[0].id);
-      } else {
-        setSelectedPairingId("");
-      }
+      setSelectedPairingId("");
     }
 
     loadPairings();
@@ -288,6 +350,101 @@ export default function BallotsPage() {
       current.map((score) =>
         score.key === key ? { ...score, value: cleanValue } : score
       )
+    );
+  }
+
+  function allAwardMembers() {
+    return [
+      ...prosecutionMembers.map((member) => ({
+        ...member,
+        side: "P" as const,
+        sideLabel: "P",
+      })),
+      ...defenseMembers.map((member) => ({
+        ...member,
+        side: "D" as const,
+        sideLabel: "D",
+      })),
+    ];
+  }
+
+  function selectedAwardNamesForCategory(
+    category: "attorney" | "witness",
+    currentKey: string
+  ) {
+    return new Set(
+      awards
+        .filter(
+          (award) =>
+            award.category === category &&
+            award.key !== currentKey &&
+            award.studentName
+        )
+        .map((award) => award.studentName)
+    );
+  }
+
+  function awardMemberOptions(
+    side: "" | "P" | "D",
+    category: "attorney" | "witness",
+    currentKey: string
+  ) {
+    const role = category === "attorney" ? "Attorney" : "Witness";
+
+    const members =
+      side === "P"
+        ? prosecutionMembers.map((member) => ({
+            ...member,
+            side: "P" as const,
+            sideLabel: "P",
+          }))
+        : side === "D"
+          ? defenseMembers.map((member) => ({
+              ...member,
+              side: "D" as const,
+              sideLabel: "D",
+            }))
+          : allAwardMembers();
+
+    const selectedNames = selectedAwardNamesForCategory(category, currentKey);
+
+    return members.filter((member) => {
+      return (
+        !selectedNames.has(member.name) &&
+        (member.preferredRole === role ||
+          member.preferredRole === "Both" ||
+          !member.preferredRole)
+      );
+    });
+  }
+
+  function updateAward(
+    key: string,
+    field: "studentName" | "side",
+    value: string
+  ) {
+    setAwards((current) =>
+      current.map((award) => {
+        if (award.key !== key) return award;
+
+        if (field === "side") {
+          return {
+            ...award,
+            side: value as "" | "P" | "D",
+            studentName: "",
+          };
+        }
+
+        const selectedMember = allAwardMembers().find(
+          (member) => member.name === value
+        );
+
+        return {
+          ...award,
+          studentName: value,
+          side: selectedMember ? selectedMember.side : award.side,
+        };
+      })
     );
   }
 
@@ -327,6 +484,14 @@ export default function BallotsPage() {
           slot: score.slot,
           value: Number(score.value),
         })),
+        awardNominations: awards
+          .filter((award) => award.studentName.trim() && award.side)
+          .map((award) => ({
+            category: award.category,
+            rank: award.rank,
+            side: award.side,
+            studentName: displayStudentName(award.studentName.trim()),
+          })),
       }),
     });
 
@@ -338,6 +503,7 @@ export default function BallotsPage() {
       );
       setJudgeName("");
       setScores(buildScoreInputs(selectedTournament?.format));
+      setAwards(buildAwardInputs());
     } else {
       setMessage(data.error || "Something went wrong");
     }
@@ -356,19 +522,16 @@ export default function BallotsPage() {
 
         <div className="mt-4">
           <label className="text-sm text-black">Score:</label>
-          <select
+          <input
             className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+            type="number"
+            min="1"
+            max="10"
             value={score.value}
             onChange={(e) => updateScoreValue(score.key, e.target.value)}
+            placeholder="--"
             required
-          >
-            <option value="">—</option>
-            {Array.from({ length: 10 }, (_, index) => index + 1).map((value) => (
-              <option key={value} value={value}>
-                {value}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       </div>
     );
@@ -396,8 +559,12 @@ export default function BallotsPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
-              onChange={(e) => setSelectedTournamentId(e.target.value)}
+              onChange={(e) => {
+                setSelectedTournamentId(e.target.value);
+                setSelectedPairingId("");
+              }}
             >
+              <option value="">Please Select</option>
               {tournaments.map((tournament) => (
                 <option key={tournament.id} value={tournament.id}>
                   {tournament.name} · {tournament.format}
@@ -415,6 +582,7 @@ export default function BallotsPage() {
               value={selectedPairingId}
               onChange={(e) => setSelectedPairingId(e.target.value)}
             >
+              <option value="">Please Select</option>
               {pairings.map((pairing) => (
                 <option key={pairing.id} value={pairing.id}>
                   Round {pairing.roundNumber} · Room {pairing.room || "—"} · π
@@ -530,6 +698,82 @@ export default function BallotsPage() {
                   {defenseTotal}
                 </p>
               </div>
+            </div>
+          </section>
+
+          <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+            <div className="mb-5 border-b border-neutral-300 pb-4">
+              <h2 className="text-xl font-semibold text-black">
+                Individual Awards
+              </h2>
+              <p className="mt-2 text-sm text-black">
+                Enter the OA / OW section from the bottom of the paper ballot.
+                Rank 1/2/3/4 gives 4/3/2/1 points; winning side bonus is added automatically.
+              </p>
+            </div>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              {(["attorney", "witness"] as const).map((category) => (
+                <div
+                  key={category}
+                  className="rounded-2xl border border-neutral-300 bg-neutral-50 p-4"
+                >
+                  <h3 className="text-center text-lg font-semibold text-black">
+                    {category === "attorney"
+                      ? "Outstanding Attorneys"
+                      : "Outstanding Witnesses"}
+                  </h3>
+
+                  <div className="mt-4 space-y-3">
+                    {awards
+                      .filter((award) => award.category === category)
+                      .map((award) => (
+                        <div
+                          key={award.key}
+                          className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-3 md:grid-cols-[5rem_7rem_1fr]"
+                        >
+                          <div className="text-sm font-semibold text-black">
+                            Rank {award.rank}
+                          </div>
+
+                          <select
+                            className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                            value={award.side}
+                            onChange={(e) =>
+                              updateAward(award.key, "side", e.target.value)
+                            }
+                          >
+                            <option value="">--</option>
+                            <option value="P">P</option>
+                            <option value="D">D</option>
+                          </select>
+
+                          <select
+                            className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                            value={award.studentName}
+                            onChange={(e) =>
+                              updateAward(
+                                award.key,
+                                "studentName",
+                                e.target.value
+                              )
+                            }
+                          >
+                            <option value="">Please Select</option>
+                            {awardMemberOptions(award.side, award.category, award.key).map((member) => (
+                              <option
+                                key={`${award.key}-${member.id}`}
+                                value={member.name}
+                              >
+                                {displayStudentName(member.name)} · {member.sideLabel}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
 

@@ -5,19 +5,10 @@ export async function GET(request: Request) {
     const { searchParams } = new URL(request.url);
     const teamId = searchParams.get("teamId");
 
-    if (!teamId) {
-      return Response.json(
-        { error: "Missing teamId" },
-        { status: 400 }
-      );
-    }
-
     const members = await prisma.teamMember.findMany({
-      where: {
-        teamId,
-      },
+      where: teamId ? { teamId } : undefined,
       orderBy: {
-        createdAt: "asc",
+        name: "asc",
       },
     });
 

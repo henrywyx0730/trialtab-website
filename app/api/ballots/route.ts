@@ -8,10 +8,25 @@ type IncomingScore = {
   comment?: string | null;
 };
 
+type IncomingAward = {
+  category: "attorney" | "witness";
+  side: "P" | "D";
+  rank: number;
+  studentName: string;
+};
+
 function calculateTotal(scores: IncomingScore[], side: "P" | "D") {
   return scores
     .filter((score) => score.side === side)
     .reduce((sum, score) => sum + Number(score.value || 0), 0);
+}
+
+function rankPoints(rank: number) {
+  if (rank === 1) return 4;
+  if (rank === 2) return 3;
+  if (rank === 3) return 2;
+  if (rank === 4) return 1;
+  return 0;
 }
 
 export async function GET(request: Request) {
@@ -24,6 +39,7 @@ export async function GET(request: Request) {
       include: {
         pairing: true,
         scores: true,
+        awardNominations: true,
       },
       orderBy: {
         createdAt: "desc",
@@ -77,12 +93,37 @@ export async function POST(request: Request) {
     const defenseTotal = calculateTotal(scores, "D");
     const margin = Math.abs(prosecutionTotal - defenseTotal);
 
-    const winnerTeamId =
+    const winnerSide =
       prosecutionTotal > defenseTotal
-        ? pairing.prosecutionId
+        ? "P"
         : defenseTotal > prosecutionTotal
+          ? "D"
+          : null;
+
+    const winnerTeamId =
+      winnerSide === "P"
+        ? pairing.prosecutionId
+        : winnerSide === "D"
           ? pairing.defenseId
           : null;
+
+    const awards: IncomingAward[] = Array.isArray(body.awardNominations)
+      ? body.awardNominations
+          .map((award: IncomingAward) => ({
+            category: award.category,
+            side: award.side,
+            rank: Number(award.rank),
+            studentName: String(award.studentName || "").trim(),
+          }))
+          .filter(
+            (award: IncomingAward) =>
+              award.studentName &&
+              ["attorney", "witness"].includes(award.category) &&
+              ["P", "D"].includes(award.side) &&
+              award.rank >= 1 &&
+              award.rank <= 4
+          )
+      : [];
 
     const ballot = await prisma.ballot.create({
       data: {
@@ -105,9 +146,32 @@ export async function POST(request: Request) {
             })),
           },
         },
+        awardNominations:
+          awards.length > 0
+            ? {
+                createMany: {
+                  data: awards.map((award) => {
+                    const bonus = winnerSide && award.side === winnerSide ? 1 : 0;
+
+                    return {
+                      teamId:
+                        award.side === "P"
+                          ? pairing.prosecutionId
+                          : pairing.defenseId,
+                      studentName: award.studentName,
+                      category: award.category,
+                      side: award.side,
+                      rank: award.rank,
+                      points: rankPoints(award.rank) + bonus,
+                    };
+                  }),
+                },
+              }
+            : undefined,
       },
       include: {
         scores: true,
+        awardNominations: true,
       },
     });
 

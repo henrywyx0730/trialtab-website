@@ -300,6 +300,7 @@ export default function RostersPage() {
               value={selectedTournamentId}
               onChange={(e) => setSelectedTournamentId(e.target.value)}
             >
+              <option value="">Please Select</option>
               {tournaments.map((tournament) => (
                 <option key={tournament.id} value={tournament.id}>
                   {tournament.name} · {tournament.format}
@@ -317,6 +318,7 @@ export default function RostersPage() {
               value={selectedPairingId}
               onChange={(e) => setSelectedPairingId(e.target.value)}
             >
+              <option value="">Please Select</option>
               {pairings.map((pairing) => (
                 <option key={pairing.id} value={pairing.id}>
                   Round {pairing.roundNumber} · Room {pairing.room || "—"} · π Team{" "}
@@ -336,6 +338,7 @@ export default function RostersPage() {
               value={side}
               onChange={(e) => setSide(e.target.value as "P" | "D")}
             >
+              <option value="">--</option>
               <option value="P">
                 π Team {selectedPairing?.prosecutionTeam?.teamNumber || "?"}
               </option>
@@ -408,7 +411,7 @@ export default function RostersPage() {
                   updateRole(makeKey(side, "opening", null), e.target.value)
                 }
               >
-                <option value="">Unassigned</option>
+                <option value="">--</option>
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
@@ -456,7 +459,7 @@ export default function RostersPage() {
                           )
                         }
                       >
-                        <option value="">Unassigned</option>
+                        <option value="">--</option>
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name}
@@ -479,7 +482,7 @@ export default function RostersPage() {
                           )
                         }
                       >
-                        <option value="">Unassigned</option>
+                        <option value="">--</option>
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name}
@@ -503,7 +506,7 @@ export default function RostersPage() {
                   updateRole(makeKey(side, "closing", null), e.target.value)
                 }
               >
-                <option value="">Unassigned</option>
+                <option value="">--</option>
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
