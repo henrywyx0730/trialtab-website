@@ -14,7 +14,24 @@ type Team = {
   tournamentId: string;
   teamNumber: string;
   name: string | null;
+  members: TeamMember[];
 };
+
+type TeamMember = {
+  id: string;
+  name: string;
+};
+
+function compareTeamNumbers(a: string, b: string) {
+  const numericA = Number(a);
+  const numericB = Number(b);
+
+  if (Number.isFinite(numericA) && Number.isFinite(numericB)) {
+    return numericA - numericB;
+  }
+
+  return a.localeCompare(b);
+}
 
 export default function TeamsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
@@ -70,8 +87,8 @@ export default function TeamsPage() {
 
     if (res.ok) {
       setTeams((current) =>
-        [...current, data].sort((a, b) =>
-          a.teamNumber.localeCompare(b.teamNumber)
+        [...current, { ...data, members: data.members ?? [] }].sort((a, b) =>
+          compareTeamNumbers(a.teamNumber, b.teamNumber)
         )
       );
       setTeamNumber("");
@@ -159,7 +176,15 @@ export default function TeamsPage() {
                 className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
               >
                 <p className="font-semibold">Team {team.teamNumber}</p>
-                <p className="mt-1 text-sm">{team.name || "—"}</p>
+                {team.members.length > 0 ? (
+                  <ul className="mt-2 space-y-1 text-sm text-black">
+                    {team.members.map((member) => (
+                      <li key={member.id}>{member.name}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mt-1 text-sm">{team.name || "—"}</p>
+                )}
               </div>
             ))}
           </div>

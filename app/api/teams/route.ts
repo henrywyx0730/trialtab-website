@@ -1,5 +1,16 @@
 import { prisma } from "@/lib/prisma";
 
+function compareTeamNumbers(a: string, b: string) {
+  const numericA = Number(a);
+  const numericB = Number(b);
+
+  if (Number.isFinite(numericA) && Number.isFinite(numericB)) {
+    return numericA - numericB;
+  }
+
+  return a.localeCompare(b);
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -16,12 +27,18 @@ export async function GET(request: Request) {
       where: {
         tournamentId,
       },
-      orderBy: {
-        teamNumber: "asc",
+      include: {
+        members: {
+          orderBy: {
+            name: "asc",
+          },
+        },
       },
     });
 
-    return Response.json(teams);
+    return Response.json(
+      teams.sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber))
+    );
   } catch (error) {
     return Response.json(
       { error: "Failed to load teams" },
