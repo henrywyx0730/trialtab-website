@@ -26,7 +26,7 @@ export async function GET(request: Request) {
     });
 
     const pairings = await prisma.pairing.findMany({
-      where: { tournamentId },
+      where: { tournamentId, isChampionship: false },
       include: {
         ballots: true,
       },

@@ -25,6 +25,7 @@ export async function GET(request: Request) {
     const pairings = await prisma.pairing.findMany({
       where: {
         tournamentId,
+        isChampionship: false,
       },
       orderBy: [
         { roundNumber: "asc" },
@@ -86,6 +87,7 @@ export async function POST(request: Request) {
         room: body.room || null,
         prosecutionAllLossPenalty: allLossPenalty,
         defenseAllLossPenalty: allLossPenalty,
+        isChampionship: Boolean(body.isChampionship),
       },
     });
 

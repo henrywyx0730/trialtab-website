@@ -1,0 +1,745 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+type Tournament = {
+  id: string;
+  name: string;
+  rounds: number;
+  format: string;
+};
+
+type Team = {
+  id: string;
+  teamNumber: string;
+  name: string | null;
+};
+
+type Score = {
+  id: string;
+  side: "P" | "D";
+  category: string;
+  slot: number | null;
+  value: number;
+};
+
+type Ballot = {
+  id: string;
+  judgeName: string;
+  prosecutionTotal: number | null;
+  defenseTotal: number | null;
+  winnerTeamId: string | null;
+  margin: number | null;
+  scores: Score[];
+};
+
+type Pairing = {
+  id: string;
+  tournamentId: string;
+  roundNumber: number;
+  prosecutionId: string;
+  defenseId: string;
+  room: string | null;
+  isChampionship: boolean;
+  ballots: Ballot[];
+};
+
+type ScoreInput = {
+  key: string;
+  side: "P" | "D";
+  category: string;
+  label: string;
+  slot: number | null;
+  value: string;
+};
+
+type BallotForm = {
+  ballotId: string | null;
+  judgeName: string;
+  scores: ScoreInput[];
+};
+
+function getWitnessCount(format?: string) {
+  return format === "4v4" ? 2 : 3;
+}
+
+function scoreKey(side: "P" | "D", category: string, slot: number | null) {
+  return `${side}-${category}-${slot ?? "none"}`;
+}
+
+function buildScoreInputs(format?: string): ScoreInput[] {
+  const witnessCount = getWitnessCount(format);
+  const scores: ScoreInput[] = [
+    {
+      key: scoreKey("P", "opening", null),
+      side: "P",
+      category: "opening",
+      label: "π Opening Statement",
+      slot: null,
+      value: "",
+    },
+    {
+      key: scoreKey("D", "opening", null),
+      side: "D",
+      category: "opening",
+      label: "Δ Opening Statement",
+      slot: null,
+      value: "",
+    },
+  ];
+
+  for (let slot = 1; slot <= witnessCount; slot += 1) {
+    scores.push(
+      {
+        key: scoreKey("P", "direct_exam", slot),
+        side: "P",
+        category: "direct_exam",
+        label: `π Directing Attorney ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("P", "witness_direct", slot),
+        side: "P",
+        category: "witness_direct",
+        label: `π Witness Direct ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("P", "witness_cross", slot),
+        side: "P",
+        category: "witness_cross",
+        label: `π Witness Cross ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("D", "cross_exam", slot),
+        side: "D",
+        category: "cross_exam",
+        label: `Δ Crossing Attorney ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("D", "direct_exam", slot),
+        side: "D",
+        category: "direct_exam",
+        label: `Δ Directing Attorney ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("D", "witness_direct", slot),
+        side: "D",
+        category: "witness_direct",
+        label: `Δ Witness Direct ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("D", "witness_cross", slot),
+        side: "D",
+        category: "witness_cross",
+        label: `Δ Witness Cross ${slot}`,
+        slot,
+        value: "",
+      },
+      {
+        key: scoreKey("P", "cross_exam", slot),
+        side: "P",
+        category: "cross_exam",
+        label: `π Crossing Attorney ${slot}`,
+        slot,
+        value: "",
+      }
+    );
+  }
+
+  scores.push(
+    {
+      key: scoreKey("P", "closing", null),
+      side: "P",
+      category: "closing",
+      label: "π Closing Argument",
+      slot: null,
+      value: "",
+    },
+    {
+      key: scoreKey("D", "closing", null),
+      side: "D",
+      category: "closing",
+      label: "Δ Closing Argument",
+      slot: null,
+      value: "",
+    }
+  );
+
+  return scores;
+}
+
+function clampScore(value: string) {
+  if (value === "") return "";
+
+  const numberValue = Number(value);
+
+  if (Number.isNaN(numberValue)) return "";
+
+  return String(Math.max(1, Math.min(10, numberValue)));
+}
+
+function teamLabel(team?: Team) {
+  if (!team) return "Team ?";
+
+  return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
+}
+
+function formFromBallot(ballot: Ballot | undefined, format?: string): BallotForm {
+  const scoreMap = new Map(
+    ballot?.scores.map((score) => [
+      scoreKey(score.side, score.category, score.slot),
+      String(score.value),
+    ]) || []
+  );
+
+  return {
+    ballotId: ballot?.id || null,
+    judgeName: ballot?.judgeName || "",
+    scores: buildScoreInputs(format).map((score) => ({
+      ...score,
+      value: scoreMap.get(score.key) || "",
+    })),
+  };
+}
+
+export default function ChampionshipPage() {
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [activeTournamentId, setActiveTournamentId] = useState("");
+  const [activeTournamentName, setActiveTournamentName] = useState("");
+  const [teams, setTeams] = useState<Team[]>([]);
+  const [pairing, setPairing] = useState<Pairing | null>(null);
+  const [prosecutionId, setProsecutionId] = useState("");
+  const [defenseId, setDefenseId] = useState("");
+  const [ballotCount, setBallotCount] = useState(1);
+  const [ballotForms, setBallotForms] = useState<BallotForm[]>([]);
+  const [message, setMessage] = useState("");
+
+  const selectedTournament = useMemo(
+    () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
+    [tournaments, selectedTournamentId]
+  );
+
+  const prosecutionTeam = teams.find((team) => team.id === prosecutionId);
+  const defenseTeam = teams.find((team) => team.id === defenseId);
+
+  const result = useMemo(() => {
+    const ballots = pairing?.ballots || [];
+    const prosecutionBallots = ballots.filter(
+      (ballot) => ballot.winnerTeamId === pairing?.prosecutionId
+    ).length;
+    const defenseBallots = ballots.filter(
+      (ballot) => ballot.winnerTeamId === pairing?.defenseId
+    ).length;
+    const tiedBallots = ballots.filter((ballot) => !ballot.winnerTeamId).length;
+    const prosecutionPoints = ballots.reduce(
+      (sum, ballot) => sum + (ballot.prosecutionTotal ?? 0),
+      0
+    );
+    const defensePoints = ballots.reduce(
+      (sum, ballot) => sum + (ballot.defenseTotal ?? 0),
+      0
+    );
+
+    return {
+      prosecutionBallots,
+      defenseBallots,
+      tiedBallots,
+      prosecutionPoints,
+      defensePoints,
+      champion:
+        prosecutionBallots > defenseBallots
+          ? teamLabel(prosecutionTeam)
+          : defenseBallots > prosecutionBallots
+            ? teamLabel(defenseTeam)
+            : "Unresolved / tied final",
+    };
+  }, [defenseTeam, pairing, prosecutionTeam]);
+
+  useEffect(() => {
+    async function loadTournaments() {
+      const res = await fetch("/api/tournaments");
+      const data = await res.json();
+
+      setTournaments(data);
+
+      const storedId = window.localStorage.getItem("activeTournamentId") || "";
+      const storedName =
+        window.localStorage.getItem("activeTournamentName") || "";
+      const activeTournament = data.find(
+        (tournament: Tournament) => tournament.id === storedId
+      );
+
+      if (activeTournament) {
+        setActiveTournamentId(storedId);
+        setActiveTournamentName(storedName || activeTournament.name);
+        setSelectedTournamentId(storedId);
+      }
+    }
+
+    loadTournaments();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTournamentId) {
+      setTeams([]);
+      setPairing(null);
+      setProsecutionId("");
+      setDefenseId("");
+      setBallotForms([]);
+      return;
+    }
+
+    loadChampionship(selectedTournamentId);
+  }, [selectedTournamentId]);
+
+  async function loadChampionship(tournamentId: string) {
+    const res = await fetch(`/api/championship?tournamentId=${tournamentId}`);
+    const data = await res.json();
+
+    if (!res.ok) {
+      setMessage(data.error || "Failed to load championship round.");
+      return;
+    }
+
+    syncChampionshipState(data);
+  }
+
+  function syncChampionshipState(data: { teams: Team[]; pairing: Pairing | null }) {
+    const nextPairing = data.pairing;
+    const nextCount = Math.max(nextPairing?.ballots.length || ballotCount, 1);
+
+    setTeams(data.teams);
+    setPairing(nextPairing);
+    setProsecutionId(nextPairing?.prosecutionId || data.teams[0]?.id || "");
+    setDefenseId(nextPairing?.defenseId || data.teams[1]?.id || "");
+    setBallotCount(nextCount);
+    setBallotForms(
+      Array.from({ length: nextCount }, (_, index) =>
+        formFromBallot(nextPairing?.ballots[index], selectedTournament?.format)
+      )
+    );
+  }
+
+  function updateBallotCount(value: number) {
+    const nextCount = Math.max(1, value || 1);
+
+    setBallotCount(nextCount);
+    setBallotForms((current) =>
+      Array.from({ length: nextCount }, (_, index) => {
+        return (
+          current[index] ||
+          formFromBallot(pairing?.ballots[index], selectedTournament?.format)
+        );
+      })
+    );
+  }
+
+  function updateJudgeName(index: number, judgeName: string) {
+    setBallotForms((current) =>
+      current.map((form, formIndex) =>
+        formIndex === index ? { ...form, judgeName } : form
+      )
+    );
+  }
+
+  function updateScoreValue(index: number, key: string, value: string) {
+    const cleanValue = clampScore(value);
+
+    setBallotForms((current) =>
+      current.map((form, formIndex) =>
+        formIndex === index
+          ? {
+              ...form,
+              scores: form.scores.map((score) =>
+                score.key === key ? { ...score, value: cleanValue } : score
+              ),
+            }
+          : form
+      )
+    );
+  }
+
+  function resetDraft(index: number) {
+    setBallotForms((current) =>
+      current.map((form, formIndex) =>
+        formIndex === index
+          ? formFromBallot(pairing?.ballots[index], selectedTournament?.format)
+          : form
+      )
+    );
+  }
+
+  async function savePairing(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setMessage("");
+
+    if (!selectedTournamentId || !prosecutionId || !defenseId) {
+      setMessage("Choose tournament and both finalist teams.");
+      return;
+    }
+
+    const res = await fetch("/api/championship", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        tournamentId: selectedTournamentId,
+        prosecutionId,
+        defenseId,
+      }),
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+      syncChampionshipState(data);
+      setMessage("Saved championship finalist pairing.");
+    } else {
+      setMessage(data.error || "Failed to save championship pairing.");
+    }
+  }
+
+  async function saveBallot(index: number) {
+    if (!pairing) {
+      setMessage("Create the championship pairing first.");
+      return;
+    }
+
+    const form = ballotForms[index];
+    const missingScore = form.scores.find((score) => score.value === "");
+
+    if (!form.judgeName.trim()) {
+      setMessage(`Enter judge name for championship ballot ${index + 1}.`);
+      return;
+    }
+
+    if (missingScore) {
+      setMessage(`Missing score on ballot ${index + 1}: ${missingScore.label}`);
+      return;
+    }
+
+    setMessage("");
+
+    const res = await fetch("/api/championship", {
+      method: "PUT",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        pairingId: pairing.id,
+        ballotId: form.ballotId,
+        judgeName: form.judgeName,
+        scores: form.scores.map((score) => ({
+          side: score.side,
+          category: score.category,
+          slot: score.slot,
+          value: Number(score.value),
+        })),
+      }),
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+      syncChampionshipState(data);
+      setMessage(`Saved championship ballot ${index + 1}.`);
+    } else {
+      setMessage(data.error || "Failed to save championship ballot.");
+    }
+  }
+
+  async function deleteBallot(index: number) {
+    const form = ballotForms[index];
+
+    if (!form.ballotId) {
+      resetDraft(index);
+      setMessage(`Reset unsaved championship ballot ${index + 1}.`);
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `Delete saved championship ballot ${index + 1}? Preliminary ballots are not affected.`
+    );
+
+    if (!confirmed) return;
+
+    const res = await fetch(`/api/championship?ballotId=${form.ballotId}`, {
+      method: "DELETE",
+    });
+    const data = await res.json();
+
+    if (res.ok) {
+      syncChampionshipState(data);
+      setMessage(`Deleted championship ballot ${index + 1}.`);
+    } else {
+      setMessage(data.error || "Failed to delete championship ballot.");
+    }
+  }
+
+  return (
+    <main className="min-h-screen bg-white p-10 text-black">
+      <div className="mx-auto max-w-7xl space-y-8">
+        <div>
+          <a href="/" className="text-sm text-black hover:underline">
+            ← Back
+          </a>
+          <h1 className="mt-6 text-3xl font-semibold text-black">
+            Championship Round
+          </h1>
+          <p className="mt-2 text-black">
+            Enter championship ballots separately from preliminary standings,
+            CS, PD, and individual awards.
+          </p>
+          {activeTournamentId === selectedTournamentId &&
+            activeTournamentName && (
+              <p className="mt-2 text-sm text-black">
+                Active Tournament: {activeTournamentName}
+              </p>
+            )}
+        </div>
+
+        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+          <label className="block text-sm font-medium text-black">
+            Tournament
+          </label>
+          <select
+            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+            value={selectedTournamentId}
+            onChange={(e) => setSelectedTournamentId(e.target.value)}
+          >
+            <option value="">Please Select</option>
+            {tournaments.map((tournament) => (
+              <option key={tournament.id} value={tournament.id}>
+                {tournament.name} · {tournament.format} · {tournament.rounds} rounds
+              </option>
+            ))}
+          </select>
+        </section>
+
+        <form
+          onSubmit={savePairing}
+          className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3"
+        >
+          <div>
+            <label className="block text-sm font-medium text-black">
+              Prosecution Finalist
+            </label>
+            <select
+              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              value={prosecutionId}
+              onChange={(e) => setProsecutionId(e.target.value)}
+            >
+              <option value="">Please Select</option>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {teamLabel(team)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-black">
+              Defense Finalist
+            </label>
+            <select
+              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              value={defenseId}
+              onChange={(e) => setDefenseId(e.target.value)}
+            >
+              <option value="">Please Select</option>
+              {teams.map((team) => (
+                <option key={team.id} value={team.id}>
+                  {teamLabel(team)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-black">
+              Championship Ballots / Judges
+            </label>
+            <input
+              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              type="number"
+              min="1"
+              value={ballotCount}
+              onChange={(e) => updateBallotCount(Number(e.target.value))}
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
+              Save Championship Pairing
+            </button>
+            {message && <p className="mt-3 text-sm text-black">{message}</p>}
+          </div>
+        </form>
+
+        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+          <h2 className="text-xl font-semibold text-black">
+            Championship Result
+          </h2>
+          <div className="mt-4 grid gap-4 md:grid-cols-3 lg:grid-cols-6">
+            <div>
+              <p className="text-sm text-black">π Ballots Won</p>
+              <p className="text-2xl font-semibold text-black">
+                {result.prosecutionBallots}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm text-black">Δ Ballots Won</p>
+              <p className="text-2xl font-semibold text-black">
+                {result.defenseBallots}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm text-black">Tied Ballots</p>
+              <p className="text-2xl font-semibold text-black">
+                {result.tiedBallots}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm text-black">π Total Points</p>
+              <p className="text-2xl font-semibold text-black">
+                {result.prosecutionPoints}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm text-black">Δ Total Points</p>
+              <p className="text-2xl font-semibold text-black">
+                {result.defensePoints}
+              </p>
+            </div>
+            <div>
+              <p className="text-sm text-black">Champion</p>
+              <p className="font-semibold text-black">{result.champion}</p>
+            </div>
+          </div>
+        </section>
+
+        <section className="space-y-4">
+          {ballotForms.map((form, index) => {
+            const prosecutionTotal = form.scores
+              .filter((score) => score.side === "P")
+              .reduce((sum, score) => sum + Number(score.value || 0), 0);
+            const defenseTotal = form.scores
+              .filter((score) => score.side === "D")
+              .reduce((sum, score) => sum + Number(score.value || 0), 0);
+
+            return (
+              <div
+                key={`${form.ballotId || "new"}-${index}`}
+                className="rounded-2xl border border-neutral-300 bg-white p-6"
+              >
+                <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+                  <div>
+                    <h2 className="text-xl font-semibold text-black">
+                      Championship Ballot {index + 1}
+                    </h2>
+                    <p className="mt-1 text-sm text-black">
+                      {form.ballotId ? "Saved ballot" : "Unsaved ballot"} · π{" "}
+                      {prosecutionTotal} - Δ {defenseTotal}
+                    </p>
+                  </div>
+                  <div className="flex flex-col gap-2 md:flex-row">
+                    <button
+                      type="button"
+                      onClick={() => resetDraft(index)}
+                      className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
+                    >
+                      Reset Draft
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteBallot(index)}
+                      className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
+                    >
+                      {form.ballotId ? "Delete Saved Ballot" : "Clear Unsaved Ballot"}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="mt-5">
+                  <label className="block text-sm font-medium text-black">
+                    Judge Name
+                  </label>
+                  <input
+                    className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                    value={form.judgeName}
+                    onChange={(e) => updateJudgeName(index, e.target.value)}
+                    placeholder="Judge name on paper ballot"
+                  />
+                </div>
+
+                <div className="mt-6 grid gap-6 lg:grid-cols-2">
+                  {(["P", "D"] as const).map((side) => (
+                    <div
+                      key={side}
+                      className="rounded-2xl border border-neutral-300 bg-white p-4"
+                    >
+                      <h3 className="text-center text-lg font-semibold text-black">
+                        {side === "P" ? "PLAINTIFF / PROSECUTION" : "DEFENSE"}
+                      </h3>
+                      <div className="mt-4 grid gap-3 md:grid-cols-2">
+                        {form.scores
+                          .filter((score) => score.side === side)
+                          .map((score) => (
+                            <div
+                              key={score.key}
+                              className="rounded-xl border border-neutral-300 bg-white p-3"
+                            >
+                              <label className="text-sm text-black">
+                                {score.label}
+                              </label>
+                              <input
+                                className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                                type="number"
+                                min="1"
+                                max="10"
+                                value={score.value}
+                                onChange={(e) =>
+                                  updateScoreValue(
+                                    index,
+                                    score.key,
+                                    e.target.value
+                                  )
+                                }
+                                placeholder="--"
+                              />
+                            </div>
+                          ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="mt-6 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => saveBallot(index)}
+                    className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                  >
+                    Save Championship Ballot
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </section>
+      </div>
+    </main>
+  );
+}

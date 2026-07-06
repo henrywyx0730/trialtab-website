@@ -51,6 +51,12 @@ const workflow = [
       { href: "/awards", label: "Individual Awards" },
     ],
   },
+  {
+    number: "7",
+    title: "Championship Round",
+    description: "Enter final-round ballots without changing preliminary results.",
+    actions: [{ href: "/championship", label: "Open Championship" }],
+  },
 ];
 
 export default function Home() {

@@ -20,6 +20,9 @@ export async function GET(request: Request) {
       include: {
         teams: true,
         pairings: {
+          where: {
+            isChampionship: false,
+          },
           include: {
             ballots: true,
           },
