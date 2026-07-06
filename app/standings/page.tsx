@@ -15,6 +15,10 @@ type Standing = {
   teamNumber: string;
   teamName: string | null;
   W: number;
+  rankingWins: number;
+  rawWins: number;
+  rawLosses: number;
+  allLossPenaltyCount: number;
   CS: number;
   PD: number;
   S: number;
@@ -89,7 +93,7 @@ export default function StandingsPage() {
 
   return (
     <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-6xl space-y-8">
+      <div className="mx-auto max-w-7xl space-y-8">
         <div>
           <a href="/" className="text-sm text-black hover:underline">
             ← Back
@@ -98,7 +102,8 @@ export default function StandingsPage() {
             Standings
           </h1>
           <p className="mt-2 text-black">
-            Rankings are calculated from submitted ballots: W, CS, PD, and composite score S.
+            Rankings use official W after All Loss penalties, with losses and PD
+            calculated from entered scores.
           </p>
         </div>
 
@@ -150,7 +155,8 @@ export default function StandingsPage() {
             <div>
               <h2 className="text-xl font-semibold text-black">Team Ranking</h2>
               <p className="mt-1 text-sm text-black">
-                S = 6W + 4CS + 2 × PD / (|PD| + 20)
+                S = 6W + 4CS + 2 × PD / (|PD| + 20). CS uses opponents&apos;
+                raw ballot wins.
               </p>
             </div>
 
@@ -171,7 +177,7 @@ export default function StandingsPage() {
                 key={standing.teamId}
                 className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
               >
-                <div className="grid gap-4 md:grid-cols-[80px_1fr_120px_120px_120px_120px] md:items-center">
+                <div className="grid gap-4 md:grid-cols-[64px_1fr_72px_72px_72px_72px_72px_72px_72px] md:items-center">
                   <div>
                     <p className="text-sm text-black">Rank</p>
                     <p className="text-2xl font-semibold text-black">
@@ -194,6 +200,27 @@ export default function StandingsPage() {
                   <div>
                     <p className="text-sm text-black">W</p>
                     <p className="font-semibold text-black">{standing.W}</p>
+                  </div>
+
+                  <div>
+                    <p className="text-sm text-black">Raw W</p>
+                    <p className="font-semibold text-black">
+                      {standing.rawWins}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-sm text-black">All Loss Penalties</p>
+                    <p className="font-semibold text-black">
+                      {standing.allLossPenaltyCount}
+                    </p>
+                  </div>
+
+                  <div>
+                    <p className="text-sm text-black">L</p>
+                    <p className="font-semibold text-black">
+                      {standing.rawLosses}
+                    </p>
                   </div>
 
                   <div>

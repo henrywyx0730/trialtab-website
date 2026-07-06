@@ -1,5 +1,15 @@
 import { prisma } from "@/lib/prisma";
 
+function readCourtroomAllLossPenalty(body: Record<string, unknown>) {
+  if ("allLossPenalty" in body) {
+    return Boolean(body.allLossPenalty);
+  }
+
+  return Boolean(
+    body.prosecutionAllLossPenalty || body.defenseAllLossPenalty
+  );
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -65,6 +75,8 @@ export async function POST(request: Request) {
       );
     }
 
+    const allLossPenalty = readCourtroomAllLossPenalty(body);
+
     const pairing = await prisma.pairing.create({
       data: {
         tournamentId: body.tournamentId,
@@ -72,6 +84,8 @@ export async function POST(request: Request) {
         prosecutionId: body.prosecutionId,
         defenseId: body.defenseId,
         room: body.room || null,
+        prosecutionAllLossPenalty: allLossPenalty,
+        defenseAllLossPenalty: allLossPenalty,
       },
     });
 
@@ -79,6 +93,38 @@ export async function POST(request: Request) {
   } catch (error) {
     return Response.json(
       { error: "Failed to create pairing" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const body = await request.json();
+
+    if (!body.id) {
+      return Response.json(
+        { error: "Missing pairing id" },
+        { status: 400 }
+      );
+    }
+
+    const allLossPenalty = readCourtroomAllLossPenalty(body);
+
+    const pairing = await prisma.pairing.update({
+      where: {
+        id: body.id,
+      },
+      data: {
+        prosecutionAllLossPenalty: allLossPenalty,
+        defenseAllLossPenalty: allLossPenalty,
+      },
+    });
+
+    return Response.json(pairing);
+  } catch (error) {
+    return Response.json(
+      { error: "Failed to update pairing" },
       { status: 500 }
     );
   }

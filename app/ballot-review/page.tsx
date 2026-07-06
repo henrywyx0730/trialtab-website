@@ -22,6 +22,8 @@ type Pairing = {
   prosecutionId: string;
   defenseId: string;
   room: string | null;
+  prosecutionAllLossPenalty: boolean;
+  defenseAllLossPenalty: boolean;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
@@ -187,6 +189,13 @@ export default function BallotReviewPage() {
                       Winner: {getWinnerLabel(ballot, pairing)} · Margin{" "}
                       {ballot.margin ?? 0}
                     </p>
+                    {pairing &&
+                      (pairing.prosecutionAllLossPenalty ||
+                        pairing.defenseAllLossPenalty) && (
+                        <p className="mt-2 text-sm text-black">
+                          Courtroom All Loss
+                        </p>
+                      )}
                   </div>
 
                   <div className="grid grid-cols-2 gap-3 text-center">

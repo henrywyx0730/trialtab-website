@@ -23,6 +23,8 @@ type Pairing = {
   prosecutionId: string;
   defenseId: string;
   room: string | null;
+  prosecutionAllLossPenalty: boolean;
+  defenseAllLossPenalty: boolean;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
@@ -254,7 +256,7 @@ export default function PairingsPage() {
                 key={pairing.id}
                 className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
               >
-                <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
                   <div>
                     <p className="font-semibold">
                       Round {pairing.roundNumber} · Room {pairing.room || "—"}
@@ -273,8 +275,14 @@ export default function PairingsPage() {
                     </p>
                   </div>
 
-                  <div className="text-sm text-black">
-                    Pairing ID: {pairing.id.slice(0, 8)}
+                  <div className="space-y-3 text-sm text-black">
+                    <div>
+                      {pairing.prosecutionAllLossPenalty ||
+                      pairing.defenseAllLossPenalty
+                        ? "Courtroom All Loss"
+                        : "No All Loss"}
+                    </div>
+                    <div>Pairing ID: {pairing.id.slice(0, 8)}</div>
                   </div>
                 </div>
               </div>

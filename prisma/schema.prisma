@@ -37,6 +37,8 @@ model Pairing {
   prosecutionId String
   defenseId     String
   room          String?
+  prosecutionAllLossPenalty Boolean @default(false)
+  defenseAllLossPenalty     Boolean @default(false)
 
   tournament       Tournament @relation(fields: [tournamentId], references: [id])
   ballots          Ballot[]

@@ -29,6 +29,8 @@ type Pairing = {
   prosecutionId: string;
   defenseId: string;
   room: string | null;
+  prosecutionAllLossPenalty: boolean;
+  defenseAllLossPenalty: boolean;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
@@ -448,6 +450,35 @@ export default function BallotsPage() {
     );
   }
 
+  async function updateAllLossPenalty(checked: boolean) {
+    if (!selectedPairing) return;
+
+    setMessage("");
+
+    const res = await fetch("/api/pairings", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: selectedPairing.id,
+        allLossPenalty: checked,
+      }),
+    });
+
+    const data = await res.json();
+
+    if (res.ok) {
+      setPairings((current) =>
+        current.map((pairing) =>
+          pairing.id === selectedPairing.id ? { ...pairing, ...data } : pairing
+        )
+      );
+      setMessage("Updated Courtroom All Loss.");
+    } else {
+      setMessage(data.error || "Failed to update Courtroom All Loss.");
+    }
+  }
 
   async function submitBallot(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -605,6 +636,27 @@ export default function BallotsPage() {
             />
           </div>
         </section>
+
+        {selectedPairing && (
+          <section className="rounded-2xl border border-neutral-300 bg-white p-4 text-sm text-black">
+            <label className="flex items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                className="h-4 w-4 accent-black"
+                checked={
+                  selectedPairing.prosecutionAllLossPenalty ||
+                  selectedPairing.defenseAllLossPenalty
+                }
+                onChange={(e) => updateAllLossPenalty(e.target.checked)}
+              />
+              <span>Courtroom All Loss</span>
+            </label>
+            <p className="mt-2 text-black">
+              Applies to both teams in this courtroom. Scores and PD still
+              count; each team loses 1 tournament ballot win in standings.
+            </p>
+          </section>
+        )}
 
         <form onSubmit={submitBallot} className="space-y-6">
           <section className="grid gap-6 lg:grid-cols-2">

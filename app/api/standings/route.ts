@@ -1,29 +1,5 @@
 import { prisma } from "@/lib/prisma";
-
-type Standing = {
-  teamId: string;
-  teamNumber: string;
-  teamName: string | null;
-  W: number;
-  CS: number;
-  PD: number;
-  S: number;
-  opponents: string[];
-};
-
-function pdComponent(PD: number) {
-  // Stable version: keeps the PD term between -1 and 1.
-  // If NUMT final rulebook uses a different exact formula, only change this function.
-  return PD / (Math.abs(PD) + 20);
-}
-
-function compositeScore(W: number, CS: number, PD: number) {
-  const a = 6;
-  const b = 4;
-  const c = 2;
-
-  return a * W + b * CS + c * pdComponent(PD);
-}
+import { calculateStandings } from "@/lib/standings";
 
 export async function GET(request: Request) {
   try {
@@ -58,67 +34,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const standingsMap = new Map<string, Standing>();
-
-    for (const team of tournament.teams) {
-      standingsMap.set(team.id, {
-        teamId: team.id,
-        teamNumber: team.teamNumber,
-        teamName: team.name,
-        W: 0,
-        CS: 0,
-        PD: 0,
-        S: 0,
-        opponents: [],
-      });
-    }
-
-    for (const pairing of tournament.pairings) {
-      const pStanding = standingsMap.get(pairing.prosecutionId);
-      const dStanding = standingsMap.get(pairing.defenseId);
-
-      if (!pStanding || !dStanding) continue;
-
-      if (!pStanding.opponents.includes(pairing.defenseId)) {
-        pStanding.opponents.push(pairing.defenseId);
-      }
-
-      if (!dStanding.opponents.includes(pairing.prosecutionId)) {
-        dStanding.opponents.push(pairing.prosecutionId);
-      }
-
-      for (const ballot of pairing.ballots) {
-        const pTotal = ballot.prosecutionTotal ?? 0;
-        const dTotal = ballot.defenseTotal ?? 0;
-        const margin = Math.abs(pTotal - dTotal);
-
-        if (pTotal > dTotal) {
-          pStanding.W += 1;
-          pStanding.PD += margin;
-          dStanding.PD -= margin;
-        } else if (dTotal > pTotal) {
-          dStanding.W += 1;
-          dStanding.PD += margin;
-          pStanding.PD -= margin;
-        }
-      }
-    }
-
-    for (const standing of standingsMap.values()) {
-      standing.CS = standing.opponents.reduce((sum, opponentId) => {
-        return sum + (standingsMap.get(opponentId)?.W ?? 0);
-      }, 0);
-
-      standing.S = compositeScore(standing.W, standing.CS, standing.PD);
-    }
-
-    const standings = Array.from(standingsMap.values()).sort((a, b) => {
-      if (b.S !== a.S) return b.S - a.S;
-      if (b.W !== a.W) return b.W - a.W;
-      if (b.CS !== a.CS) return b.CS - a.CS;
-      if (b.PD !== a.PD) return b.PD - a.PD;
-      return a.teamNumber.localeCompare(b.teamNumber);
-    });
+    const standings = calculateStandings(tournament.teams, tournament.pairings);
 
     const opponentNumbers = Object.fromEntries(
       tournament.teams.map((team) => [team.id, team.teamNumber])
