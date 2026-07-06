@@ -39,6 +39,7 @@ export default function TeamsPage() {
   const [teams, setTeams] = useState<Team[]>([]);
   const [teamNumber, setTeamNumber] = useState("");
   const [teamName, setTeamName] = useState("");
+  const [teamNameDrafts, setTeamNameDrafts] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
 
   useEffect(() => {
@@ -55,6 +56,7 @@ export default function TeamsPage() {
   useEffect(() => {
     if (!selectedTournamentId) {
       setTeams([]);
+      setTeamNameDrafts({});
       return;
     }
 
@@ -62,6 +64,11 @@ export default function TeamsPage() {
       const res = await fetch(`/api/teams?tournamentId=${selectedTournamentId}`);
       const data = await res.json();
       setTeams(data);
+      setTeamNameDrafts(
+        Object.fromEntries(
+          data.map((team: Team) => [team.id, team.name ?? ""])
+        )
+      );
     }
 
     loadTeams();
@@ -91,11 +98,47 @@ export default function TeamsPage() {
           compareTeamNumbers(a.teamNumber, b.teamNumber)
         )
       );
+      setTeamNameDrafts((current) => ({
+        ...current,
+        [data.id]: data.name ?? "",
+      }));
       setTeamNumber("");
       setTeamName("");
       setMessage(`Created team ${data.teamNumber}`);
     } else {
       setMessage(data.error || "Something went wrong");
+    }
+  }
+
+  async function saveTeamName(team: Team) {
+    setMessage("");
+
+    const res = await fetch("/api/teams", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: team.id,
+        name: teamNameDrafts[team.id] ?? "",
+      }),
+    });
+
+    const data = await res.json();
+
+    if (res.ok) {
+      setTeams((current) =>
+        current
+          .map((item) => (item.id === team.id ? { ...item, ...data } : item))
+          .sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber))
+      );
+      setTeamNameDrafts((current) => ({
+        ...current,
+        [team.id]: data.name ?? "",
+      }));
+      setMessage(`Saved name for Team ${data.teamNumber}.`);
+    } else {
+      setMessage(data.error || "Failed to save team name.");
     }
   }
 
@@ -175,7 +218,37 @@ export default function TeamsPage() {
                 key={team.id}
                 className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
               >
-                <p className="font-semibold">Team {team.teamNumber}</p>
+                <p className="font-semibold">
+                  Team {team.teamNumber}
+                  {team.name ? ` · ${team.name}` : ""}
+                </p>
+                <div className="mt-3 grid gap-3 md:grid-cols-[1fr_auto] md:items-end">
+                  <div>
+                    <label className="block text-sm text-black">
+                      Team Name
+                    </label>
+                    <input
+                      className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                      value={teamNameDrafts[team.id] ?? ""}
+                      onChange={(e) =>
+                        setTeamNameDrafts((current) => ({
+                          ...current,
+                          [team.id]: e.target.value,
+                        }))
+                      }
+                      placeholder="Optional display name"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => saveTeamName(team)}
+                    className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                  >
+                    Save
+                  </button>
+                </div>
+
                 {team.members.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm text-black">
                     {team.members.map((member) => (
@@ -183,7 +256,7 @@ export default function TeamsPage() {
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-1 text-sm">{team.name || "—"}</p>
+                  <p className="mt-3 text-sm">No members yet.</p>
                 )}
               </div>
             ))}

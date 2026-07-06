@@ -74,3 +74,41 @@ export async function POST(request: Request) {
     );
   }
 }
+
+export async function PATCH(request: Request) {
+  try {
+    const body = await request.json();
+
+    if (!body.id) {
+      return Response.json(
+        { error: "Missing team id" },
+        { status: 400 }
+      );
+    }
+
+    const name = String(body.name ?? "").trim();
+
+    const team = await prisma.team.update({
+      where: {
+        id: body.id,
+      },
+      data: {
+        name: name || null,
+      },
+      include: {
+        members: {
+          orderBy: {
+            name: "asc",
+          },
+        },
+      },
+    });
+
+    return Response.json(team);
+  } catch (error) {
+    return Response.json(
+      { error: "Failed to update team" },
+      { status: 500 }
+    );
+  }
+}
