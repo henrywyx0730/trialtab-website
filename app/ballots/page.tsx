@@ -251,6 +251,8 @@ function buildAwardInputs(): AwardInput[] {
 export default function BallotsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [activeTournamentId, setActiveTournamentId] = useState("");
+  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [selectedPairingId, setSelectedPairingId] = useState("");
   const [judgeName, setJudgeName] = useState("");
@@ -318,6 +320,19 @@ export default function BallotsPage() {
       const data = await res.json();
 
       setTournaments(data);
+
+      const storedId = window.localStorage.getItem("activeTournamentId") || "";
+      const storedName =
+        window.localStorage.getItem("activeTournamentName") || "";
+      const activeTournament = data.find(
+        (tournament: Tournament) => tournament.id === storedId
+      );
+
+      if (activeTournament) {
+        setActiveTournamentId(storedId);
+        setActiveTournamentName(storedName || activeTournament.name);
+        setSelectedTournamentId(storedId);
+      }
     }
 
     loadTournaments();
@@ -580,6 +595,12 @@ export default function BallotsPage() {
             Enter one paper ballot at a time. The form switches between 6v6 and
             4v4 based on the tournament format.
           </p>
+          {activeTournamentId === selectedTournamentId &&
+            activeTournamentName && (
+              <p className="mt-2 text-sm text-black">
+                Active Tournament: {activeTournamentName}
+              </p>
+            )}
         </div>
 
         <section className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3">

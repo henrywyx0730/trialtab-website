@@ -34,6 +34,8 @@ function downloadExport(type: "standings" | "ballots", tournamentId: string) {
 export default function StandingsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [activeTournamentId, setActiveTournamentId] = useState("");
+  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [standings, setStandings] = useState<Standing[]>([]);
   const [message, setMessage] = useState("");
 
@@ -43,6 +45,19 @@ export default function StandingsPage() {
       const data = await res.json();
 
       setTournaments(data);
+
+      const storedId = window.localStorage.getItem("activeTournamentId") || "";
+      const storedName =
+        window.localStorage.getItem("activeTournamentName") || "";
+      const activeTournament = data.find(
+        (tournament: Tournament) => tournament.id === storedId
+      );
+
+      if (activeTournament) {
+        setActiveTournamentId(storedId);
+        setActiveTournamentName(storedName || activeTournament.name);
+        setSelectedTournamentId(storedId);
+      }
     }
 
     loadTournaments();
@@ -105,6 +120,12 @@ export default function StandingsPage() {
             Rankings use official W after All Loss penalties, with losses and PD
             calculated from entered scores.
           </p>
+          {activeTournamentId === selectedTournamentId &&
+            activeTournamentName && (
+              <p className="mt-2 text-sm text-black">
+                Active Tournament: {activeTournamentName}
+              </p>
+            )}
         </div>
 
         <section className="flex flex-col gap-4 rounded-2xl border border-neutral-300 bg-white p-6 md:flex-row md:items-end md:justify-between">

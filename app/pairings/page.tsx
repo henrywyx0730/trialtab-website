@@ -32,6 +32,8 @@ type Pairing = {
 export default function PairingsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [activeTournamentId, setActiveTournamentId] = useState("");
+  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [teams, setTeams] = useState<Team[]>([]);
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [roundNumber, setRoundNumber] = useState(1);
@@ -51,6 +53,19 @@ export default function PairingsPage() {
       const data = await res.json();
 
       setTournaments(data);
+
+      const storedId = window.localStorage.getItem("activeTournamentId") || "";
+      const storedName =
+        window.localStorage.getItem("activeTournamentName") || "";
+      const activeTournament = data.find(
+        (tournament: Tournament) => tournament.id === storedId
+      );
+
+      if (activeTournament) {
+        setActiveTournamentId(storedId);
+        setActiveTournamentName(storedName || activeTournament.name);
+        setSelectedTournamentId(storedId);
+      }
     }
 
     loadTournaments();
@@ -136,6 +151,12 @@ export default function PairingsPage() {
           <p className="mt-2 text-black">
             Create round pairings by assigning one team to π and one team to Δ.
           </p>
+          {activeTournamentId === selectedTournamentId &&
+            activeTournamentName && (
+              <p className="mt-2 text-sm text-black">
+                Active Tournament: {activeTournamentName}
+              </p>
+            )}
         </div>
 
         <section className="rounded-2xl border border-neutral-300 bg-white p-6">
