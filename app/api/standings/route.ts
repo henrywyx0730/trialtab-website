@@ -50,7 +50,7 @@ export async function GET(request: Request) {
       standings: standings.map((standing, index) => ({
         rank: index + 1,
         ...standing,
-        S: Number(standing.S.toFixed(3)),
+        S: Number(standing.S.toFixed(6)),
         opponents: standing.opponents.map((id) => opponentNumbers[id] ?? "?"),
       })),
     });

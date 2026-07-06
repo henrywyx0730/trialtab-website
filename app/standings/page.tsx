@@ -182,7 +182,7 @@ export default function StandingsPage() {
             </div>
 
             <p className="text-sm text-black">
-              Tiebreak display order: S, W, CS, PD, Team #
+              Tiebreak display order: S, Official W, CS, PD, Team #
             </p>
           </div>
 
@@ -219,7 +219,7 @@ export default function StandingsPage() {
                   </div>
 
                   <div>
-                    <p className="text-sm text-black">W</p>
+                    <p className="text-sm text-black">Official W</p>
                     <p className="font-semibold text-black">{standing.W}</p>
                   </div>
 

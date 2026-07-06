@@ -114,7 +114,7 @@ export default function AwardsPage() {
               </div>
 
               <div>
-                <p className="text-sm text-black">Ballots</p>
+                <p className="text-sm text-black">Nominations</p>
                 <p className="text-xl font-semibold text-black">
                   {row.nominations}
                 </p>

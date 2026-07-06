@@ -46,6 +46,17 @@ export function compositeScore(rankingWins: number, CS: number, PD: number) {
   return a * rankingWins + b * CS + c * pdComponent(PD);
 }
 
+function compareTeamNumbers(a: string, b: string) {
+  const numericA = Number(a);
+  const numericB = Number(b);
+
+  if (Number.isFinite(numericA) && Number.isFinite(numericB)) {
+    return numericA - numericB;
+  }
+
+  return a.localeCompare(b);
+}
+
 export function calculateStandings(
   teams: TeamForStandings[],
   pairings: PairingForStandings[]
@@ -83,11 +94,11 @@ export function calculateStandings(
       dStanding.opponents.push(pairing.prosecutionId);
     }
 
-    if (pairing.prosecutionAllLossPenalty) {
+    if (
+      pairing.prosecutionAllLossPenalty ||
+      pairing.defenseAllLossPenalty
+    ) {
       pStanding.allLossPenaltyCount += 1;
-    }
-
-    if (pairing.defenseAllLossPenalty) {
       dStanding.allLossPenaltyCount += 1;
     }
 
@@ -127,6 +138,6 @@ export function calculateStandings(
     if (b.rankingWins !== a.rankingWins) return b.rankingWins - a.rankingWins;
     if (b.CS !== a.CS) return b.CS - a.CS;
     if (b.PD !== a.PD) return b.PD - a.PD;
-    return a.teamNumber.localeCompare(b.teamNumber);
+    return compareTeamNumbers(a.teamNumber, b.teamNumber);
   });
 }

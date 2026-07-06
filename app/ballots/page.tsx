@@ -781,7 +781,8 @@ export default function BallotsPage() {
               </h2>
               <p className="mt-2 text-sm text-black">
                 Enter the OA / OW section from the bottom of the paper ballot.
-                Rank 1/2/3/4 gives 4/3/2/1 points; winning side bonus is added automatically.
+                Rank 1/2/3/4 gives 4/3/2/1 points; winning side bonus is added
+                automatically. Tied ballots receive no winner-side bonus.
               </p>
             </div>
 
