@@ -138,6 +138,10 @@ export async function PATCH(request: Request) {
       data.defenseAllLossPenalty = allLossPenalty;
     }
 
+    if ("room" in body) {
+      data.room = readOptionalString(body.room);
+    }
+
     if ("presidingJudgeName" in body) {
       data.presidingJudgeName = readOptionalString(body.presidingJudgeName);
     }

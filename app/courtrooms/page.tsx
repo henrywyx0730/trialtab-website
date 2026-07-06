@@ -1,0 +1,517 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+
+type Tournament = {
+  id: string;
+  name: string;
+  rounds: number;
+  format: string;
+};
+
+type Team = {
+  id: string;
+  tournamentId: string;
+  teamNumber: string;
+  name: string | null;
+};
+
+type Pairing = {
+  id: string;
+  tournamentId: string;
+  roundNumber: number;
+  prosecutionId: string;
+  defenseId: string;
+  room: string | null;
+  presidingJudgeName: string | null;
+  scoringJudgeNames: string | null;
+  prosecutionTeam: Team | null;
+  defenseTeam: Team | null;
+};
+
+type ScheduleDraft = {
+  room: string;
+  presidingJudgeName: string;
+  scoringJudgeNames: string;
+};
+
+function teamDisplay(team: Team | null) {
+  if (!team) {
+    return "Team ?";
+  }
+
+  return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
+}
+
+function displayText(value: string | null | undefined) {
+  return value?.trim() || "—";
+}
+
+function filenameText(value: string) {
+  return value
+    .trim()
+    .replace(/[^a-z0-9]+/gi, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
+}
+
+function buildScheduleDrafts(pairings: Pairing[]) {
+  return pairings.reduce<Record<string, ScheduleDraft>>((drafts, pairing) => {
+    drafts[pairing.id] = {
+      room: pairing.room || "",
+      presidingJudgeName: pairing.presidingJudgeName || "",
+      scoringJudgeNames: pairing.scoringJudgeNames || "",
+    };
+
+    return drafts;
+  }, {});
+}
+
+function wrapCanvasText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+) {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let line = "";
+
+  words.forEach((word) => {
+    const nextLine = line ? `${line} ${word}` : word;
+
+    if (context.measureText(nextLine).width <= maxWidth || !line) {
+      line = nextLine;
+      return;
+    }
+
+    lines.push(line);
+    line = word;
+  });
+
+  if (line) {
+    lines.push(line);
+  }
+
+  return lines;
+}
+
+export default function CourtroomsPage() {
+  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [activeTournamentId, setActiveTournamentId] = useState("");
+  const [activeTournamentName, setActiveTournamentName] = useState("");
+  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [roundNumber, setRoundNumber] = useState(1);
+  const [scheduleDrafts, setScheduleDrafts] = useState<
+    Record<string, ScheduleDraft>
+  >({});
+  const [message, setMessage] = useState("");
+
+  const selectedTournament = useMemo(
+    () =>
+      tournaments.find(
+        (tournament) => tournament.id === selectedTournamentId
+      ),
+    [tournaments, selectedTournamentId]
+  );
+
+  const selectedRoundPairings = useMemo(
+    () => pairings.filter((pairing) => pairing.roundNumber === roundNumber),
+    [pairings, roundNumber]
+  );
+
+  useEffect(() => {
+    async function loadTournaments() {
+      const res = await fetch("/api/tournaments");
+      const data = await res.json();
+
+      setTournaments(data);
+
+      const storedId = window.localStorage.getItem("activeTournamentId") || "";
+      const storedName =
+        window.localStorage.getItem("activeTournamentName") || "";
+      const activeTournament = data.find(
+        (tournament: Tournament) => tournament.id === storedId
+      );
+
+      if (activeTournament) {
+        setActiveTournamentId(storedId);
+        setActiveTournamentName(storedName || activeTournament.name);
+        setSelectedTournamentId(storedId);
+      }
+    }
+
+    loadTournaments();
+  }, []);
+
+  useEffect(() => {
+    if (!selectedTournamentId) {
+      setPairings([]);
+      setScheduleDrafts({});
+      return;
+    }
+
+    async function loadPairings() {
+      const res = await fetch(
+        `/api/pairings?tournamentId=${selectedTournamentId}`
+      );
+      const data = await res.json();
+
+      setPairings(data);
+      setScheduleDrafts(buildScheduleDrafts(data));
+    }
+
+    loadPairings();
+  }, [selectedTournamentId]);
+
+  function updateScheduleDraft(
+    pairingId: string,
+    field: keyof ScheduleDraft,
+    value: string
+  ) {
+    setScheduleDrafts((current) => ({
+      ...current,
+      [pairingId]: {
+        room: current[pairingId]?.room || "",
+        presidingJudgeName: current[pairingId]?.presidingJudgeName || "",
+        scoringJudgeNames: current[pairingId]?.scoringJudgeNames || "",
+        [field]: value,
+      },
+    }));
+  }
+
+  async function saveSchedule(pairingId: string) {
+    setMessage("");
+
+    const draft = scheduleDrafts[pairingId] || {
+      room: "",
+      presidingJudgeName: "",
+      scoringJudgeNames: "",
+    };
+
+    const res = await fetch("/api/pairings", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: pairingId,
+        room: draft.room,
+        presidingJudgeName: draft.presidingJudgeName,
+        scoringJudgeNames: draft.scoringJudgeNames,
+      }),
+    });
+
+    const data = await res.json();
+
+    if (res.ok) {
+      setPairings((current) =>
+        current.map((pairing) =>
+          pairing.id === pairingId
+            ? {
+                ...pairing,
+                room: data.room,
+                presidingJudgeName: data.presidingJudgeName,
+                scoringJudgeNames: data.scoringJudgeNames,
+              }
+            : pairing
+        )
+      );
+      setScheduleDrafts((current) => ({
+        ...current,
+        [pairingId]: {
+          room: data.room || "",
+          presidingJudgeName: data.presidingJudgeName || "",
+          scoringJudgeNames: data.scoringJudgeNames || "",
+        },
+      }));
+      setMessage("Saved courtroom schedule.");
+    } else {
+      setMessage(data.error || "Could not save courtroom schedule.");
+    }
+  }
+
+  function exportRoundImage() {
+    if (!selectedTournament) {
+      setMessage("Select a tournament before exporting.");
+      return;
+    }
+
+    if (selectedRoundPairings.length === 0) {
+      setMessage(`No Round ${roundNumber} pairings to export.`);
+      return;
+    }
+
+    const scale = 2;
+    const width = 1600;
+    const margin = 64;
+    const titleHeight = 118;
+    const headerHeight = 56;
+    const rowMinHeight = 68;
+    const columns = [
+      { label: "Room", width: 150 },
+      { label: "P Team", width: 310 },
+      { label: "D Team", width: 310 },
+      { label: "Presiding Judge", width: 285 },
+      { label: "Scoring Judge(s)", width: 417 },
+    ];
+    const canvas = document.createElement("canvas");
+    const measureContext = canvas.getContext("2d");
+
+    if (!measureContext) {
+      setMessage("Could not prepare image export.");
+      return;
+    }
+
+    measureContext.font = "26px Arial";
+
+    const rows = selectedRoundPairings.map((pairing) => {
+      const cells = [
+        displayText(pairing.room),
+        teamDisplay(pairing.prosecutionTeam),
+        teamDisplay(pairing.defenseTeam),
+        displayText(pairing.presidingJudgeName),
+        displayText(pairing.scoringJudgeNames),
+      ];
+      const lines = cells.map((cell, index) =>
+        wrapCanvasText(measureContext, cell, columns[index].width - 28)
+      );
+      const rowHeight = Math.max(
+        rowMinHeight,
+        ...lines.map((cellLines) => cellLines.length * 30 + 28)
+      );
+
+      return { lines, rowHeight };
+    });
+
+    const height =
+      margin * 2 +
+      titleHeight +
+      headerHeight +
+      rows.reduce((total, row) => total + row.rowHeight, 0);
+
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+
+    const context = canvas.getContext("2d");
+
+    if (!context) {
+      setMessage("Could not prepare image export.");
+      return;
+    }
+
+    context.scale(scale, scale);
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#000000";
+    context.strokeStyle = "#000000";
+    context.lineWidth = 2;
+
+    context.font = "700 40px Arial";
+    context.fillText(selectedTournament.name, margin, margin + 40);
+    context.font = "700 30px Arial";
+    context.fillText(`Round ${roundNumber} Pairings`, margin, margin + 82);
+
+    let y = margin + titleHeight;
+    let x = margin;
+
+    context.font = "700 22px Arial";
+    columns.forEach((column) => {
+      context.strokeRect(x, y, column.width, headerHeight);
+      context.fillText(column.label, x + 14, y + 36);
+      x += column.width;
+    });
+
+    y += headerHeight;
+    context.font = "26px Arial";
+
+    rows.forEach((row) => {
+      x = margin;
+      row.lines.forEach((cellLines, index) => {
+        context.strokeRect(x, y, columns[index].width, row.rowHeight);
+        cellLines.forEach((line, lineIndex) => {
+          context.fillText(line, x + 14, y + 34 + lineIndex * 30);
+        });
+        x += columns[index].width;
+      });
+      y += row.rowHeight;
+    });
+
+    const link = document.createElement("a");
+    const tournamentName = filenameText(selectedTournament.name) || "tournament";
+    link.download = `${tournamentName}-round-${roundNumber}-pairings.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    setMessage(`Exported Round ${roundNumber} pairings image.`);
+  }
+
+  return (
+    <main className="min-h-screen bg-white p-10 text-black">
+      <div className="mx-auto max-w-6xl space-y-8">
+        <div>
+          <a href="/" className="text-sm text-black hover:underline">
+            ← Back
+          </a>
+          <h1 className="mt-6 text-3xl font-semibold text-black">
+            Courtroom Schedule
+          </h1>
+          <p className="mt-2 text-black">
+            Assign rooms and judges for each round pairing.
+          </p>
+          {activeTournamentId === selectedTournamentId &&
+            activeTournamentName && (
+              <p className="mt-2 text-sm text-black">
+                Active Tournament: {activeTournamentName}
+              </p>
+            )}
+        </div>
+
+        <section className="grid gap-4 rounded-xl border border-neutral-300 bg-white p-5 md:grid-cols-[1fr_14rem_auto] md:items-end">
+          <div>
+            <label className="block text-sm font-medium text-black">
+              Tournament
+            </label>
+            <select
+              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              value={selectedTournamentId}
+              onChange={(e) => setSelectedTournamentId(e.target.value)}
+            >
+              <option value="">Please Select</option>
+              {tournaments.map((tournament) => (
+                <option key={tournament.id} value={tournament.id}>
+                  {tournament.name} · {tournament.format} · {tournament.rounds} rounds
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium text-black">
+              Round
+            </label>
+            <select
+              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              value={roundNumber}
+              onChange={(e) => setRoundNumber(Number(e.target.value))}
+            >
+              {Array.from(
+                { length: selectedTournament?.rounds || 4 },
+                (_, index) => index + 1
+              ).map((round) => (
+                <option key={round} value={round}>
+                  Round {round}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <button
+            type="button"
+            className="rounded-xl border border-black bg-white px-4 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
+            onClick={exportRoundImage}
+            disabled={!selectedTournamentId || selectedRoundPairings.length === 0}
+          >
+            Export Round Image
+          </button>
+        </section>
+
+        {message && <p className="text-sm text-black">{message}</p>}
+
+        <section className="rounded-xl border border-neutral-300 bg-white p-5">
+          <div className="overflow-x-auto">
+            {selectedRoundPairings.length === 0 && (
+              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-sm text-black">
+                No pairings for Round {roundNumber}.
+              </div>
+            )}
+
+            {selectedRoundPairings.length > 0 && (
+              <table className="w-full min-w-[980px] border-collapse text-left text-sm text-black">
+                <thead>
+                  <tr className="border-b border-neutral-300">
+                    <th className="py-3 pr-4 font-semibold">Room</th>
+                    <th className="py-3 pr-4 font-semibold">P Team</th>
+                    <th className="py-3 pr-4 font-semibold">D Team</th>
+                    <th className="py-3 pr-4 font-semibold">Presiding Judge</th>
+                    <th className="py-3 pr-4 font-semibold">Scoring Judge(s)</th>
+                    <th className="py-3 font-semibold">Save</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {selectedRoundPairings.map((pairing) => (
+                    <tr key={pairing.id} className="border-b border-neutral-200 align-top">
+                      <td className="py-3 pr-4">
+                        <input
+                          className="w-32 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          value={scheduleDrafts[pairing.id]?.room || ""}
+                          onChange={(e) =>
+                            updateScheduleDraft(
+                              pairing.id,
+                              "room",
+                              e.target.value
+                            )
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td className="py-3 pr-4">
+                        {teamDisplay(pairing.prosecutionTeam)}
+                      </td>
+                      <td className="py-3 pr-4">
+                        {teamDisplay(pairing.defenseTeam)}
+                      </td>
+                      <td className="py-3 pr-4">
+                        <input
+                          className="w-52 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          value={
+                            scheduleDrafts[pairing.id]?.presidingJudgeName ||
+                            ""
+                          }
+                          onChange={(e) =>
+                            updateScheduleDraft(
+                              pairing.id,
+                              "presidingJudgeName",
+                              e.target.value
+                            )
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td className="py-3 pr-4">
+                        <input
+                          className="w-64 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          value={
+                            scheduleDrafts[pairing.id]?.scoringJudgeNames || ""
+                          }
+                          onChange={(e) =>
+                            updateScheduleDraft(
+                              pairing.id,
+                              "scoringJudgeNames",
+                              e.target.value
+                            )
+                          }
+                          placeholder="—"
+                        />
+                      </td>
+                      <td className="py-3">
+                        <button
+                          type="button"
+                          className="rounded-lg border border-black bg-white px-3 py-2 font-medium text-black hover:bg-neutral-100"
+                          onClick={() => saveSchedule(pairing.id)}
+                        >
+                          Save
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}

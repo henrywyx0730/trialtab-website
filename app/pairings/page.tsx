@@ -23,29 +23,11 @@ type Pairing = {
   prosecutionId: string;
   defenseId: string;
   room: string | null;
-  prosecutionAllLossPenalty: boolean;
-  defenseAllLossPenalty: boolean;
   presidingJudgeName: string | null;
   scoringJudgeNames: string | null;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
-
-type JudgeDraft = {
-  presidingJudgeName: string;
-  scoringJudgeNames: string;
-};
-
-function buildJudgeDrafts(pairings: Pairing[]) {
-  return pairings.reduce<Record<string, JudgeDraft>>((drafts, pairing) => {
-    drafts[pairing.id] = {
-      presidingJudgeName: pairing.presidingJudgeName || "",
-      scoringJudgeNames: pairing.scoringJudgeNames || "",
-    };
-
-    return drafts;
-  }, {});
-}
 
 function teamDisplay(team: Team | null) {
   if (!team) {
@@ -53,46 +35,6 @@ function teamDisplay(team: Team | null) {
   }
 
   return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
-}
-
-function displayText(value: string | null | undefined) {
-  return value?.trim() || "—";
-}
-
-function filenameText(value: string) {
-  return value
-    .trim()
-    .replace(/[^a-z0-9]+/gi, "-")
-    .replace(/^-|-$/g, "")
-    .toLowerCase();
-}
-
-function wrapCanvasText(
-  context: CanvasRenderingContext2D,
-  text: string,
-  maxWidth: number
-) {
-  const words = text.split(/\s+/);
-  const lines: string[] = [];
-  let line = "";
-
-  words.forEach((word) => {
-    const nextLine = line ? `${line} ${word}` : word;
-
-    if (context.measureText(nextLine).width <= maxWidth || !line) {
-      line = nextLine;
-      return;
-    }
-
-    lines.push(line);
-    line = word;
-  });
-
-  if (line) {
-    lines.push(line);
-  }
-
-  return lines;
 }
 
 export default function PairingsPage() {
@@ -105,20 +47,11 @@ export default function PairingsPage() {
   const [roundNumber, setRoundNumber] = useState(1);
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
-  const [room, setRoom] = useState("");
   const [message, setMessage] = useState("");
-  const [judgeDrafts, setJudgeDrafts] = useState<Record<string, JudgeDraft>>(
-    {}
-  );
 
   const selectedTournament = useMemo(
     () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
     [tournaments, selectedTournamentId]
-  );
-
-  const selectedRoundPairings = useMemo(
-    () => pairings.filter((pairing) => pairing.roundNumber === roundNumber),
-    [pairings, roundNumber]
   );
 
   useEffect(() => {
@@ -149,7 +82,6 @@ export default function PairingsPage() {
     if (!selectedTournamentId) {
       setTeams([]);
       setPairings([]);
-      setJudgeDrafts({});
       setProsecutionId("");
       setDefenseId("");
       return;
@@ -166,7 +98,6 @@ export default function PairingsPage() {
 
       setTeams(teamsData);
       setPairings(pairingsData);
-      setJudgeDrafts(buildJudgeDrafts(pairingsData));
 
       if (teamsData.length > 0) {
         setProsecutionId(teamsData[0].id);
@@ -194,7 +125,6 @@ export default function PairingsPage() {
         roundNumber,
         prosecutionId,
         defenseId,
-        room,
       }),
     });
 
@@ -207,190 +137,10 @@ export default function PairingsPage() {
       const pairingsData = await pairingsRes.json();
 
       setPairings(pairingsData);
-      setJudgeDrafts(buildJudgeDrafts(pairingsData));
-      setRoom("");
       setMessage("Created pairing.");
     } else {
       setMessage(data.error || "Something went wrong");
     }
-  }
-
-  function updateJudgeDraft(
-    pairingId: string,
-    field: keyof JudgeDraft,
-    value: string
-  ) {
-    setJudgeDrafts((current) => ({
-      ...current,
-      [pairingId]: {
-        presidingJudgeName: current[pairingId]?.presidingJudgeName || "",
-        scoringJudgeNames: current[pairingId]?.scoringJudgeNames || "",
-        [field]: value,
-      },
-    }));
-  }
-
-  async function saveJudges(pairingId: string) {
-    setMessage("");
-
-    const draft = judgeDrafts[pairingId] || {
-      presidingJudgeName: "",
-      scoringJudgeNames: "",
-    };
-
-    const res = await fetch("/api/pairings", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        id: pairingId,
-        presidingJudgeName: draft.presidingJudgeName,
-        scoringJudgeNames: draft.scoringJudgeNames,
-      }),
-    });
-
-    const data = await res.json();
-
-    if (res.ok) {
-      setPairings((current) =>
-        current.map((pairing) =>
-          pairing.id === pairingId
-            ? {
-                ...pairing,
-                presidingJudgeName: data.presidingJudgeName,
-                scoringJudgeNames: data.scoringJudgeNames,
-              }
-            : pairing
-        )
-      );
-      setJudgeDrafts((current) => ({
-        ...current,
-        [pairingId]: {
-          presidingJudgeName: data.presidingJudgeName || "",
-          scoringJudgeNames: data.scoringJudgeNames || "",
-        },
-      }));
-      setMessage("Saved judge assignments.");
-    } else {
-      setMessage(data.error || "Could not save judge assignments.");
-    }
-  }
-
-  function exportRoundImage() {
-    if (!selectedTournament) {
-      setMessage("Select a tournament before exporting.");
-      return;
-    }
-
-    if (selectedRoundPairings.length === 0) {
-      setMessage(`No Round ${roundNumber} pairings to export.`);
-      return;
-    }
-
-    const scale = 2;
-    const width = 1600;
-    const margin = 64;
-    const titleHeight = 118;
-    const headerHeight = 56;
-    const rowMinHeight = 68;
-    const columns = [
-      { label: "Room", width: 150 },
-      { label: "P Team", width: 310 },
-      { label: "D Team", width: 310 },
-      { label: "Presiding Judge", width: 285 },
-      { label: "Scoring Judge(s)", width: 417 },
-    ];
-    const canvas = document.createElement("canvas");
-    const measureContext = canvas.getContext("2d");
-
-    if (!measureContext) {
-      setMessage("Could not prepare image export.");
-      return;
-    }
-
-    measureContext.font = "26px Arial";
-
-    const rows = selectedRoundPairings.map((pairing) => {
-      const cells = [
-        displayText(pairing.room),
-        teamDisplay(pairing.prosecutionTeam),
-        teamDisplay(pairing.defenseTeam),
-        displayText(pairing.presidingJudgeName),
-        displayText(pairing.scoringJudgeNames),
-      ];
-      const lines = cells.map((cell, index) =>
-        wrapCanvasText(measureContext, cell, columns[index].width - 28)
-      );
-      const rowHeight = Math.max(
-        rowMinHeight,
-        ...lines.map((cellLines) => cellLines.length * 30 + 28)
-      );
-
-      return { lines, rowHeight };
-    });
-
-    const height =
-      margin * 2 +
-      titleHeight +
-      headerHeight +
-      rows.reduce((total, row) => total + row.rowHeight, 0);
-
-    canvas.width = width * scale;
-    canvas.height = height * scale;
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-
-    const context = canvas.getContext("2d");
-
-    if (!context) {
-      setMessage("Could not prepare image export.");
-      return;
-    }
-
-    context.scale(scale, scale);
-    context.fillStyle = "#ffffff";
-    context.fillRect(0, 0, width, height);
-    context.fillStyle = "#000000";
-    context.strokeStyle = "#000000";
-    context.lineWidth = 2;
-
-    context.font = "700 40px Arial";
-    context.fillText(selectedTournament.name, margin, margin + 40);
-    context.font = "700 30px Arial";
-    context.fillText(`Round ${roundNumber} Pairings`, margin, margin + 82);
-
-    let y = margin + titleHeight;
-    let x = margin;
-
-    context.font = "700 22px Arial";
-    columns.forEach((column) => {
-      context.strokeRect(x, y, column.width, headerHeight);
-      context.fillText(column.label, x + 14, y + 36);
-      x += column.width;
-    });
-
-    y += headerHeight;
-    context.font = "26px Arial";
-
-    rows.forEach((row) => {
-      x = margin;
-      row.lines.forEach((cellLines, index) => {
-        context.strokeRect(x, y, columns[index].width, row.rowHeight);
-        cellLines.forEach((line, lineIndex) => {
-          context.fillText(line, x + 14, y + 34 + lineIndex * 30);
-        });
-        x += columns[index].width;
-      });
-      y += row.rowHeight;
-    });
-
-    const link = document.createElement("a");
-    const tournamentName = filenameText(selectedTournament.name) || "tournament";
-    link.download = `${tournamentName}-round-${roundNumber}-pairings.png`;
-    link.href = canvas.toDataURL("image/png");
-    link.click();
-    setMessage(`Exported Round ${roundNumber} pairings image.`);
   }
 
   return (
@@ -404,7 +154,7 @@ export default function PairingsPage() {
             Pairings
           </h1>
           <p className="mt-2 text-black">
-            Create round pairings by assigning one team to P and one team to D.
+            Create preliminary round matchups by assigning one team to P and one team to D.
           </p>
           {activeTournamentId === selectedTournamentId &&
             activeTournamentName && (
@@ -432,10 +182,9 @@ export default function PairingsPage() {
           </select>
         </section>
 
-        <form
-          onSubmit={createPairing}
-          className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-2"
-        >
+        <form onSubmit={createPairing} className="rounded-xl border border-neutral-300 bg-white p-5">
+          <h2 className="text-lg font-semibold text-black">Create Pairing</h2>
+          <div className="mt-4 grid gap-4 md:grid-cols-3">
           <div>
             <label className="block text-sm font-medium text-black">
               Round
@@ -454,18 +203,6 @@ export default function PairingsPage() {
                 </option>
               ))}
             </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Room
-            </label>
-            <input
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={room}
-              onChange={(e) => setRoom(e.target.value)}
-              placeholder="A / 101 / Courtroom 1"
-            />
           </div>
 
           <div>
@@ -507,8 +244,9 @@ export default function PairingsPage() {
               ))}
             </select>
           </div>
+          </div>
 
-          <div className="md:col-span-2">
+          <div className="mt-4">
             <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
               Create Pairing
             </button>
@@ -517,128 +255,38 @@ export default function PairingsPage() {
           </div>
         </form>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-            <div>
-              <h2 className="text-xl font-semibold text-black">
-                Pairing List
-              </h2>
-              <p className="mt-1 text-sm text-black">
-                Export uses the currently selected round: Round {roundNumber}.
-              </p>
-            </div>
+        <section className="rounded-xl border border-neutral-300 bg-white p-5">
+          <h2 className="text-lg font-semibold text-black">Pairings</h2>
 
-            <button
-              type="button"
-              className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
-              onClick={exportRoundImage}
-              disabled={!selectedTournamentId || selectedRoundPairings.length === 0}
-            >
-              Export Round Image
-            </button>
-          </div>
-
-          <div className="mt-4 space-y-3">
+          <div className="mt-4 overflow-x-auto">
             {pairings.length === 0 && (
-              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-black">
+              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-sm text-black">
                 No pairings yet.
               </div>
             )}
 
-            {pairings.map((pairing) => (
-              <div
-                key={pairing.id}
-                className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
-              >
-                <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
-                  <div>
-                    <p className="font-semibold">
-                      Round {pairing.roundNumber} · Room {pairing.room || "—"}
-                    </p>
-                    <p className="mt-1 text-sm text-black">
-                      P Team {pairing.prosecutionTeam?.teamNumber || "?"}
-                      {pairing.prosecutionTeam?.name
-                        ? ` · ${pairing.prosecutionTeam.name}`
-                        : ""}
-                    </p>
-                    <p className="mt-1 text-sm text-black">
-                      D Team {pairing.defenseTeam?.teamNumber || "?"}
-                      {pairing.defenseTeam?.name
-                        ? ` · ${pairing.defenseTeam.name}`
-                        : ""}
-                    </p>
-                    <p className="mt-3 text-sm text-black">
-                      Presiding Judge:{" "}
-                      {pairing.presidingJudgeName || "Not assigned"}
-                    </p>
-                    <p className="mt-1 text-sm text-black">
-                      Scoring Judge(s):{" "}
-                      {pairing.scoringJudgeNames || "Not assigned"}
-                    </p>
-                  </div>
-
-                  <div className="space-y-3 text-sm text-black">
-                    <div>
-                      {pairing.prosecutionAllLossPenalty ||
-                      pairing.defenseAllLossPenalty
-                        ? "Courtroom All Loss"
-                        : "No All Loss"}
-                    </div>
-                    <div>Pairing ID: {pairing.id.slice(0, 8)}</div>
-                  </div>
-                </div>
-
-                <div className="mt-5 grid gap-4 border-t border-neutral-300 pt-4 md:grid-cols-2">
-                  <div>
-                    <label className="block text-sm font-medium text-black">
-                      Presiding Judge
-                    </label>
-                    <input
-                      className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                      value={
-                        judgeDrafts[pairing.id]?.presidingJudgeName || ""
-                      }
-                      onChange={(e) =>
-                        updateJudgeDraft(
-                          pairing.id,
-                          "presidingJudgeName",
-                          e.target.value
-                        )
-                      }
-                      placeholder="Judge name"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="block text-sm font-medium text-black">
-                      Scoring Judge(s)
-                    </label>
-                    <input
-                      className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                      value={judgeDrafts[pairing.id]?.scoringJudgeNames || ""}
-                      onChange={(e) =>
-                        updateJudgeDraft(
-                          pairing.id,
-                          "scoringJudgeNames",
-                          e.target.value
-                        )
-                      }
-                      placeholder="Names, separated by commas"
-                    />
-                  </div>
-
-                  <div className="md:col-span-2">
-                    <button
-                      type="button"
-                      className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100"
-                      onClick={() => saveJudges(pairing.id)}
-                    >
-                      Save Judges
-                    </button>
-                  </div>
-                </div>
-              </div>
-            ))}
+            {pairings.length > 0 && (
+              <table className="w-full min-w-[720px] border-collapse text-left text-sm text-black">
+                <thead>
+                  <tr className="border-b border-neutral-300">
+                    <th className="py-3 pr-4 font-semibold">Round</th>
+                    <th className="py-3 pr-4 font-semibold">Room</th>
+                    <th className="py-3 pr-4 font-semibold">P Team</th>
+                    <th className="py-3 pr-4 font-semibold">D Team</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {pairings.map((pairing) => (
+                    <tr key={pairing.id} className="border-b border-neutral-200">
+                      <td className="py-3 pr-4">Round {pairing.roundNumber}</td>
+                      <td className="py-3 pr-4">{pairing.room || "—"}</td>
+                      <td className="py-3 pr-4">{teamDisplay(pairing.prosecutionTeam)}</td>
+                      <td className="py-3 pr-4">{teamDisplay(pairing.defenseTeam)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </section>
       </div>
