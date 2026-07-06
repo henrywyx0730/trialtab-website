@@ -5,7 +5,7 @@ const workflow = [
     href: "/setup",
     label: "01",
     title: "Setup Tournament",
-    description: "Create a tournament and choose 6v6 or 4v4.",
+    description: "Create a 4v4 summer tournament.",
   },
   {
     href: "/teams",
