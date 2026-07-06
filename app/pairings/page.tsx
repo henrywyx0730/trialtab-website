@@ -25,9 +25,75 @@ type Pairing = {
   room: string | null;
   prosecutionAllLossPenalty: boolean;
   defenseAllLossPenalty: boolean;
+  presidingJudgeName: string | null;
+  scoringJudgeNames: string | null;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
+
+type JudgeDraft = {
+  presidingJudgeName: string;
+  scoringJudgeNames: string;
+};
+
+function buildJudgeDrafts(pairings: Pairing[]) {
+  return pairings.reduce<Record<string, JudgeDraft>>((drafts, pairing) => {
+    drafts[pairing.id] = {
+      presidingJudgeName: pairing.presidingJudgeName || "",
+      scoringJudgeNames: pairing.scoringJudgeNames || "",
+    };
+
+    return drafts;
+  }, {});
+}
+
+function teamDisplay(team: Team | null) {
+  if (!team) {
+    return "Team ?";
+  }
+
+  return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
+}
+
+function displayText(value: string | null | undefined) {
+  return value?.trim() || "—";
+}
+
+function filenameText(value: string) {
+  return value
+    .trim()
+    .replace(/[^a-z0-9]+/gi, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
+}
+
+function wrapCanvasText(
+  context: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number
+) {
+  const words = text.split(/\s+/);
+  const lines: string[] = [];
+  let line = "";
+
+  words.forEach((word) => {
+    const nextLine = line ? `${line} ${word}` : word;
+
+    if (context.measureText(nextLine).width <= maxWidth || !line) {
+      line = nextLine;
+      return;
+    }
+
+    lines.push(line);
+    line = word;
+  });
+
+  if (line) {
+    lines.push(line);
+  }
+
+  return lines;
+}
 
 export default function PairingsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
@@ -41,10 +107,18 @@ export default function PairingsPage() {
   const [defenseId, setDefenseId] = useState("");
   const [room, setRoom] = useState("");
   const [message, setMessage] = useState("");
+  const [judgeDrafts, setJudgeDrafts] = useState<Record<string, JudgeDraft>>(
+    {}
+  );
 
   const selectedTournament = useMemo(
     () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
     [tournaments, selectedTournamentId]
+  );
+
+  const selectedRoundPairings = useMemo(
+    () => pairings.filter((pairing) => pairing.roundNumber === roundNumber),
+    [pairings, roundNumber]
   );
 
   useEffect(() => {
@@ -75,6 +149,7 @@ export default function PairingsPage() {
     if (!selectedTournamentId) {
       setTeams([]);
       setPairings([]);
+      setJudgeDrafts({});
       setProsecutionId("");
       setDefenseId("");
       return;
@@ -91,6 +166,7 @@ export default function PairingsPage() {
 
       setTeams(teamsData);
       setPairings(pairingsData);
+      setJudgeDrafts(buildJudgeDrafts(pairingsData));
 
       if (teamsData.length > 0) {
         setProsecutionId(teamsData[0].id);
@@ -131,11 +207,190 @@ export default function PairingsPage() {
       const pairingsData = await pairingsRes.json();
 
       setPairings(pairingsData);
+      setJudgeDrafts(buildJudgeDrafts(pairingsData));
       setRoom("");
       setMessage("Created pairing.");
     } else {
       setMessage(data.error || "Something went wrong");
     }
+  }
+
+  function updateJudgeDraft(
+    pairingId: string,
+    field: keyof JudgeDraft,
+    value: string
+  ) {
+    setJudgeDrafts((current) => ({
+      ...current,
+      [pairingId]: {
+        presidingJudgeName: current[pairingId]?.presidingJudgeName || "",
+        scoringJudgeNames: current[pairingId]?.scoringJudgeNames || "",
+        [field]: value,
+      },
+    }));
+  }
+
+  async function saveJudges(pairingId: string) {
+    setMessage("");
+
+    const draft = judgeDrafts[pairingId] || {
+      presidingJudgeName: "",
+      scoringJudgeNames: "",
+    };
+
+    const res = await fetch("/api/pairings", {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        id: pairingId,
+        presidingJudgeName: draft.presidingJudgeName,
+        scoringJudgeNames: draft.scoringJudgeNames,
+      }),
+    });
+
+    const data = await res.json();
+
+    if (res.ok) {
+      setPairings((current) =>
+        current.map((pairing) =>
+          pairing.id === pairingId
+            ? {
+                ...pairing,
+                presidingJudgeName: data.presidingJudgeName,
+                scoringJudgeNames: data.scoringJudgeNames,
+              }
+            : pairing
+        )
+      );
+      setJudgeDrafts((current) => ({
+        ...current,
+        [pairingId]: {
+          presidingJudgeName: data.presidingJudgeName || "",
+          scoringJudgeNames: data.scoringJudgeNames || "",
+        },
+      }));
+      setMessage("Saved judge assignments.");
+    } else {
+      setMessage(data.error || "Could not save judge assignments.");
+    }
+  }
+
+  function exportRoundImage() {
+    if (!selectedTournament) {
+      setMessage("Select a tournament before exporting.");
+      return;
+    }
+
+    if (selectedRoundPairings.length === 0) {
+      setMessage(`No Round ${roundNumber} pairings to export.`);
+      return;
+    }
+
+    const scale = 2;
+    const width = 1600;
+    const margin = 64;
+    const titleHeight = 118;
+    const headerHeight = 56;
+    const rowMinHeight = 68;
+    const columns = [
+      { label: "Room", width: 150 },
+      { label: "P Team", width: 310 },
+      { label: "D Team", width: 310 },
+      { label: "Presiding Judge", width: 285 },
+      { label: "Scoring Judge(s)", width: 417 },
+    ];
+    const canvas = document.createElement("canvas");
+    const measureContext = canvas.getContext("2d");
+
+    if (!measureContext) {
+      setMessage("Could not prepare image export.");
+      return;
+    }
+
+    measureContext.font = "26px Arial";
+
+    const rows = selectedRoundPairings.map((pairing) => {
+      const cells = [
+        displayText(pairing.room),
+        teamDisplay(pairing.prosecutionTeam),
+        teamDisplay(pairing.defenseTeam),
+        displayText(pairing.presidingJudgeName),
+        displayText(pairing.scoringJudgeNames),
+      ];
+      const lines = cells.map((cell, index) =>
+        wrapCanvasText(measureContext, cell, columns[index].width - 28)
+      );
+      const rowHeight = Math.max(
+        rowMinHeight,
+        ...lines.map((cellLines) => cellLines.length * 30 + 28)
+      );
+
+      return { lines, rowHeight };
+    });
+
+    const height =
+      margin * 2 +
+      titleHeight +
+      headerHeight +
+      rows.reduce((total, row) => total + row.rowHeight, 0);
+
+    canvas.width = width * scale;
+    canvas.height = height * scale;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+
+    const context = canvas.getContext("2d");
+
+    if (!context) {
+      setMessage("Could not prepare image export.");
+      return;
+    }
+
+    context.scale(scale, scale);
+    context.fillStyle = "#ffffff";
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = "#000000";
+    context.strokeStyle = "#000000";
+    context.lineWidth = 2;
+
+    context.font = "700 40px Arial";
+    context.fillText(selectedTournament.name, margin, margin + 40);
+    context.font = "700 30px Arial";
+    context.fillText(`Round ${roundNumber} Pairings`, margin, margin + 82);
+
+    let y = margin + titleHeight;
+    let x = margin;
+
+    context.font = "700 22px Arial";
+    columns.forEach((column) => {
+      context.strokeRect(x, y, column.width, headerHeight);
+      context.fillText(column.label, x + 14, y + 36);
+      x += column.width;
+    });
+
+    y += headerHeight;
+    context.font = "26px Arial";
+
+    rows.forEach((row) => {
+      x = margin;
+      row.lines.forEach((cellLines, index) => {
+        context.strokeRect(x, y, columns[index].width, row.rowHeight);
+        cellLines.forEach((line, lineIndex) => {
+          context.fillText(line, x + 14, y + 34 + lineIndex * 30);
+        });
+        x += columns[index].width;
+      });
+      y += row.rowHeight;
+    });
+
+    const link = document.createElement("a");
+    const tournamentName = filenameText(selectedTournament.name) || "tournament";
+    link.download = `${tournamentName}-round-${roundNumber}-pairings.png`;
+    link.href = canvas.toDataURL("image/png");
+    link.click();
+    setMessage(`Exported Round ${roundNumber} pairings image.`);
   }
 
   return (
@@ -149,7 +404,7 @@ export default function PairingsPage() {
             Pairings
           </h1>
           <p className="mt-2 text-black">
-            Create round pairings by assigning one team to π and one team to Δ.
+            Create round pairings by assigning one team to P and one team to D.
           </p>
           {activeTournamentId === selectedTournamentId &&
             activeTournamentName && (
@@ -215,7 +470,7 @@ export default function PairingsPage() {
 
           <div>
             <label className="block text-sm font-medium text-black">
-              π Team
+              P Team
             </label>
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
@@ -235,7 +490,7 @@ export default function PairingsPage() {
 
           <div>
             <label className="block text-sm font-medium text-black">
-              Δ Team
+              D Team
             </label>
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
@@ -263,7 +518,25 @@ export default function PairingsPage() {
         </form>
 
         <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <h2 className="text-xl font-semibold text-black">Pairing List</h2>
+          <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+            <div>
+              <h2 className="text-xl font-semibold text-black">
+                Pairing List
+              </h2>
+              <p className="mt-1 text-sm text-black">
+                Export uses the currently selected round: Round {roundNumber}.
+              </p>
+            </div>
+
+            <button
+              type="button"
+              className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
+              onClick={exportRoundImage}
+              disabled={!selectedTournamentId || selectedRoundPairings.length === 0}
+            >
+              Export Round Image
+            </button>
+          </div>
 
           <div className="mt-4 space-y-3">
             {pairings.length === 0 && (
@@ -283,16 +556,24 @@ export default function PairingsPage() {
                       Round {pairing.roundNumber} · Room {pairing.room || "—"}
                     </p>
                     <p className="mt-1 text-sm text-black">
-                      π Team {pairing.prosecutionTeam?.teamNumber || "?"}
+                      P Team {pairing.prosecutionTeam?.teamNumber || "?"}
                       {pairing.prosecutionTeam?.name
                         ? ` · ${pairing.prosecutionTeam.name}`
                         : ""}
                     </p>
                     <p className="mt-1 text-sm text-black">
-                      Δ Team {pairing.defenseTeam?.teamNumber || "?"}
+                      D Team {pairing.defenseTeam?.teamNumber || "?"}
                       {pairing.defenseTeam?.name
                         ? ` · ${pairing.defenseTeam.name}`
                         : ""}
+                    </p>
+                    <p className="mt-3 text-sm text-black">
+                      Presiding Judge:{" "}
+                      {pairing.presidingJudgeName || "Not assigned"}
+                    </p>
+                    <p className="mt-1 text-sm text-black">
+                      Scoring Judge(s):{" "}
+                      {pairing.scoringJudgeNames || "Not assigned"}
                     </p>
                   </div>
 
@@ -304,6 +585,56 @@ export default function PairingsPage() {
                         : "No All Loss"}
                     </div>
                     <div>Pairing ID: {pairing.id.slice(0, 8)}</div>
+                  </div>
+                </div>
+
+                <div className="mt-5 grid gap-4 border-t border-neutral-300 pt-4 md:grid-cols-2">
+                  <div>
+                    <label className="block text-sm font-medium text-black">
+                      Presiding Judge
+                    </label>
+                    <input
+                      className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                      value={
+                        judgeDrafts[pairing.id]?.presidingJudgeName || ""
+                      }
+                      onChange={(e) =>
+                        updateJudgeDraft(
+                          pairing.id,
+                          "presidingJudgeName",
+                          e.target.value
+                        )
+                      }
+                      placeholder="Judge name"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-sm font-medium text-black">
+                      Scoring Judge(s)
+                    </label>
+                    <input
+                      className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                      value={judgeDrafts[pairing.id]?.scoringJudgeNames || ""}
+                      onChange={(e) =>
+                        updateJudgeDraft(
+                          pairing.id,
+                          "scoringJudgeNames",
+                          e.target.value
+                        )
+                      }
+                      placeholder="Names, separated by commas"
+                    />
+                  </div>
+
+                  <div className="md:col-span-2">
+                    <button
+                      type="button"
+                      className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100"
+                      onClick={() => saveJudges(pairing.id)}
+                    >
+                      Save Judges
+                    </button>
                   </div>
                 </div>
               </div>

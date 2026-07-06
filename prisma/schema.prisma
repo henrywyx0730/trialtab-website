@@ -40,6 +40,8 @@ model Pairing {
   prosecutionAllLossPenalty Boolean @default(false)
   defenseAllLossPenalty     Boolean @default(false)
   isChampionship             Boolean @default(false)
+  presidingJudgeName         String?
+  scoringJudgeNames          String?
 
   tournament       Tournament @relation(fields: [tournamentId], references: [id])
   ballots          Ballot[]

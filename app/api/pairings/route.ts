@@ -10,6 +10,23 @@ function readCourtroomAllLossPenalty(body: Record<string, unknown>) {
   );
 }
 
+function hasCourtroomAllLossPenalty(body: Record<string, unknown>) {
+  return (
+    "allLossPenalty" in body ||
+    "prosecutionAllLossPenalty" in body ||
+    "defenseAllLossPenalty" in body
+  );
+}
+
+function readOptionalString(value: unknown) {
+  if (typeof value !== "string") {
+    return null;
+  }
+
+  const trimmed = value.trim();
+  return trimmed || null;
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -88,6 +105,8 @@ export async function POST(request: Request) {
         prosecutionAllLossPenalty: allLossPenalty,
         defenseAllLossPenalty: allLossPenalty,
         isChampionship: Boolean(body.isChampionship),
+        presidingJudgeName: readOptionalString(body.presidingJudgeName),
+        scoringJudgeNames: readOptionalString(body.scoringJudgeNames),
       },
     });
 
@@ -112,15 +131,26 @@ export async function PATCH(request: Request) {
     }
 
     const allLossPenalty = readCourtroomAllLossPenalty(body);
+    const data: Record<string, boolean | string | null> = {};
+
+    if (hasCourtroomAllLossPenalty(body)) {
+      data.prosecutionAllLossPenalty = allLossPenalty;
+      data.defenseAllLossPenalty = allLossPenalty;
+    }
+
+    if ("presidingJudgeName" in body) {
+      data.presidingJudgeName = readOptionalString(body.presidingJudgeName);
+    }
+
+    if ("scoringJudgeNames" in body) {
+      data.scoringJudgeNames = readOptionalString(body.scoringJudgeNames);
+    }
 
     const pairing = await prisma.pairing.update({
       where: {
         id: body.id,
       },
-      data: {
-        prosecutionAllLossPenalty: allLossPenalty,
-        defenseAllLossPenalty: allLossPenalty,
-      },
+      data,
     });
 
     return Response.json(pairing);
