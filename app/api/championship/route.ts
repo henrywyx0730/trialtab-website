@@ -21,7 +21,7 @@ function compareTeamNumbers(a: string, b: string) {
 function calculateTotal(scores: IncomingScore[], side: "P" | "D") {
   return scores
     .filter((score) => score.side === side)
-    .reduce((sum, score) => sum + Number(score.value || 0), 0);
+    .reduce((sum, score) => sum + Number(score.value ?? 0), 0);
 }
 
 function normalizeScores(scores: IncomingScore[]) {
@@ -29,7 +29,7 @@ function normalizeScores(scores: IncomingScore[]) {
     side: score.side,
     category: score.category,
     slot: score.slot ?? null,
-    value: Number(score.value || 0),
+    value: Number(score.value ?? 0),
   }));
 }
 

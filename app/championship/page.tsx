@@ -186,7 +186,7 @@ function clampScore(value: string) {
 
   if (Number.isNaN(numberValue)) return "";
 
-  return String(Math.max(1, Math.min(10, numberValue)));
+  return String(Math.max(0, Math.min(10, numberValue)));
 }
 
 function teamLabel(team?: Team) {
@@ -707,7 +707,7 @@ export default function ChampionshipPage() {
                               <input
                                 className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
                                 type="number"
-                                min="1"
+                                min="0"
                                 max="10"
                                 value={score.value}
                                 onChange={(e) =>

@@ -31,6 +31,8 @@ type Pairing = {
   room: string | null;
   prosecutionAllLossPenalty: boolean;
   defenseAllLossPenalty: boolean;
+  presidingJudgeName: string | null;
+  scoringJudgeNames: string | null;
   prosecutionTeam: Team | null;
   defenseTeam: Team | null;
 };
@@ -61,6 +63,39 @@ type AwardInput = {
   side: "" | "P" | "D";
   studentName: string;
 };
+
+type SavedScore = {
+  side: "P" | "D";
+  category: string;
+  slot: number | null;
+  value: number;
+};
+
+type SavedAwardNomination = {
+  category: "attorney" | "witness";
+  side: "P" | "D";
+  rank: number;
+  studentName: string;
+};
+
+type EditableBallot = {
+  id: string;
+  pairingId: string;
+  judgeName: string;
+  pairing: {
+    tournamentId: string;
+  };
+  scores: SavedScore[];
+  awardNominations: SavedAwardNomination[];
+};
+
+type JudgeOption = {
+  role: "Presiding" | "Scoring";
+  name: string;
+  label: string;
+};
+
+const manualJudgeSelection = "__manual__";
 
 function getWitnessCount(format?: string) {
   return format === "4v4" ? 2 : 3;
@@ -221,7 +256,7 @@ function clampScore(value: string) {
 
   if (Number.isNaN(numberValue)) return "";
 
-  return String(Math.max(1, Math.min(10, numberValue)));
+  return String(Math.max(0, Math.min(10, numberValue)));
 }
 
 function displayStudentName(name: string) {
@@ -248,6 +283,91 @@ function buildAwardInputs(): AwardInput[] {
   return awards;
 }
 
+function splitJudgeNames(value: string | null | undefined) {
+  return (value || "")
+    .split(/[,，;\r\n/]+/)
+    .map((name) => name.trim())
+    .filter(Boolean);
+}
+
+function buildJudgeOptions(pairing: Pairing | undefined) {
+  if (!pairing) {
+    return [];
+  }
+
+  const seenNames = new Set<string>();
+  const options: JudgeOption[] = [];
+
+  function addOption(role: "Presiding" | "Scoring", name: string) {
+    const dedupeKey = name.toLocaleLowerCase();
+
+    if (seenNames.has(dedupeKey)) {
+      return;
+    }
+
+    seenNames.add(dedupeKey);
+    options.push({
+      role,
+      name,
+      label: `${role}: ${name}`,
+    });
+  }
+
+  splitJudgeNames(pairing.presidingJudgeName).forEach((name) =>
+    addOption("Presiding", name)
+  );
+  splitJudgeNames(pairing.scoringJudgeNames).forEach((name) =>
+    addOption("Scoring", name)
+  );
+
+  return options;
+}
+
+function scoreMatchesSavedScore(score: ScoreInput, savedScore: SavedScore) {
+  return (
+    score.side === savedScore.side &&
+    score.category === savedScore.category &&
+    score.slot === savedScore.slot
+  );
+}
+
+function buildScoresForEdit(format: string | undefined, ballot: EditableBallot) {
+  return buildScoreInputs(format).map((score) => {
+    const savedScore = ballot.scores.find((item) =>
+      scoreMatchesSavedScore(score, item)
+    );
+
+    if (!savedScore) {
+      return score;
+    }
+
+    return {
+      ...score,
+      value: String(savedScore.value),
+    };
+  });
+}
+
+function buildAwardsForEdit(ballot: EditableBallot) {
+  return buildAwardInputs().map((award) => {
+    const savedAward = ballot.awardNominations.find(
+      (item) =>
+        item.category === award.category &&
+        item.rank === award.rank
+    );
+
+    if (!savedAward) {
+      return award;
+    }
+
+    return {
+      ...award,
+      side: savedAward.side,
+      studentName: savedAward.studentName,
+    };
+  });
+}
+
 export default function BallotsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
@@ -256,10 +376,14 @@ export default function BallotsPage() {
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [selectedPairingId, setSelectedPairingId] = useState("");
   const [judgeName, setJudgeName] = useState("");
+  const [judgeSelection, setJudgeSelection] = useState("");
   const [scores, setScores] = useState<ScoreInput[]>([]);
   const [awards, setAwards] = useState<AwardInput[]>(buildAwardInputs());
   const [prosecutionMembers, setProsecutionMembers] = useState<TeamMember[]>([]);
   const [defenseMembers, setDefenseMembers] = useState<TeamMember[]>([]);
+  const [editBallotId, setEditBallotId] = useState("");
+  const [editBallot, setEditBallot] = useState<EditableBallot | null>(null);
+  const [editApplied, setEditApplied] = useState(false);
   const [message, setMessage] = useState("");
 
   const selectedTournament = useMemo(
@@ -272,10 +396,73 @@ export default function BallotsPage() {
     [pairings, selectedPairingId]
   );
 
+  const judgeOptions = useMemo(
+    () => buildJudgeOptions(selectedPairing),
+    [selectedPairing]
+  );
+
   const witnessBlocks = useMemo(
     () => buildWitnessBlocks(selectedTournament?.format),
     [selectedTournament?.format]
   );
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const ballotId = params.get("editBallotId") || "";
+
+    setEditBallotId(ballotId);
+  }, []);
+
+  useEffect(() => {
+    if (!editBallotId) {
+      return;
+    }
+
+    async function loadEditBallot() {
+      setMessage("");
+
+      const res = await fetch(`/api/ballots?id=${editBallotId}`);
+      const data = await res.json();
+
+      if (res.ok) {
+        setEditBallot(data);
+        setSelectedTournamentId(data.pairing.tournamentId);
+      } else {
+        setMessage(data.error || "Failed to load ballot for editing.");
+      }
+    }
+
+    loadEditBallot();
+  }, [editBallotId]);
+
+  useEffect(() => {
+    if (!selectedPairing) {
+      setJudgeSelection("");
+      setJudgeName("");
+      return;
+    }
+
+    if (editBallot && editBallot.pairingId === selectedPairing.id) {
+      const matchesAssignedJudge = judgeOptions.some(
+        (option) => option.name === editBallot.judgeName
+      );
+
+      setJudgeSelection(
+        matchesAssignedJudge ? editBallot.judgeName : manualJudgeSelection
+      );
+      setJudgeName(editBallot.judgeName);
+      return;
+    }
+
+    if (judgeOptions.length > 0) {
+      setJudgeSelection(judgeOptions[0].name);
+      setJudgeName(judgeOptions[0].name);
+      return;
+    }
+
+    setJudgeSelection(manualJudgeSelection);
+    setJudgeName("");
+  }, [selectedPairing, judgeOptions, editBallot]);
 
   useEffect(() => {
     async function loadPairingMembers() {
@@ -350,15 +537,30 @@ export default function BallotsPage() {
       const data = await res.json();
 
       setPairings(data);
-      setSelectedPairingId("");
+      setSelectedPairingId((current) =>
+        editBallot && editBallot.pairing.tournamentId === selectedTournamentId
+          ? editBallot.pairingId
+          : current && !editBallot
+            ? current
+            : ""
+      );
     }
 
     loadPairings();
-  }, [selectedTournamentId]);
+  }, [selectedTournamentId, editBallot]);
 
   useEffect(() => {
-    setScores(buildScoreInputs(selectedTournament?.format));
-  }, [selectedTournament?.format]);
+    if (editBallot && selectedPairingId === editBallot.pairingId) {
+      setScores(buildScoresForEdit(selectedTournament?.format, editBallot));
+      setAwards(buildAwardsForEdit(editBallot));
+      setEditApplied(true);
+      return;
+    }
+
+    if (!editBallotId) {
+      setScores(buildScoreInputs(selectedTournament?.format));
+    }
+  }, [selectedTournament?.format, editBallot, editBallotId, selectedPairingId]);
 
   function updateScoreValue(key: string, value: string) {
     const cleanValue = clampScore(value);
@@ -517,11 +719,12 @@ export default function BallotsPage() {
     }
 
     const res = await fetch("/api/ballots", {
-      method: "POST",
+      method: editBallotId ? "PATCH" : "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
+        ballotId: editBallotId || undefined,
         pairingId: selectedPairingId,
         judgeName,
         scores: scores.map((score) => ({
@@ -544,12 +747,34 @@ export default function BallotsPage() {
     const data = await res.json();
 
     if (res.ok) {
-      setMessage(
-        `Ballot submitted. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
-      );
-      setJudgeName("");
-      setScores(buildScoreInputs(selectedTournament?.format));
-      setAwards(buildAwardInputs());
+      if (editBallotId) {
+        setMessage(
+          `Ballot updated. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
+        );
+        setEditBallot((current) =>
+          current
+            ? {
+                ...current,
+                judgeName: data.judgeName,
+                scores: data.scores,
+                awardNominations: data.awardNominations,
+              }
+            : current
+        );
+      } else {
+        setMessage(
+          `Ballot submitted. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
+        );
+        if (judgeOptions.length > 0) {
+          setJudgeSelection(judgeOptions[0].name);
+          setJudgeName(judgeOptions[0].name);
+        } else {
+          setJudgeSelection(manualJudgeSelection);
+          setJudgeName("");
+        }
+        setScores(buildScoreInputs(selectedTournament?.format));
+        setAwards(buildAwardInputs());
+      }
     } else {
       setMessage(data.error || "Something went wrong");
     }
@@ -571,7 +796,7 @@ export default function BallotsPage() {
           <input
             className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
             type="number"
-            min="1"
+            min="0"
             max="10"
             value={score.value}
             onChange={(e) => updateScoreValue(score.key, e.target.value)}
@@ -592,8 +817,9 @@ export default function BallotsPage() {
           </a>
           <h1 className="mt-6 text-3xl font-semibold text-black">Ballot Entry</h1>
           <p className="mt-2 text-black">
-            Enter one paper ballot at a time. The form switches between 6v6 and
-            4v4 based on the tournament format.
+            {editBallotId
+              ? "Edit the selected paper ballot and update the existing record."
+              : "Enter one paper ballot at a time. The form switches between 6v6 and 4v4 based on the tournament format."}
           </p>
           {activeTournamentId === selectedTournamentId &&
             activeTournamentName && (
@@ -602,6 +828,13 @@ export default function BallotsPage() {
               </p>
             )}
         </div>
+
+        {editBallotId && (
+          <section className="rounded-2xl border border-neutral-300 bg-white p-4 text-sm text-black">
+            Editing an existing ballot.
+            {!editApplied && " Loading saved scores and awards..."}
+          </section>
+        )}
 
         <section className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3">
           <div>
@@ -612,6 +845,9 @@ export default function BallotsPage() {
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
               onChange={(e) => {
+                setEditBallotId("");
+                setEditBallot(null);
+                setEditApplied(false);
                 setSelectedTournamentId(e.target.value);
                 setSelectedPairingId("");
               }}
@@ -633,6 +869,7 @@ export default function BallotsPage() {
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedPairingId}
               onChange={(e) => setSelectedPairingId(e.target.value)}
+              disabled={Boolean(editBallotId)}
             >
               <option value="">Please Select</option>
               {pairings.map((pairing) => (
@@ -649,12 +886,70 @@ export default function BallotsPage() {
             <label className="block text-sm font-medium text-black">
               Judge Name
             </label>
-            <input
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={judgeName}
-              onChange={(e) => setJudgeName(e.target.value)}
-              placeholder="Judge name on paper ballot"
-            />
+            {!selectedPairing && (
+              <input
+                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                value=""
+                disabled
+                placeholder="Select a pairing first"
+              />
+            )}
+
+            {selectedPairing && judgeOptions.length > 0 && (
+              <>
+                <select
+                  className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                  value={judgeSelection}
+                  onChange={(e) => {
+                    const value = e.target.value;
+
+                    setJudgeSelection(value);
+
+                    if (value === manualJudgeSelection) {
+                      setJudgeName("");
+                    } else {
+                      setJudgeName(value);
+                    }
+                  }}
+                >
+                  {judgeOptions.map((option) => (
+                    <option
+                      key={`${option.role}-${option.name}`}
+                      value={option.name}
+                    >
+                      {option.label}
+                    </option>
+                  ))}
+                  <option value={manualJudgeSelection}>
+                    Other / Manual Entry
+                  </option>
+                </select>
+
+                {judgeSelection === manualJudgeSelection && (
+                  <input
+                    className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                    value={judgeName}
+                    onChange={(e) => setJudgeName(e.target.value)}
+                    placeholder="Judge name on paper ballot"
+                  />
+                )}
+              </>
+            )}
+
+            {selectedPairing && judgeOptions.length === 0 && (
+              <>
+                <input
+                  className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                  value={judgeName}
+                  onChange={(e) => setJudgeName(e.target.value)}
+                  placeholder="Judge name on paper ballot"
+                />
+                <p className="mt-2 text-sm text-black">
+                  No judges assigned for this pairing. Add judges in Courtroom
+                  Schedule or enter manually.
+                </p>
+              </>
+            )}
           </div>
         </section>
 
@@ -801,50 +1096,66 @@ export default function BallotsPage() {
                   <div className="mt-4 space-y-3">
                     {awards
                       .filter((award) => award.category === category)
-                      .map((award) => (
-                        <div
-                          key={award.key}
-                          className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-3 md:grid-cols-[5rem_7rem_1fr]"
-                        >
-                          <div className="text-sm font-semibold text-black">
-                            Rank {award.rank}
+                      .map((award) => {
+                        const memberOptions = awardMemberOptions(
+                          award.side,
+                          award.category,
+                          award.key
+                        );
+                        const hasSelectedMember = memberOptions.some(
+                          (member) => member.name === award.studentName
+                        );
+
+                        return (
+                          <div
+                            key={award.key}
+                            className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-3 md:grid-cols-[5rem_7rem_1fr]"
+                          >
+                            <div className="text-sm font-semibold text-black">
+                              Rank {award.rank}
+                            </div>
+
+                            <select
+                              className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                              value={award.side}
+                              onChange={(e) =>
+                                updateAward(award.key, "side", e.target.value)
+                              }
+                            >
+                              <option value="">--</option>
+                              <option value="P">P</option>
+                              <option value="D">D</option>
+                            </select>
+
+                            <select
+                              className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                              value={award.studentName}
+                              onChange={(e) =>
+                                updateAward(
+                                  award.key,
+                                  "studentName",
+                                  e.target.value
+                                )
+                              }
+                            >
+                              <option value="">Please Select</option>
+                              {award.studentName && !hasSelectedMember && (
+                                <option value={award.studentName}>
+                                  {displayStudentName(award.studentName)}
+                                </option>
+                              )}
+                              {memberOptions.map((member) => (
+                                <option
+                                  key={`${award.key}-${member.id}`}
+                                  value={member.name}
+                                >
+                                  {displayStudentName(member.name)} · {member.sideLabel}
+                                </option>
+                              ))}
+                            </select>
                           </div>
-
-                          <select
-                            className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-                            value={award.side}
-                            onChange={(e) =>
-                              updateAward(award.key, "side", e.target.value)
-                            }
-                          >
-                            <option value="">--</option>
-                            <option value="P">P</option>
-                            <option value="D">D</option>
-                          </select>
-
-                          <select
-                            className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-                            value={award.studentName}
-                            onChange={(e) =>
-                              updateAward(
-                                award.key,
-                                "studentName",
-                                e.target.value
-                              )
-                            }
-                          >
-                            <option value="">Please Select</option>
-                            {awardMemberOptions(award.side, award.category, award.key).map((member) => (
-                              <option
-                                key={`${award.key}-${member.id}`}
-                                value={member.name}
-                              >
-                                {displayStudentName(member.name)} · {member.sideLabel}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ))}
+                        );
+                      })}
                   </div>
                 </div>
               ))}
@@ -864,11 +1175,23 @@ export default function BallotsPage() {
               </div>
 
               <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
-                Save Paper Ballot
+                {editBallotId ? "Update Ballot" : "Save Paper Ballot"}
               </button>
             </div>
 
-            {message && <p className="mt-4 text-sm text-black">{message}</p>}
+            {message && (
+              <p className="mt-4 text-sm text-black">
+                {message}
+                {editBallotId && message.startsWith("Ballot updated.") && (
+                  <>
+                    {" "}
+                    <a href="/ballot-review" className="underline">
+                      Back to Ballot Review
+                    </a>
+                  </>
+                )}
+              </p>
+            )}
           </section>
         </form>
       </div>

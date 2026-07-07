@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 type Tournament = {
@@ -235,12 +236,20 @@ export default function BallotReviewPage() {
                     </div>
                   </div>
 
-                  <button
-                    onClick={() => deleteBallot(ballot.id)}
-                    className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
-                  >
-                    Delete
-                  </button>
+                  <div className="flex flex-col gap-2">
+                    <Link
+                      href={`/ballots?editBallotId=${ballot.id}`}
+                      className="rounded-xl border border-black bg-white px-5 py-3 text-center font-medium text-black hover:bg-neutral-100"
+                    >
+                      Edit
+                    </Link>
+                    <button
+                      onClick={() => deleteBallot(ballot.id)}
+                      className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                    >
+                      Delete
+                    </button>
+                  </div>
                 </div>
               </div>
             );
