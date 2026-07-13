@@ -46,6 +46,12 @@ type ScoreInput = {
   value: string;
 };
 
+type ScoreBoxProps = {
+  score: ScoreInput;
+  onChange: (key: string, value: string) => void;
+  onEnter: (key: string) => void;
+};
+
 type WitnessBlock = {
   side: "P" | "D";
   slot: number;
@@ -249,6 +255,35 @@ function buildWitnessBlocks(format?: string): WitnessBlock[] {
   return blocks;
 }
 
+function buildScoreNavigationOrder(format?: string) {
+  const witnessCount = getWitnessCount(format);
+  const order = ["P-opening"];
+
+  for (let slot = 1; slot <= witnessCount; slot += 1) {
+    order.push(
+      `P-direct-exam-${slot}`,
+      `P-witness-direct-${slot}`,
+      `P-witness-cross-${slot}`,
+      `D-cross-exam-P-${slot}`
+    );
+  }
+
+  order.push("P-closing", "D-opening");
+
+  for (let slot = 1; slot <= witnessCount; slot += 1) {
+    order.push(
+      `D-direct-exam-${slot}`,
+      `D-witness-direct-${slot}`,
+      `D-witness-cross-${slot}`,
+      `P-cross-exam-D-${slot}`
+    );
+  }
+
+  order.push("D-closing");
+
+  return order;
+}
+
 function clampScore(value: string) {
   if (value === "") return "";
 
@@ -257,6 +292,49 @@ function clampScore(value: string) {
   if (Number.isNaN(numberValue)) return "";
 
   return String(Math.max(0, Math.min(10, numberValue)));
+}
+
+function focusScoreInput(scoreKey: string) {
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>("input[data-score-key]")
+  );
+  const nextInput = inputs.find((input) => input.dataset.scoreKey === scoreKey);
+
+  nextInput?.focus();
+  nextInput?.select();
+}
+
+function ScoreBox({ score, onChange, onEnter }: ScoreBoxProps) {
+  return (
+    <div className="rounded-xl border border-neutral-300 bg-white p-4">
+      <div className="border-b border-neutral-300 pb-3 text-center text-sm font-semibold text-black">
+        {score.label}
+      </div>
+
+      <div className="mt-4">
+        <label className="text-sm text-black">Score:</label>
+        <input
+          className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+          type="number"
+          min="0"
+          max="10"
+          value={score.value}
+          data-score-key={score.key}
+          onChange={(e) => onChange(score.key, e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter") {
+              return;
+            }
+
+            e.preventDefault();
+            onEnter(score.key);
+          }}
+          placeholder="--"
+          required
+        />
+      </div>
+    </div>
+  );
 }
 
 function displayStudentName(name: string) {
@@ -403,6 +481,11 @@ export default function BallotsPage() {
 
   const witnessBlocks = useMemo(
     () => buildWitnessBlocks(selectedTournament?.format),
+    [selectedTournament?.format]
+  );
+
+  const scoreNavigationOrder = useMemo(
+    () => buildScoreNavigationOrder(selectedTournament?.format),
     [selectedTournament?.format]
   );
 
@@ -569,6 +652,39 @@ export default function BallotsPage() {
       current.map((score) =>
         score.key === key ? { ...score, value: cleanValue } : score
       )
+    );
+  }
+
+  function moveToNextScore(currentKey: string) {
+    const currentIndex = scoreNavigationOrder.indexOf(currentKey);
+
+    if (currentIndex === -1) {
+      return;
+    }
+
+    const nextKey = scoreNavigationOrder
+      .slice(currentIndex + 1)
+      .find((scoreKey) => scoreMap.has(scoreKey));
+
+    if (nextKey) {
+      focusScoreInput(nextKey);
+    } else {
+      focusScoreInput(currentKey);
+    }
+  }
+
+  function renderScoreBox(scoreKey: string) {
+    const score = scoreMap.get(scoreKey);
+
+    if (!score) return null;
+
+    return (
+      <ScoreBox
+        key={score.key}
+        score={score}
+        onChange={updateScoreValue}
+        onEnter={moveToNextScore}
+      />
     );
   }
 
@@ -780,34 +896,6 @@ export default function BallotsPage() {
     }
   }
 
-  function ScoreBox({ scoreKey }: { scoreKey: string }) {
-    const score = scoreMap.get(scoreKey);
-
-    if (!score) return null;
-
-    return (
-      <div className="rounded-xl border border-neutral-300 bg-white p-4">
-        <div className="border-b border-neutral-300 pb-3 text-center text-sm font-semibold text-black">
-          {score.label}
-        </div>
-
-        <div className="mt-4">
-          <label className="text-sm text-black">Score:</label>
-          <input
-            className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-            type="number"
-            min="0"
-            max="10"
-            value={score.value}
-            onChange={(e) => updateScoreValue(score.key, e.target.value)}
-            placeholder="--"
-            required
-          />
-        </div>
-      </div>
-    );
-  }
-
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
@@ -990,7 +1078,7 @@ export default function BallotsPage() {
               </div>
 
               <div className="space-y-4">
-                <ScoreBox scoreKey="P-opening" />
+                {renderScoreBox("P-opening")}
 
                 {witnessBlocks
                   .filter((block) => block.side === "P")
@@ -1004,15 +1092,15 @@ export default function BallotsPage() {
                       </h3>
 
                       <div className="grid gap-4 md:grid-cols-2">
-                        <ScoreBox scoreKey={block.directAttorneyKey} />
-                        <ScoreBox scoreKey={block.directWitnessKey} />
-                        <ScoreBox scoreKey={block.crossingAttorneyKey} />
-                        <ScoreBox scoreKey={block.crossWitnessKey} />
+                        {renderScoreBox(block.directAttorneyKey)}
+                        {renderScoreBox(block.directWitnessKey)}
+                        {renderScoreBox(block.crossingAttorneyKey)}
+                        {renderScoreBox(block.crossWitnessKey)}
                       </div>
                     </div>
                   ))}
 
-                <ScoreBox scoreKey="P-closing" />
+                {renderScoreBox("P-closing")}
               </div>
 
               <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-right">
@@ -1035,7 +1123,7 @@ export default function BallotsPage() {
               </div>
 
               <div className="space-y-4">
-                <ScoreBox scoreKey="D-opening" />
+                {renderScoreBox("D-opening")}
 
                 {witnessBlocks
                   .filter((block) => block.side === "D")
@@ -1049,15 +1137,15 @@ export default function BallotsPage() {
                       </h3>
 
                       <div className="grid gap-4 md:grid-cols-2">
-                        <ScoreBox scoreKey={block.directAttorneyKey} />
-                        <ScoreBox scoreKey={block.directWitnessKey} />
-                        <ScoreBox scoreKey={block.crossingAttorneyKey} />
-                        <ScoreBox scoreKey={block.crossWitnessKey} />
+                        {renderScoreBox(block.directAttorneyKey)}
+                        {renderScoreBox(block.directWitnessKey)}
+                        {renderScoreBox(block.crossingAttorneyKey)}
+                        {renderScoreBox(block.crossWitnessKey)}
                       </div>
                     </div>
                   ))}
 
-                <ScoreBox scoreKey="D-closing" />
+                {renderScoreBox("D-closing")}
               </div>
 
               <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-right">

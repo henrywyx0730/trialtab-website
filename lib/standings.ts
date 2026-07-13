@@ -39,8 +39,8 @@ export function pdComponent(PD: number) {
 }
 
 export function compositeScore(rankingWins: number, CS: number, PD: number) {
-  const a = 6;
-  const b = 4;
+  const a = 100;
+  const b = 10;
   const c = 2;
 
   return a * rankingWins + b * CS + c * pdComponent(PD);
@@ -116,6 +116,9 @@ export function calculateStandings(
       } else if (dTotal > pTotal) {
         dStanding.rawWins += 1;
         pStanding.rawLosses += 1;
+      } else {
+        pStanding.rawWins += 0.5;
+        dStanding.rawWins += 0.5;
       }
     }
   }
@@ -134,7 +137,6 @@ export function calculateStandings(
   }
 
   return Array.from(standingsMap.values()).sort((a, b) => {
-    if (b.S !== a.S) return b.S - a.S;
     if (b.rankingWins !== a.rankingWins) return b.rankingWins - a.rankingWins;
     if (b.CS !== a.CS) return b.CS - a.CS;
     if (b.PD !== a.PD) return b.PD - a.PD;
