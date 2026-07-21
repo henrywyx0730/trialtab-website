@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
-import { calculateStandings } from "@/lib/standings";
+import {
+  StandingsDataIntegrityError,
+  UNSUPPORTED_RANKING_FORMULA_MESSAGE,
+  UnsupportedRankingFormulaError,
+} from "@/lib/standings";
+import { calculateTournamentStandings } from "@/lib/standings/service";
 
 function csvEscape(value: unknown) {
   const text = String(value ?? "");
@@ -18,58 +23,71 @@ export async function GET(request: Request) {
       );
     }
 
-    const teams = await prisma.team.findMany({
-      where: { tournamentId },
-      orderBy: {
-        teamNumber: "asc",
-      },
-    });
-
-    const pairings = await prisma.pairing.findMany({
-      where: { tournamentId, isChampionship: false },
+    const tournament = await prisma.tournament.findUnique({
+      where: { id: tournamentId },
       include: {
-        ballots: true,
+        teams: true,
+        pairings: {
+          include: {
+            ballots: true,
+          },
+        },
       },
     });
 
-    const standings = calculateStandings(teams, pairings);
+    if (!tournament) {
+      return Response.json(
+        { error: "Tournament not found" },
+        { status: 404 }
+      );
+    }
 
+    const calculation = calculateTournamentStandings(tournament);
     const teamNumbers = Object.fromEntries(
-      teams.map((team) => [team.id, team.teamNumber])
+      tournament.teams.map((team) => [team.id, team.teamNumber])
     );
-
+    const metricHeaders = calculation.metadata.usesCS
+      ? ["PD", "CS", "S"]
+      : ["OAP", "PD", "S"];
     const rows = [
       [
         "rank",
         "teamNumber",
         "teamName",
+        "rankingFormulaVersion",
         "rankingWins",
         "rawWins",
         "allLossPenaltyCount",
         "rawLosses",
-        "PD",
-        "CS",
-        "S",
+        ...metricHeaders,
         "opponents",
       ],
-      ...standings.map((standing, index) => [
-        index + 1,
-        standing.teamNumber,
-        standing.teamName || "",
-        standing.rankingWins,
-        standing.rawWins,
-        standing.allLossPenaltyCount,
-        standing.rawLosses,
-        standing.PD,
-        standing.CS,
-        standing.S.toFixed(6),
-        standing.opponents
-          .map((opponentId) => teamNumbers[opponentId] || "")
-          .filter(Boolean)
-          .join("; "),
-      ]),
-    ];
+      ...calculation.standings.map((standing, index) => {
+        const metrics = calculation.metadata.usesCS
+          ? [
+              standing.PD,
+              "CS" in standing ? standing.CS : "",
+              standing.S.toFixed(6),
+            ]
+          : ["OAP" in standing ? standing.OAP : "", standing.PD, standing.S];
 
+        return [
+          index + 1,
+          standing.teamNumber,
+          standing.teamName || "",
+          calculation.version,
+          standing.rankingWins,
+          standing.rawWins,
+          standing.allLossPenaltyCount,
+          standing.rawLosses,
+          ...metrics,
+          standing.opponents
+            .map((opponentId) => teamNumbers[opponentId] || "")
+            .filter(Boolean)
+            .join("; "),
+        ];
+      }),
+    ];
     const csv = rows
       .map((row) => row.map(csvEscape).join(","))
       .join("\n");
@@ -81,7 +99,25 @@ export async function GET(request: Request) {
       },
     });
   } catch (error) {
+    if (error instanceof StandingsDataIntegrityError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: "MALFORMED_SUBMITTED_BALLOT",
+          ballotId: error.ballotId,
+        },
+        { status: 422 }
+      );
+    }
+
     console.error(error);
+
+    if (error instanceof UnsupportedRankingFormulaError) {
+      return Response.json(
+        { error: UNSUPPORTED_RANKING_FORMULA_MESSAGE },
+        { status: 500 }
+      );
+    }
 
     return Response.json(
       { error: "Failed to export standings" },

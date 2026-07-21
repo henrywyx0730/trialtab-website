@@ -1,12 +1,21 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+
+import type {
+  RankingFormulaMetadata,
+  RankingFormulaVersion,
+  StandingColumnKey,
+} from "@/lib/standings/types";
+import { formatStandingCell } from "@/lib/standings/presentation";
 
 type Tournament = {
   id: string;
   name: string;
   rounds: number;
   format: string;
+  rankingFormulaVersion: string;
 };
 
 type Standing = {
@@ -19,24 +28,30 @@ type Standing = {
   rawWins: number;
   rawLosses: number;
   allLossPenaltyCount: number;
-  CS: number;
+  CS?: number;
+  OAP?: number;
   PD: number;
   S: number;
   opponents: string[];
 };
 
+const columnWidths: Record<StandingColumnKey, number> = {
+  rank: 90,
+  team: 310,
+  rankingWins: 120,
+  rawWins: 110,
+  allLossPenaltyCount: 150,
+  rawLosses: 80,
+  CS: 90,
+  OAP: 110,
+  PD: 90,
+  S: 140,
+  opponents: 420,
+};
+
 function downloadBallotsExport(tournamentId: string) {
   if (!tournamentId) return;
-
   window.location.href = `/api/export/ballots?tournamentId=${tournamentId}`;
-}
-
-function displayText(value: string | number | null | undefined) {
-  if (value === null || value === undefined || value === "") {
-    return "—";
-  }
-
-  return String(value);
 }
 
 function teamDisplay(standing: Standing) {
@@ -49,6 +64,27 @@ function filenameText(value: string) {
     .replace(/[^a-z0-9]+/gi, "-")
     .replace(/^-|-$/g, "")
     .toLowerCase();
+}
+
+async function requestStandings(tournamentId: string) {
+  const response = await fetch(`/api/standings?tournamentId=${tournamentId}`);
+  const data = await response.json();
+  return { response, data };
+}
+
+function standingCell(
+  standing: Standing,
+  key: StandingColumnKey,
+  version: RankingFormulaVersion
+) {
+  if (key === "rank") return `#${standing.rank}`;
+  if (key === "team") return teamDisplay(standing);
+  if (key === "opponents") return standing.opponents.join(", ") || "—";
+
+  const value = standing[key as keyof Standing];
+  return typeof value === "number"
+    ? formatStandingCell(version, key, value)
+    : "—";
 }
 
 function wrapCanvasText(
@@ -72,10 +108,7 @@ function wrapCanvasText(
     line = word;
   });
 
-  if (line) {
-    lines.push(line);
-  }
-
+  if (line) lines.push(line);
   return lines;
 }
 
@@ -85,6 +118,7 @@ export default function StandingsPage() {
   const [activeTournamentId, setActiveTournamentId] = useState("");
   const [activeTournamentName, setActiveTournamentName] = useState("");
   const [standings, setStandings] = useState<Standing[]>([]);
+  const [formula, setFormula] = useState<RankingFormulaMetadata | null>(null);
   const [message, setMessage] = useState("");
 
   const selectedTournament = useMemo(
@@ -99,7 +133,6 @@ export default function StandingsPage() {
     async function loadTournaments() {
       const res = await fetch("/api/tournaments");
       const data = await res.json();
-
       setTournaments(data);
 
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
@@ -119,78 +152,75 @@ export default function StandingsPage() {
     loadTournaments();
   }, []);
 
-  useEffect(() => {
+  async function refreshStandings() {
     if (!selectedTournamentId) {
       setStandings([]);
+      setFormula(null);
       return;
     }
 
+    setMessage("");
+    const { response, data } = await requestStandings(selectedTournamentId);
+
+    if (response.ok) {
+      setStandings(data.standings);
+      setFormula(data.formula);
+      setMessage("Standings refreshed.");
+    } else {
+      setStandings([]);
+      setFormula(null);
+      setMessage(data.error || "Failed to load standings");
+    }
+  }
+
+  useEffect(() => {
+    if (!selectedTournamentId) return;
+
+    let cancelled = false;
+
     async function loadStandings() {
-      setMessage("");
+      const { response, data } = await requestStandings(selectedTournamentId);
 
-      const res = await fetch(
-        `/api/standings?tournamentId=${selectedTournamentId}`
-      );
-      const data = await res.json();
+      if (cancelled) return;
 
-      if (res.ok) {
+      if (response.ok) {
         setStandings(data.standings);
+        setFormula(data.formula);
+        setMessage("");
       } else {
+        setStandings([]);
+        setFormula(null);
         setMessage(data.error || "Failed to load standings");
       }
     }
 
     loadStandings();
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedTournamentId]);
 
-  async function refreshStandings() {
-    if (!selectedTournamentId) {
-      setStandings([]);
-      return;
-    }
-
-    const res = await fetch(
-      `/api/standings?tournamentId=${selectedTournamentId}`
-    );
-    const data = await res.json();
-
-    if (res.ok) {
-      setStandings(data.standings);
-      setMessage("Standings refreshed.");
-    } else {
-      setMessage(data.error || "Failed to refresh standings");
-    }
-  }
-
   function exportStandingsImage() {
-    if (!selectedTournament) {
+    if (!selectedTournament || !formula) {
       setMessage("Select a tournament before exporting.");
       return;
     }
-
     if (standings.length === 0) {
       setMessage("No standings to export.");
       return;
     }
 
     const scale = 2;
-    const width = 1800;
     const margin = 64;
-    const titleHeight = 174;
+    const titleHeight = 210;
     const headerHeight = 56;
     const rowMinHeight = 68;
-    const columns = [
-      { label: "Rank", width: 90 },
-      { label: "Team", width: 310 },
-      { label: "Official W", width: 120 },
-      { label: "Raw W", width: 110 },
-      { label: "All Loss Penalties", width: 150 },
-      { label: "L", width: 80 },
-      { label: "CS", width: 90 },
-      { label: "PD", width: 90 },
-      { label: "S", width: 130 },
-      { label: "Opponents", width: 502 },
-    ];
+    const columns = formula.columns.map((column) => ({
+      ...column,
+      width: columnWidths[column.key],
+    }));
+    const width = margin * 2 + columns.reduce((sum, column) => sum + column.width, 0);
     const canvas = document.createElement("canvas");
     const measureContext = canvas.getContext("2d");
 
@@ -200,31 +230,20 @@ export default function StandingsPage() {
     }
 
     measureContext.font = "24px Arial";
-
     const rows = standings.map((standing) => {
-      const cells = [
-        `#${standing.rank}`,
-        teamDisplay(standing),
-        displayText(standing.W),
-        displayText(standing.rawWins),
-        displayText(standing.allLossPenaltyCount),
-        displayText(standing.rawLosses),
-        displayText(standing.CS),
-        displayText(standing.PD),
-        displayText(standing.S),
-        standing.opponents.join(", ") || "—",
-      ];
-      const lines = cells.map((cell, index) =>
-        wrapCanvasText(measureContext, cell, columns[index].width - 28)
+      const lines = formula.columns.map((column, index) =>
+        wrapCanvasText(
+          measureContext,
+          standingCell(standing, column.key, formula.version),
+          columns[index].width - 28
+        )
       );
       const rowHeight = Math.max(
         rowMinHeight,
         ...lines.map((cellLines) => cellLines.length * 28 + 28)
       );
-
       return { lines, rowHeight };
     });
-
     const height =
       margin * 2 +
       titleHeight +
@@ -235,7 +254,6 @@ export default function StandingsPage() {
     canvas.height = height * scale;
     canvas.style.width = `${width}px`;
     canvas.style.height = `${height}px`;
-
     const context = canvas.getContext("2d");
 
     if (!context) {
@@ -249,26 +267,18 @@ export default function StandingsPage() {
     context.fillStyle = "#000000";
     context.strokeStyle = "#000000";
     context.lineWidth = 2;
-
     context.font = "700 40px Arial";
     context.fillText(selectedTournament.name, margin, margin + 40);
     context.font = "700 30px Arial";
     context.fillText("Team Ranking", margin, margin + 82);
-    context.font = "20px Arial";
-    context.fillText(
-      "Ranking order: Official W, CS, PD, Team #. Tied judge ballots count as 0.5 W for each team.",
-      margin,
-      margin + 122
-    );
-    context.fillText(
-      "Reference score: S = 100W + 10CS + 2 × PD / (|PD| + 20).",
-      margin,
-      margin + 150
-    );
+    context.font = "700 20px Arial";
+    context.fillText(formula.displayName, margin, margin + 118);
+    context.font = "18px Arial";
+    context.fillText(`Ranking order: ${formula.rankingOrder}`, margin, margin + 150);
+    context.fillText(formula.primaryFormula, margin, margin + 180);
 
     let y = margin + titleHeight;
     let x = margin;
-
     context.font = "700 20px Arial";
     columns.forEach((column) => {
       context.strokeRect(x, y, column.width, headerHeight);
@@ -278,7 +288,6 @@ export default function StandingsPage() {
 
     y += headerHeight;
     context.font = "24px Arial";
-
     rows.forEach((row) => {
       x = margin;
       row.lines.forEach((cellLines, index) => {
@@ -303,33 +312,35 @@ export default function StandingsPage() {
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
-            Standings
-          </h1>
+          </Link>
+          <h1 className="mt-6 text-3xl font-semibold text-black">Standings</h1>
           <p className="mt-2 text-black">
-            Rankings use Official W first, after All Loss penalties. Losses and
-            PD are calculated from entered scores.
+            Review official team rankings using the formula saved for this tournament.
           </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
+          {activeTournamentId === selectedTournamentId && activeTournamentName && (
+            <p className="mt-2 text-sm text-black">
+              Active Tournament: {activeTournamentName}
+            </p>
+          )}
         </div>
 
         <section className="flex flex-col gap-4 rounded-2xl border border-neutral-300 bg-white p-6 md:flex-row md:items-end md:justify-between">
           <div className="w-full md:max-w-xl">
-            <label className="block text-sm font-medium text-black">
-              Tournament
-            </label>
+            <label className="block text-sm font-medium text-black">Tournament</label>
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
-              onChange={(e) => setSelectedTournamentId(e.target.value)}
+              onChange={(e) => {
+                const tournamentId = e.target.value;
+                setSelectedTournamentId(tournamentId);
+                if (!tournamentId) {
+                  setStandings([]);
+                  setFormula(null);
+                  setMessage("");
+                }
+              }}
             >
               <option value="">Please Select</option>
               {tournaments.map((tournament) => (
@@ -347,15 +358,13 @@ export default function StandingsPage() {
             >
               Refresh Standings
             </button>
-
             <button
               onClick={exportStandingsImage}
-              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
-              disabled={!selectedTournamentId || standings.length === 0}
+              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:opacity-50"
+              disabled={!formula || standings.length === 0}
             >
               Export Standings Image
             </button>
-
             <button
               onClick={() => downloadBallotsExport(selectedTournamentId)}
               className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
@@ -365,103 +374,72 @@ export default function StandingsPage() {
           </div>
         </section>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <div className="flex flex-col gap-2 md:flex-row md:items-end md:justify-between">
-            <div>
-              <h2 className="text-xl font-semibold text-black">Team Ranking</h2>
-              <p className="mt-1 text-sm text-black">
-                Ranking order: Official W, CS, PD, Team #.
-              </p>
-              <p className="mt-1 text-sm text-black">
-                Tied judge ballots count as 0.5 W for each team.
-              </p>
-              <p className="mt-1 text-sm text-black">
-                Reference score: S = 100W + 10CS + 2 × PD / (|PD| + 20). CS
-                uses opponents&apos; raw ballot wins.
-              </p>
-            </div>
-
-            <p className="text-sm text-black">
-              S is shown for reference only.
+        {formula && (
+          <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+            <p className="text-sm font-medium text-black">Ranking formula (read-only)</p>
+            <h2 className="mt-1 text-xl font-semibold text-black">
+              {formula.displayName}
+            </h2>
+            <p className="mt-2 text-sm text-black">{formula.shortExplanation}</p>
+            <p className="mt-2 text-sm text-black">
+              Ranking order: {formula.rankingOrder}
             </p>
-          </div>
+            <p className="mt-1 font-medium text-black">{formula.primaryFormula}</p>
 
-          <div className="mt-6 space-y-3">
-            {standings.length === 0 && (
-              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-black">
-                No standings yet. Add teams, pairings, and submitted ballots first.
-              </div>
-            )}
+            <details className="mt-4 border-t border-neutral-300 pt-4">
+              <summary className="cursor-pointer font-medium text-black">
+                Full formula explanation
+              </summary>
+              <p className="mt-3 whitespace-pre-line text-sm leading-6 text-black">
+                {formula.fullExplanation}
+              </p>
+            </details>
+          </section>
+        )}
 
-            {standings.map((standing) => (
-              <div
-                key={standing.teamId}
-                className="rounded-xl border border-neutral-300 bg-white p-4 text-black"
-              >
-                <div className="grid gap-4 md:grid-cols-[64px_1fr_72px_72px_72px_72px_72px_72px_72px] md:items-center">
-                  <div>
-                    <p className="text-sm text-black">Rank</p>
-                    <p className="text-2xl font-semibold text-black">
-                      #{standing.rank}
-                    </p>
-                  </div>
+        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+          <h2 className="text-xl font-semibold text-black">Team Ranking</h2>
 
-                  <div>
-                    <p className="font-semibold text-black">
-                      Team {standing.teamNumber}
-                    </p>
-                    <p className="text-sm text-black">
-                      {standing.teamName || "—"}
-                    </p>
-                    <p className="mt-1 text-xs text-black">
-                      Opponents: {standing.opponents.join(", ") || "—"}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">Official W</p>
-                    <p className="font-semibold text-black">{standing.W}</p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">Raw W</p>
-                    <p className="font-semibold text-black">
-                      {standing.rawWins}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">All Loss Penalties</p>
-                    <p className="font-semibold text-black">
-                      {standing.allLossPenaltyCount}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">L</p>
-                    <p className="font-semibold text-black">
-                      {standing.rawLosses}
-                    </p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">CS</p>
-                    <p className="font-semibold text-black">{standing.CS}</p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">PD</p>
-                    <p className="font-semibold text-black">{standing.PD}</p>
-                  </div>
-
-                  <div>
-                    <p className="text-sm text-black">S</p>
-                    <p className="font-semibold text-black">{standing.S}</p>
-                  </div>
-                </div>
-              </div>
-            ))}
-          </div>
+          {standings.length === 0 || !formula ? (
+            <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-black">
+              No standings yet. Add teams, pairings, and submitted ballots first.
+            </div>
+          ) : (
+            <div className="mt-6 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-sm text-black">
+                <thead>
+                  <tr>
+                    {formula.columns.map((column) => (
+                      <th
+                        key={column.key}
+                        className="border border-neutral-400 bg-white px-3 py-2 font-semibold"
+                      >
+                        {column.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {standings.map((standing) => (
+                    <tr key={standing.teamId}>
+                      {formula.columns.map((column) => (
+                        <td
+                          key={column.key}
+                          className="border border-neutral-300 px-3 py-2 align-top"
+                        >
+                          {standingCell(
+                            standing,
+                            column.key,
+                            formula.version
+                          )}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
 
           {message && <p className="mt-4 text-sm text-black">{message}</p>}
         </section>

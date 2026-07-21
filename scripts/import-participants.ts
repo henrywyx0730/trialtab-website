@@ -295,6 +295,7 @@ async function findOrCreateTournament() {
       name: TOURNAMENT_NAME,
       rounds: TOURNAMENT_ROUNDS,
       format: TOURNAMENT_FORMAT,
+      rankingFormulaVersion: "legacy_v1",
     },
   });
 }

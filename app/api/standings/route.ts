@@ -1,5 +1,10 @@
 import { prisma } from "@/lib/prisma";
-import { calculateStandings } from "@/lib/standings";
+import {
+  StandingsDataIntegrityError,
+  UNSUPPORTED_RANKING_FORMULA_MESSAGE,
+  UnsupportedRankingFormulaError,
+} from "@/lib/standings";
+import { calculateTournamentStandings } from "@/lib/standings/service";
 
 export async function GET(request: Request) {
   try {
@@ -20,9 +25,6 @@ export async function GET(request: Request) {
       include: {
         teams: true,
         pairings: {
-          where: {
-            isChampionship: false,
-          },
           include: {
             ballots: true,
           },
@@ -37,7 +39,7 @@ export async function GET(request: Request) {
       );
     }
 
-    const standings = calculateStandings(tournament.teams, tournament.pairings);
+    const calculation = calculateTournamentStandings(tournament);
 
     const opponentNumbers = Object.fromEntries(
       tournament.teams.map((team) => [team.id, team.teamNumber])
@@ -49,16 +51,39 @@ export async function GET(request: Request) {
         name: tournament.name,
         rounds: tournament.rounds,
         format: tournament.format,
+        rankingFormulaVersion: tournament.rankingFormulaVersion,
       },
-      standings: standings.map((standing, index) => ({
+      formula: calculation.metadata,
+      standings: calculation.standings.map((standing, index) => ({
         rank: index + 1,
         ...standing,
-        S: Number(standing.S.toFixed(6)),
+        S:
+          calculation.version === "legacy_v1"
+            ? Number(standing.S.toFixed(6))
+            : standing.S,
         opponents: standing.opponents.map((id) => opponentNumbers[id] ?? "?"),
       })),
     });
   } catch (error) {
+    if (error instanceof StandingsDataIntegrityError) {
+      return Response.json(
+        {
+          error: error.message,
+          code: "MALFORMED_SUBMITTED_BALLOT",
+          ballotId: error.ballotId,
+        },
+        { status: 422 }
+      );
+    }
+
     console.error(error);
+
+    if (error instanceof UnsupportedRankingFormulaError) {
+      return Response.json(
+        { error: UNSUPPORTED_RANKING_FORMULA_MESSAGE },
+        { status: 500 }
+      );
+    }
 
     return Response.json(
       { error: "Failed to calculate standings" },

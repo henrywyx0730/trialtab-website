@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { getRankingFormulaMetadata } from "@/lib/standings/metadata";
 
 export async function GET() {
   try {
@@ -8,8 +9,13 @@ export async function GET() {
       },
     });
 
-    return Response.json(tournaments);
-  } catch (error) {
+    return Response.json(
+      tournaments.map((tournament) => ({
+        ...tournament,
+        formula: getRankingFormulaMetadata(tournament.rankingFormulaVersion),
+      }))
+    );
+  } catch {
     return Response.json(
       { error: "Failed to load tournaments" },
       { status: 500 }
@@ -26,11 +32,15 @@ export async function POST(request: Request) {
         name: body.name,
         rounds: Number(body.rounds),
         format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
       },
     });
 
-    return Response.json(tournament);
-  } catch (error) {
+    return Response.json({
+      ...tournament,
+      formula: getRankingFormulaMetadata(tournament.rankingFormulaVersion),
+    });
+  } catch {
     return Response.json(
       { error: "Failed to create tournament" },
       { status: 500 }
