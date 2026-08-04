@@ -116,3 +116,53 @@ For substantial design work, do not implement the entire redesign in one uninter
 - Do not change Prisma schema or create migrations unless explicitly requested or absolutely necessary.
 - Preserve active tournament localStorage behavior unless a task explicitly changes it.
 - Keep UI simple and tab-room friendly. Avoid generic AI landing-page patterns, excessive gradients, glass cards, oversized rounded rectangles, and purposeless animation.
+
+<!-- BEGIN PROJECT SKILL ROUTING -->
+### Working Workflow
+
+- Before editing, inspect the relevant files and explain the plan.
+- Work only inside this repository.
+- Keep changes narrowly scoped to the requested task.
+- Do not modify unrelated files.
+- Do not commit, push, tag, or create a release unless explicitly requested.
+- Show the final diff and report verification results.
+- Ask for approval before installing dependencies, running migrations, deleting files, changing environment files, or performing destructive operations.
+- `find-skills` may suggest additional skills, but must not install anything without explicit approval.
+
+### General Skill Routing
+
+- Use the appropriate Superpowers workflow for complex features, architecture, substantial refactors, difficult debugging, database work, and test-driven implementation.
+- Use `systematic-debugging` before proposing speculative fixes.
+- Use `test-driven-development` when changing important logic.
+- Use `writing-plans` for substantial multi-step work.
+- Use `verification-before-completion` before declaring substantial work complete.
+- Do not invoke heavyweight workflows for trivial text, spacing, color, or isolated obvious fixes.
+
+## Project Skill Routing — NUMT Tabulator
+
+### Product Boundary
+
+- Treat this as a tournament scoring and operations system for National United Mock Trial.
+- Correctness, auditability, data safety, tab-room efficiency, and predictable workflows outrank visual novelty.
+- Preserve tournament selection, teams, pairings, courtroom schedules, ballots, ballot review, standings, awards, exports, All Loss behavior, championship logic, and tie handling.
+- Never change scoring, ranking, award, ballot, or championship semantics as a side effect of visual work.
+
+### Engineering Skills
+
+- Superpowers is the default skill family for scoring logic, Prisma, SQLite, migrations, APIs, tournament workflows, tests, and difficult bugs.
+- Use `test-driven-development` for scoring, standings, ballots, awards, pairing constraints, exports, and championship changes.
+- Use `systematic-debugging` for calculation, persistence, HMR, or focus-loss problems.
+- Database schema changes and migrations require explicit approval.
+- Do not delete or rewrite real tournament data.
+- Do not use Turbopack for local development; preserve the established webpack-based development workflow.
+- Verify calculation changes with focused tests plus the existing build and Prisma checks.
+
+### Design Skills
+
+- Use `ui-design` for tables, ballot forms, tournament selectors, pairings, schedules, review screens, validation, status feedback, and mobile/tablet behavior.
+- Use `apple-design` selectively for direct feedback, keyboard interaction, disclosure, focus preservation, and state continuity.
+- Do not apply landing-page aesthetics to operational screens.
+- Avoid decorative animation, excessive whitespace, glass effects, or motion that slows repetitive data entry.
+- `design-taste-frontend` should only be used for a genuinely public-facing presentation page, not tab-room operations.
+- Ask for visual approval before changing core navigation, table density, ballot-entry flow, standings presentation, or the overall operational layout.
+<!-- END PROJECT SKILL ROUTING -->
