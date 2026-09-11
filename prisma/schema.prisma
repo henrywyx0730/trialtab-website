@@ -23,6 +23,13 @@ enum TournamentIdentityType {
   JUDGE
 }
 
+enum ActivationCredentialStatus {
+  ACTIVE
+  CONSUMED
+  REVOKED
+  EXPIRED
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -79,8 +86,32 @@ model TournamentIdentity {
   claimedByUser User?       @relation(fields: [claimedByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   judge         Judge?      @relation(fields: [judgeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   teamMember    TeamMember? @relation(fields: [teamMemberId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  activationCredentials ActivationCredential[]
 
   @@unique([claimedByUserId, tournamentId, type])
+}
+
+model ActivationCredential {
+  id                     String                     @id @default(uuid())
+  tournamentIdentityId   String
+  tokenFormatVersion     String                     @default("N1")
+  verifier               Bytes                      @unique
+  encryptedCiphertext    Bytes?
+  encryptionIv           Bytes?
+  authenticationTag      Bytes?
+  encryptionKeyVersion   String
+  status                 ActivationCredentialStatus @default(ACTIVE)
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  expiresAt              DateTime
+  consumedAt             DateTime?
+  revokedAt              DateTime?
+  expiredAt              DateTime?
+  revocationReason       String?
+
+  tournamentIdentity TournamentIdentity @relation(fields: [tournamentIdentityId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([tournamentIdentityId])
 }
 
 model Team {
