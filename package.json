@@ -2,6 +2,9 @@
   "name": "numt-tabulator",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=24.21.0 <25"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
@@ -16,7 +19,7 @@
     "@prisma/client": "^7.8.0",
     "better-sqlite3": "^12.10.0",
     "geist": "^1.7.2",
-    "next": "16.2.6",
+    "next": "16.3.4",
     "prisma": "^7.8.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -29,7 +32,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "16.2.6",
+    "eslint-config-next": "16.3.4",
     "tailwindcss": "^4",
     "tsx": "^4.22.3",
     "typescript": "^5"
