@@ -37,6 +37,13 @@ enum InvitationDeliveryStatus {
   FAILED
 }
 
+enum InvitationDeliveryProviderEventOutcome {
+  APPLIED
+  IGNORED
+  UNMATCHED
+  CONFLICT
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -138,8 +145,26 @@ model InvitationDeliveryAttempt {
   failureMessage         String?
 
   activationCredential ActivationCredential @relation(fields: [activationCredentialId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  providerEvents       InvitationDeliveryProviderEvent[]
 
   @@index([activationCredentialId, createdAt, id], map: "InvitationDeliveryAttempt_credential_history_idx")
+}
+
+model InvitationDeliveryProviderEvent {
+  id                            String                                   @id @default(uuid())
+  providerName                  String
+  providerEventId               String
+  providerEventType             String
+  providerMessageId             String?
+  invitationDeliveryAttemptId   String?
+  receivedAt                    DateTime                                 @default(now())
+  processedAt                   DateTime
+  processingOutcome             InvitationDeliveryProviderEventOutcome
+
+  invitationDeliveryAttempt InvitationDeliveryAttempt? @relation(fields: [invitationDeliveryAttemptId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([providerName, providerEventId])
+  @@index([invitationDeliveryAttemptId, receivedAt, id], map: "InvitationDeliveryProviderEvent_attempt_history_idx")
 }
 
 model Team {

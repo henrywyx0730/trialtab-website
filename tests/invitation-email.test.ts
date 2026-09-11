@@ -146,6 +146,12 @@ test("Resend mapping uses one idempotent request and bounded provider results", 
       subject: "NUMT invitation",
       text: "Plain text",
       html: "<p>HTML</p>",
+      tags: [
+        {
+          name: "numt_delivery_attempt_id",
+          value: "delivery-attempt-1",
+        },
+      ],
     },
     { idempotencyKey: "delivery-attempt-1" },
   ]);

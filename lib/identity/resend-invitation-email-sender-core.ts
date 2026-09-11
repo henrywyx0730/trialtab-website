@@ -6,6 +6,7 @@ import type {
 export const RESEND_API_KEY_ENV = "NUMT_RESEND_API_KEY";
 export const INVITATION_FROM_ADDRESS_ENV = "NUMT_INVITATION_FROM_ADDRESS";
 export const PUBLIC_APP_ORIGIN_ENV = "NUMT_PUBLIC_APP_ORIGIN";
+export const RESEND_DELIVERY_ATTEMPT_TAG = "numt_delivery_attempt_id";
 
 export type InvitationEmailConfiguration = {
   apiKey: string;
@@ -29,6 +30,7 @@ type ResendClientLike = {
         subject: string;
         text: string;
         html: string;
+        tags: { name: string; value: string }[];
       },
       options: { idempotencyKey: string }
     ): Promise<{
@@ -112,6 +114,12 @@ export function createResendInvitationEmailSender(options: {
             subject: message.subject,
             text: message.text,
             html: message.html,
+            tags: [
+              {
+                name: RESEND_DELIVERY_ATTEMPT_TAG,
+                value: message.idempotencyKey,
+              },
+            ],
           },
           { idempotencyKey: message.idempotencyKey }
         );
