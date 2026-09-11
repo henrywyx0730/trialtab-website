@@ -30,6 +30,13 @@ enum ActivationCredentialStatus {
   EXPIRED
 }
 
+enum InvitationDeliveryStatus {
+  PENDING
+  ACCEPTED
+  DELIVERED
+  FAILED
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -110,8 +117,29 @@ model ActivationCredential {
   revocationReason       String?
 
   tournamentIdentity TournamentIdentity @relation(fields: [tournamentIdentityId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  deliveryAttempts   InvitationDeliveryAttempt[]
 
   @@index([tournamentIdentityId])
+}
+
+model InvitationDeliveryAttempt {
+  id                     String                   @id @default(uuid())
+  activationCredentialId String
+  recipientEmail         String
+  status                 InvitationDeliveryStatus @default(PENDING)
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+  acceptedAt             DateTime?
+  deliveredAt            DateTime?
+  failedAt               DateTime?
+  providerName           String?
+  providerMessageId      String?
+  failureCode            String?
+  failureMessage         String?
+
+  activationCredential ActivationCredential @relation(fields: [activationCredentialId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([activationCredentialId, createdAt, id], map: "InvitationDeliveryAttempt_credential_history_idx")
 }
 
 model Team {
