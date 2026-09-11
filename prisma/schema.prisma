@@ -12,6 +12,17 @@ enum RankingFormulaVersion {
   opponent_adjusted_v2
 }
 
+enum TournamentMembershipRole {
+  ADMIN
+  JUDGE
+  PARTICIPANT
+}
+
+enum TournamentIdentityType {
+  PARTICIPANT
+  JUDGE
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -24,6 +35,52 @@ model Tournament {
   pairings     Pairing[]
   judges       Judge[]
   userAccounts UserAccount[]
+  memberships  TournamentMembership[]
+  identities   TournamentIdentity[]
+}
+
+model User {
+  id        String   @id @default(uuid())
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  memberships TournamentMembership[]
+  claimedTournamentIdentities TournamentIdentity[]
+}
+
+model TournamentMembership {
+  id           String                   @id @default(uuid())
+  userId       String
+  tournamentId String
+  role         TournamentMembershipRole
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([userId, tournamentId])
+}
+
+model TournamentIdentity {
+  id              String                 @id @default(uuid())
+  tournamentId    String
+  type            TournamentIdentityType
+  claimedByUserId String?
+  judgeId         String?                @unique
+  teamMemberId    String?                @unique
+  contactEmail    String?
+  claimedAt       DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  // A future identity-domain service validates that the target belongs to tournamentId.
+  tournament    Tournament  @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  claimedByUser User?       @relation(fields: [claimedByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  judge         Judge?      @relation(fields: [judgeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  teamMember    TeamMember? @relation(fields: [teamMemberId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([claimedByUserId, tournamentId, type])
 }
 
 model Team {
@@ -102,6 +159,7 @@ model Judge {
   tournament  Tournament @relation(fields: [tournamentId], references: [id])
   assignments JudgeAssignment[]
   conflicts   JudgeConflict[]
+  tournamentIdentity TournamentIdentity?
 }
 
 model JudgeConflict {
@@ -125,6 +183,7 @@ model TeamMember {
 
   team            Team @relation(fields: [teamId], references: [id])
   roleAssignments RoundRoleAssignment[]
+  tournamentIdentity TournamentIdentity?
 }
 
 model RoundRoleAssignment {
