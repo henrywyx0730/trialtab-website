@@ -28,6 +28,23 @@ enum UserStatus {
   DISABLED
 }
 
+enum AuthenticationChallengePurpose {
+  SIGN_IN
+  ACCOUNT_ESTABLISHMENT
+}
+
+enum AuthenticationChallengeStatus {
+  ACTIVE
+  CONSUMED
+  INVALIDATED
+  EXPIRED
+}
+
+enum AuthenticationChallengeInvalidationReason {
+  REPLACED
+  MAX_ATTEMPTS
+}
+
 enum ActivationCredentialStatus {
   ACTIVE
   CONSUMED
@@ -76,6 +93,7 @@ model User {
   memberships TournamentMembership[]
   claimedTournamentIdentities TournamentIdentity[]
   emails UserEmail[]
+  authenticationChallenges AuthenticationChallenge[]
 }
 
 model UserEmail {
@@ -91,6 +109,29 @@ model UserEmail {
   user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 
   @@index([userId], map: "UserEmail_userId_idx")
+}
+
+model AuthenticationChallenge {
+  id                 String                                    @id @default(uuid())
+  selector           String                                    @unique
+  purpose            AuthenticationChallengePurpose
+  normalizedEmail    String
+  userId             String?
+  verifier           Bytes
+  verifierKeyVersion String
+  failedAttempts     Int                                       @default(0)
+  status             AuthenticationChallengeStatus             @default(ACTIVE)
+  createdAt          DateTime                                  @default(now())
+  updatedAt          DateTime                                  @updatedAt
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  invalidatedAt      DateTime?
+  invalidationReason AuthenticationChallengeInvalidationReason?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId], map: "AuthenticationChallenge_userId_idx")
+  @@index([normalizedEmail, createdAt, id], map: "AuthenticationChallenge_email_history_idx")
 }
 
 model TournamentMembership {
