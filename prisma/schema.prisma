@@ -28,6 +28,13 @@ enum UserStatus {
   DISABLED
 }
 
+enum SessionRevokeReason {
+  LOGOUT
+  LOGOUT_ALL
+  ACCOUNT_DISABLED
+  SECURITY_ROTATION
+}
+
 enum AuthenticationChallengePurpose {
   SIGN_IN
   ACCOUNT_ESTABLISHMENT
@@ -84,7 +91,7 @@ model Tournament {
 
 model User {
   id         String     @id @default(uuid())
-  // Authentication and session enforcement for DISABLED users is added later.
+  // DISABLED is checked live by authentication challenge and session services.
   status     UserStatus @default(ACTIVE)
   disabledAt DateTime?
   createdAt  DateTime   @default(now())
@@ -94,6 +101,23 @@ model User {
   claimedTournamentIdentities TournamentIdentity[]
   emails UserEmail[]
   authenticationChallenges AuthenticationChallenge[]
+  sessions Session[]
+}
+
+model Session {
+  id                String               @id @default(uuid())
+  userId            String
+  tokenVerifier     Bytes                @unique
+  createdAt         DateTime             @default(now())
+  lastSeenAt        DateTime
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  revokeReason      SessionRevokeReason?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId], map: "Session_userId_idx")
 }
 
 model UserEmail {
