@@ -7,6 +7,7 @@ import type {
   ResendWebhookVerifier,
 } from "./resend-webhook-verifier";
 import { RESEND_DELIVERY_ATTEMPT_TAG } from "./resend-invitation-email-sender-core";
+import { AUTHENTICATION_CHALLENGE_TAG } from "./resend-authentication-email-sender-core";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -58,6 +59,12 @@ function deliveryEffect(eventType: string): ProviderDeliveryEvent["deliveryEffec
     return "FAILED";
   }
   return "IGNORED";
+}
+
+function isAuthenticationOtpEvent(event: unknown) {
+  const data = record(record(event)?.data);
+  const tags = record(data?.tags);
+  return boundedString(tags?.[AUTHENTICATION_CHALLENGE_TAG], 128) !== undefined;
 }
 
 export function projectVerifiedResendEvent(input: {
@@ -113,6 +120,9 @@ export function createResendWebhookHandler(options: {
     }
 
     try {
+      if (isAuthenticationOtpEvent(verifiedEvent)) {
+        return Response.json({ ok: true });
+      }
       await options.reconcile(
         projectVerifiedResendEvent({
           providerEventId: headers.id,

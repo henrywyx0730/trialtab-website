@@ -106,6 +106,19 @@ test("valid signed raw Resend event is projected and accepted", async () => {
   });
 });
 
+test("verified authentication OTP events bypass invitation reconciliation", async () => {
+  let reconciliationCalls = 0;
+  const handler = createResendWebhookHandler({
+    verify: createResendWebhookVerifier({ webhookSecret }),
+    async reconcile() { reconciliationCalls += 1; return { duplicate: false, outcome: "APPLIED" }; },
+  });
+  const event = emailEvent();
+  event.data.subject = "Your NUMT sign-in code";
+  event.data.tags = { numt_auth_challenge_id: "challenge-1", numt_auth_purpose: "sign_in" } as typeof event.data.tags;
+  const response = await handler(signedRequest({body:JSON.stringify(event),eventId:"svix-auth"}));
+  assert.equal(response.status,200);assert.deepEqual(await response.json(),{ok:true});assert.equal(reconciliationCalls,0);
+});
+
 test("missing or invalid signatures and body tampering never reach reconciliation", async () => {
   let reconciliationCalls = 0;
   const handler = createResendWebhookHandler({
