@@ -1,0 +1,74 @@
+import { createHash } from "node:crypto";
+
+export type AuthenticationRateLimitScope =
+  | "CHALLENGE_NETWORK"
+  | "CHALLENGE_EMAIL"
+  | "VERIFY_NETWORK"
+  | "VERIFY_SELECTOR"
+  | "VERIFY_USER";
+
+export type AuthenticationRateLimitResult =
+  | { kind: "ALLOWED" }
+  | { kind: "DENIED" }
+  | { kind: "UNAVAILABLE" };
+
+export interface AuthenticationRateLimiter {
+  check(input: {
+    keys: readonly string[];
+    now: Date;
+  }): Promise<AuthenticationRateLimitResult>;
+}
+
+export type TrustedNetworkKeyResolver = (request: Request) => string | null;
+
+export function authenticationRateLimitKey(
+  scope: AuthenticationRateLimitScope,
+  value: string
+) {
+  if (!value || value.length > 1024) {
+    throw new Error("Authentication rate-limit input is invalid.");
+  }
+  const digest = createHash("sha256")
+    .update("numt.auth.rate-limit.v1\0", "ascii")
+    .update(scope, "ascii")
+    .update("\0", "ascii")
+    .update(value, "utf8")
+    .digest("base64url");
+  return `${scope.toLowerCase()}:${digest}`;
+}
+
+export function createAuthenticationRateLimitBoundary(input: {
+  environment: "production" | "development" | "test";
+  developmentBypass: string | undefined;
+}): {
+  limiter: AuthenticationRateLimiter;
+  trustedNetworkKey: TrustedNetworkKeyResolver;
+} {
+  const developmentBypass =
+    input.environment === "development" &&
+    input.developmentBypass === "true";
+
+  if (developmentBypass) {
+    return {
+      limiter: {
+        async check() {
+          return { kind: "ALLOWED" };
+        },
+      },
+      trustedNetworkKey() {
+        return "development-local";
+      },
+    };
+  }
+
+  return {
+    limiter: {
+      async check() {
+        return { kind: "UNAVAILABLE" };
+      },
+    },
+    trustedNetworkKey() {
+      return null;
+    },
+  };
+}

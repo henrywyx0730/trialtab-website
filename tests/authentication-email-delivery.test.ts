@@ -38,6 +38,15 @@ test("SIGN_IN issues and sends one challenge without establishing authority",()=
   assert.deepEqual({sessions:await db.session.count(),users:await db.user.count(),emails:await db.userEmail.count(),activation:await db.activationCredential.count(),attempts:await db.invitationDeliveryAttempt.count(),events:await db.invitationDeliveryProviderEvent.count()},before);
 }));
 
+test("issuance can commit before deferred provider delivery",()=>fixture(async({db,messages,service})=>{
+  const issued=await service.issueForDelivery({purpose:"SIGN_IN",email:"active@example.test",now});
+  assert.equal(messages.length,0);
+  assert.equal((await db.authenticationChallenge.findUniqueOrThrow({where:{id:issued.challenge.id}})).status,"ACTIVE");
+  const delivery=await issued.deliver();
+  assert.equal(delivery.kind,"ACCEPTED");
+  assert.equal(messages.length,1);
+}));
+
 test("issuance rejects unknown, disabled, and establishment-collision addresses before provider call",()=>fixture(async({messages,service})=>{
   await expectCode(service.issueAndSend({purpose:"SIGN_IN",email:"unknown@example.test",now}),"EMAIL_NOT_VERIFIED");
   await expectCode(service.issueAndSend({purpose:"SIGN_IN",email:"disabled@example.test",now}),"ACCOUNT_DISABLED");

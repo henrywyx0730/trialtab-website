@@ -19,6 +19,30 @@ function reasonIsValid(reason: SessionRevokeReason) {
   if (!["LOGOUT", "LOGOUT_ALL", "ACCOUNT_DISABLED", "SECURITY_ROTATION"].includes(reason)) throw new SessionSecurityError("INVALID_SESSION");
 }
 
+export async function revokeSessionInTransaction(
+  database: Prisma.TransactionClient,
+  input: { sessionId: string; reason: SessionRevokeReason; now: Date }
+) {
+  const time = sessionTime(input.now);
+  reasonIsValid(input.reason);
+  const existing = await database.session.findUnique({
+    where: { id: input.sessionId },
+  });
+  if (!existing) throw new SessionSecurityError("INVALID_SESSION");
+  const revokedAt = new Date(Math.max(time, existing.createdAt.getTime()));
+  const result = await database.session.updateMany({
+    where: { id: existing.id, revokedAt: null },
+    data: { revokedAt, revokeReason: input.reason },
+  });
+  const row = await database.session.findUniqueOrThrow({
+    where: { id: existing.id },
+  });
+  return {
+    kind: result.count === 1 ? ("REVOKED" as const) : ("ALREADY_REVOKED" as const),
+    session: metadata(row),
+  };
+}
+
 // Future challenge consumption can compose session insertion in its own transaction.
 // This trusted primitive must never receive proof directly from an HTTP caller.
 export async function createSessionInTransaction(database: Prisma.TransactionClient, input: {userId: string; now: Date}) {
@@ -70,16 +94,11 @@ export function createSessionLifecycleService({database}: {database: PrismaClien
       });
     },
     revoke(input: {sessionId: string; reason: SessionRevokeReason; now: Date}) {
-      return storeOperation(() => database.$transaction(async tx => {
-        const time = sessionTime(input.now); reasonIsValid(input.reason);
-        const existing = await tx.session.findUnique({where: {id: input.sessionId}});
-        if (!existing) throw new SessionSecurityError("INVALID_SESSION");
-        // Clock rollback must not make a committed session ineligible for logout.
-        const revokedAt = new Date(Math.max(time, existing.createdAt.getTime()));
-        const result = await tx.session.updateMany({where: {id: existing.id, revokedAt: null}, data: {revokedAt, revokeReason: input.reason}});
-        const row = await tx.session.findUniqueOrThrow({where: {id: existing.id}});
-        return {kind: result.count === 1 ? "REVOKED" as const : "ALREADY_REVOKED" as const, session: metadata(row)};
-      }));
+      return storeOperation(() =>
+        database.$transaction((transaction) =>
+          revokeSessionInTransaction(transaction, input)
+        )
+      );
     },
     revokeAllForUser(input: {userId: string; reason: SessionRevokeReason; now: Date}) {
       return storeOperation(() => database.$transaction(async tx => {

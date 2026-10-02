@@ -18,8 +18,8 @@ export async function resolveAuthenticatedRequest(request: Request, now = new Da
 
 // Future authenticated context delivery must be private/no-store and same-origin.
 // Keep the issued token in browser memory; reissue on reload, never in URLs/storage.
-export async function issueCsrfTokenForAuthenticatedRequest(request: Request, now = new Date()) {
-  return service.issueCsrfTokenForAuthenticatedRequest(request, now);
+export async function issueCsrfTokenForAuthenticatedRequest(request: Request, now = new Date(), refresh = false) {
+  return service.issueCsrfTokenForAuthenticatedRequest(request, now, refresh);
 }
 
 export async function validateAuthenticatedRequestMutation(request: Request, now = new Date()) {

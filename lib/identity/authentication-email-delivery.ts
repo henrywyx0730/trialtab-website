@@ -81,77 +81,90 @@ export function createAuthenticationEmailDeliveryService(options: {
   challenges: ChallengeService;
   getSender: () => AuthenticationEmailSender;
 }) {
+  async function issueForDelivery(input: {
+    purpose: AuthenticationChallengePurpose;
+    email: string;
+    now?: Date;
+  }) {
+    let normalized;
+    try {
+      normalized = normalizeAuthenticationEmail(input.email);
+    } catch {
+      throw new AuthenticationEmailDeliveryError("INVALID_EMAIL");
+    }
+
+    let issued;
+    try {
+      issued = await options.challenges.issue({
+        purpose: input.purpose,
+        normalizedEmail: normalized.normalizedEmail,
+        ...(input.now ? { now: input.now } : {}),
+      });
+    } catch (error) {
+      return mapChallengeError(error);
+    }
+
+    let recipientEmail = normalized.displayEmail;
+    if (input.purpose === "SIGN_IN") {
+      const verifiedEmail = await options.database.userEmail.findUnique({
+        where: { normalizedEmail: normalized.normalizedEmail },
+        select: { displayEmail: true },
+      });
+      if (!verifiedEmail) {
+        throw new AuthenticationEmailDeliveryError("CHALLENGE_ISSUANCE_FAILED");
+      }
+      try {
+        const storedEmail = normalizeAuthenticationEmail(
+          verifiedEmail.displayEmail
+        );
+        if (storedEmail.normalizedEmail !== normalized.normalizedEmail) {
+          throw new Error("Stored authentication email is inconsistent.");
+        }
+        recipientEmail = storedEmail.displayEmail;
+      } catch {
+        throw new AuthenticationEmailDeliveryError(
+          "CHALLENGE_ISSUANCE_FAILED"
+        );
+      }
+    }
+
+    const rendered = renderAuthenticationOtpEmail({
+      purpose: input.purpose,
+      otp: issued.otp,
+      expiresAt: issued.challenge.expiresAt,
+    });
+    return {
+      challenge: safeChallenge(issued.challenge),
+      async deliver(): Promise<AuthenticationEmailSendResult> {
+        try {
+          return await options.getSender().sendOtp({
+            recipientEmail,
+            purpose: input.purpose,
+            challengeId: issued.challenge.id,
+            ...rendered,
+            idempotencyKey: authenticationEmailIdempotencyKey(
+              issued.challenge.id
+            ),
+          });
+        } catch {
+          return failedSender();
+        }
+      },
+    };
+  }
+
   return {
+    issueForDelivery,
     async issueAndSend(input: {
       purpose: AuthenticationChallengePurpose;
       email: string;
       now?: Date;
     }) {
-      let normalized;
-      try {
-        normalized = normalizeAuthenticationEmail(input.email);
-      } catch {
-        throw new AuthenticationEmailDeliveryError("INVALID_EMAIL");
-      }
-
-      let issued;
-      try {
-        issued = await options.challenges.issue({
-          purpose: input.purpose,
-          normalizedEmail: normalized.normalizedEmail,
-          ...(input.now ? { now: input.now } : {}),
-        });
-      } catch (error) {
-        return mapChallengeError(error);
-      }
-
-      let recipientEmail = normalized.displayEmail;
-      if (input.purpose === "SIGN_IN") {
-        const verifiedEmail = await options.database.userEmail.findUnique({
-          where: { normalizedEmail: normalized.normalizedEmail },
-          select: { displayEmail: true },
-        });
-        if (!verifiedEmail) {
-          throw new AuthenticationEmailDeliveryError(
-            "CHALLENGE_ISSUANCE_FAILED"
-          );
-        }
-        try {
-          const storedEmail = normalizeAuthenticationEmail(
-            verifiedEmail.displayEmail
-          );
-          if (storedEmail.normalizedEmail !== normalized.normalizedEmail) {
-            throw new Error("Stored authentication email is inconsistent.");
-          }
-          recipientEmail = storedEmail.displayEmail;
-        } catch {
-          throw new AuthenticationEmailDeliveryError(
-            "CHALLENGE_ISSUANCE_FAILED"
-          );
-        }
-      }
-
-      const rendered = renderAuthenticationOtpEmail({
-        purpose: input.purpose,
-        otp: issued.otp,
-        expiresAt: issued.challenge.expiresAt,
-      });
-      let delivery: AuthenticationEmailSendResult;
-      try {
-        delivery = await options.getSender().sendOtp({
-          recipientEmail,
-          purpose: input.purpose,
-          challengeId: issued.challenge.id,
-          ...rendered,
-          idempotencyKey: authenticationEmailIdempotencyKey(issued.challenge.id),
-        });
-      } catch {
-        delivery = failedSender();
-      }
-
+      const issued = await issueForDelivery(input);
+      const delivery = await issued.deliver();
       return {
         kind: delivery.kind,
-        challenge: safeChallenge(issued.challenge),
+        challenge: issued.challenge,
         delivery,
       };
     },

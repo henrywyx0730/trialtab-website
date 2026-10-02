@@ -28,8 +28,12 @@ export function createSessionRequestService(dependencies: Dependencies) {
     return {configuration, ...result};
   }
 
-  async function issueCsrfTokenForAuthenticatedRequest(request: Request, now: Date) {
-    const context = await resolveAuthenticatedRequest(request, now);
+  async function issueCsrfTokenForAuthenticatedRequest(
+    request: Request,
+    now: Date,
+    refresh = false
+  ) {
+    const context = await resolveAuthenticatedRequest(request, now, refresh);
     return {session: context.session, user: context.user, refreshed: context.refreshed, csrfToken: createSessionCsrfToken(context.session.id, dependencies.getCsrfKeyring())};
   }
 
