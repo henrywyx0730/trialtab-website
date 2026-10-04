@@ -29,9 +29,15 @@ test("authentication OTP renderer is purpose-specific, secret-minimal, and link-
     otp,
     expiresAt,
   });
+  const bootstrap = renderAuthenticationOtpEmail({
+    purpose: "ADMIN_BOOTSTRAP",
+    otp,
+    expiresAt,
+  });
 
   assert.equal(signIn.subject, "Your NUMT sign-in code");
   assert.equal(establishment.subject, "Your NUMT verification code");
+  assert.equal(bootstrap.subject, "Your NUMT administrator setup code");
   for (const message of [signIn, establishment]) {
     assert.match(message.text, /NUMT/);
     assert.match(message.text, new RegExp(otp));
@@ -48,6 +54,12 @@ test("authentication OTP renderer is purpose-specific, secret-minimal, and link-
   assert.doesNotMatch(signIn.text, /set up|establish|create.*account/i);
   assert.match(establishment.text, /verify.*email/i);
   assert.doesNotMatch(establishment.text, /your existing account|account already exists/i);
+  assert.match(bootstrap.text, /one-time administrator setup/i);
+  assert.match(bootstrap.text, /trusted NUMT operator/i);
+  assert.doesNotMatch(
+    bootstrap.text + bootstrap.html,
+    /bootstrap selector|tournament id|user id|session|Activation ID|membership.*granted|administrator.*granted/i
+  );
   assert.throws(() =>
     renderAuthenticationOtpEmail({
       purpose: "RECOVERY" as "SIGN_IN",
@@ -160,6 +172,21 @@ test("Resend authentication adapter maps exact fields with isolated idempotency 
     { name: AUTHENTICATION_CHALLENGE_TAG, value: "challenge-2" },
     { name: AUTHENTICATION_PURPOSE_TAG, value: "account_establishment" },
   ]);
+
+  await sender.sendOtp({
+    ...message,
+    purpose: "ADMIN_BOOTSTRAP",
+    challengeId: "challenge-3",
+    idempotencyKey: "numt-auth-otp:challenge-3",
+  });
+  assert.deepEqual((calls[2][0] as { tags: unknown }).tags, [
+    { name: AUTHENTICATION_CHALLENGE_TAG, value: "challenge-3" },
+    { name: AUTHENTICATION_PURPOSE_TAG, value: "admin_bootstrap" },
+  ]);
+  assert.doesNotMatch(
+    JSON.stringify((calls[2][0] as { tags: unknown }).tags),
+    /bootstrap selector|admin@example|tournament|session/i
+  );
 
   for (const client of [
     {

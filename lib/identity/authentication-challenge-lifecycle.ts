@@ -156,7 +156,11 @@ function mapUnexpectedError(error: unknown): never {
 function validPurpose(
   value: string
 ): value is AuthenticationChallengePurpose {
-  return value === "SIGN_IN" || value === "ACCOUNT_ESTABLISHMENT";
+  return (
+    value === "SIGN_IN" ||
+    value === "ACCOUNT_ESTABLISHMENT" ||
+    value === "ADMIN_BOOTSTRAP"
+  );
 }
 
 function validatePurpose(value: string): AuthenticationChallengePurpose {
@@ -251,7 +255,10 @@ async function resolveIssuanceUser(
     if (email) throw challengeError("EMAIL_ALREADY_VERIFIED");
     return null;
   }
-  if (!email) throw challengeError("EMAIL_NOT_VERIFIED");
+  if (!email) {
+    if (purpose === "ADMIN_BOOTSTRAP") return null;
+    throw challengeError("EMAIL_NOT_VERIFIED");
+  }
   if (email.user.status !== "ACTIVE") {
     throw challengeError("ACCOUNT_DISABLED");
   }
@@ -468,8 +475,10 @@ export function createAuthenticationChallengeLifecycleService(options: {
           return { kind: "ERROR", code: "TOO_MANY_ATTEMPTS" } satisfies ConsumeError;
         }
         if (
-          challenge.purpose === "SIGN_IN" &&
-          (!challenge.user || challenge.user.status !== "ACTIVE")
+          (challenge.purpose === "SIGN_IN" ||
+            challenge.purpose === "ADMIN_BOOTSTRAP") &&
+          challenge.user &&
+          challenge.user.status !== "ACTIVE"
         ) {
           return { kind: "ERROR", code: "ACCOUNT_DISABLED" } satisfies ConsumeError;
         }

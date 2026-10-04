@@ -79,8 +79,17 @@ test("ACCOUNT_ESTABLISHMENT sends without creating User, UserEmail, Session, or 
   assert.deepEqual({users:await db.user.count(),emails:await db.userEmail.count() },before);assert.equal(await db.session.count(),0);assert.equal(await db.invitationDeliveryAttempt.count(),0);
 }));
 
-test("user resend replaces the challenge and sends a new nonrecoverable OTP for both purposes",()=>fixture(async({db,messages,service})=>{
-  for(const [index,purpose] of (["SIGN_IN","ACCOUNT_ESTABLISHMENT"] as const).entries()){
+test("ADMIN_BOOTSTRAP sends for unused or active-owner email without creating authority",()=>fixture(async({db,messages,service})=>{
+  const before={users:await db.user.count(),emails:await db.userEmail.count(),memberships:await db.tournamentMembership.count(),sessions:await db.session.count()};
+  await service.issueAndSend({purpose:"ADMIN_BOOTSTRAP",email:"bootstrap-new@example.test",now});
+  await service.issueAndSend({purpose:"ADMIN_BOOTSTRAP",email:"active@example.test",now:new Date(now.getTime()+1)});
+  assert.deepEqual(messages.map(message=>message.purpose),["ADMIN_BOOTSTRAP","ADMIN_BOOTSTRAP"]);
+  assert.deepEqual({users:await db.user.count(),emails:await db.userEmail.count(),memberships:await db.tournamentMembership.count(),sessions:await db.session.count()},before);
+  await expectCode(service.issueAndSend({purpose:"ADMIN_BOOTSTRAP",email:"disabled@example.test",now}),"ACCOUNT_DISABLED");
+}));
+
+test("user resend replaces the challenge and sends a new nonrecoverable OTP across purposes",()=>fixture(async({db,messages,service})=>{
+  for(const [index,purpose] of (["SIGN_IN","ACCOUNT_ESTABLISHMENT","ADMIN_BOOTSTRAP"] as const).entries()){
     const email=purpose==="SIGN_IN"?"active@example.test":`new${index}@example.test`;
     const first=await service.issueAndSend({purpose,email,now});
     const second=await service.issueAndSend({purpose,email,now:new Date(now.getTime()+1)});

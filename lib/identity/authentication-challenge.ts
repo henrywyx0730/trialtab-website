@@ -21,7 +21,8 @@ const HMAC_DOMAIN = Buffer.from("numt.auth.otp.v1\0", "ascii");
 
 export type AuthenticationChallengePurpose =
   | "SIGN_IN"
-  | "ACCOUNT_ESTABLISHMENT";
+  | "ACCOUNT_ESTABLISHMENT"
+  | "ADMIN_BOOTSTRAP";
 
 export type AuthenticationOtpKeyring = {
   activeKeyVersion: string;
@@ -102,7 +103,9 @@ function verifierContextField(value: string, encoding: BufferEncoding) {
 function validateVerifierInput(input: AuthenticationOtpVerifierInput) {
   if (
     !SELECTOR_PATTERN.test(input.selector) ||
-    !["SIGN_IN", "ACCOUNT_ESTABLISHMENT"].includes(input.purpose) ||
+    !["SIGN_IN", "ACCOUNT_ESTABLISHMENT", "ADMIN_BOOTSTRAP"].includes(
+      input.purpose
+    ) ||
     !input.normalizedEmail ||
     input.normalizedEmail !== input.normalizedEmail.toLowerCase()
   ) {

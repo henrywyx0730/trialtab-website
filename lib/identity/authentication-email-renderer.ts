@@ -22,6 +22,13 @@ function copyForPurpose(purpose: AuthenticationChallengePurpose) {
       action: "verify your email for NUMT account setup",
     };
   }
+  if (purpose === "ADMIN_BOOTSTRAP") {
+    return {
+      subject: "Your NUMT administrator setup code",
+      action:
+        "complete the one-time administrator setup initiated by a trusted NUMT operator",
+    };
+  }
   throw new Error("Authentication email purpose is invalid.");
 }
 

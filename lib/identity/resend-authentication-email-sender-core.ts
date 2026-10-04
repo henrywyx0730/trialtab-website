@@ -70,13 +70,12 @@ export function authenticationEmailIdempotencyKey(challengeId: string) {
 }
 
 function purposeTag(message: AuthenticationEmailMessage) {
-  return message.purpose === "SIGN_IN"
-    ? "sign_in"
-    : message.purpose === "ACCOUNT_ESTABLISHMENT"
-      ? "account_establishment"
-      : (() => {
-          throw new Error("Authentication email purpose is invalid.");
-        })();
+  if (message.purpose === "SIGN_IN") return "sign_in";
+  if (message.purpose === "ACCOUNT_ESTABLISHMENT") {
+    return "account_establishment";
+  }
+  if (message.purpose === "ADMIN_BOOTSTRAP") return "admin_bootstrap";
+  throw new Error("Authentication email purpose is invalid.");
 }
 
 export function createResendAuthenticationEmailSender(options: {

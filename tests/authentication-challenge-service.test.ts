@@ -225,6 +225,34 @@ test("issuance returns a secret only in memory and enforces purpose semantics", 
   });
 });
 
+test("ADMIN_BOOTSTRAP issuance supports unused and active-owner emails but rejects disabled owners", async () => {
+  await withFixture(async ({ service }) => {
+    const unused = await service.issue({
+      purpose: "ADMIN_BOOTSTRAP",
+      normalizedEmail: "bootstrap-new@example.com",
+      now,
+    });
+    assert.equal(unused.challenge.userId, null);
+    assert.equal(unused.challenge.purpose, "ADMIN_BOOTSTRAP");
+
+    const existing = await service.issue({
+      purpose: "ADMIN_BOOTSTRAP",
+      normalizedEmail: "active@example.com",
+      now,
+    });
+    assert.equal(existing.challenge.userId, "user-active");
+
+    await expectChallengeError(
+      service.issue({
+        purpose: "ADMIN_BOOTSTRAP",
+        normalizedEmail: "disabled@example.com",
+        now,
+      }),
+      "ACCOUNT_DISABLED"
+    );
+  });
+});
+
 test("replacement invalidates the previous challenge across purposes and preserves other emails", async () => {
   await withFixture(async ({ prisma, service }) => {
     const first = await service.issue({

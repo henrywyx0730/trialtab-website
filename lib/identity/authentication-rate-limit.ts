@@ -5,7 +5,12 @@ export type AuthenticationRateLimitScope =
   | "CHALLENGE_EMAIL"
   | "VERIFY_NETWORK"
   | "VERIFY_SELECTOR"
-  | "VERIFY_USER";
+  | "VERIFY_USER"
+  | "BOOTSTRAP_CHALLENGE_NETWORK"
+  | "BOOTSTRAP_GRANT"
+  | "BOOTSTRAP_COMPLETE_NETWORK"
+  | "BOOTSTRAP_COMPLETE_GRANT"
+  | "BOOTSTRAP_COMPLETE_SELECTOR";
 
 export type AuthenticationRateLimitResult =
   | { kind: "ALLOWED" }

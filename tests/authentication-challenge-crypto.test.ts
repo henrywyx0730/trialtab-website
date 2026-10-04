@@ -112,6 +112,7 @@ test("HMAC verification is deterministic and bound to all challenge context", ()
   const changedInputs = [
     { ...verifierInput, selector: "MDEyMzQ1Njc4OWFiY2RlZw" },
     { ...verifierInput, purpose: "ACCOUNT_ESTABLISHMENT" as const },
+    { ...verifierInput, purpose: "ADMIN_BOOTSTRAP" as const },
     { ...verifierInput, normalizedEmail: "other@example.com" },
     { ...verifierInput, otp: "2345-678A" },
   ];
@@ -119,6 +120,23 @@ test("HMAC verification is deterministic and bound to all challenge context", ()
   for (const input of changedInputs) {
     assert.ok(!verifier.equals(computeAuthenticationOtpVerifier(input, key)));
   }
+
+  const bootstrapInput = {
+    ...verifierInput,
+    purpose: "ADMIN_BOOTSTRAP" as const,
+  };
+  const bootstrapVerifier = computeAuthenticationOtpVerifier(
+    bootstrapInput,
+    key
+  );
+  assert.equal(
+    verifyAuthenticationOtpVerifier(
+      bootstrapInput,
+      bootstrapVerifier,
+      key
+    ),
+    true
+  );
   assert.ok(
     !verifier.equals(
       computeAuthenticationOtpVerifier(verifierInput, Buffer.alloc(32, 9))

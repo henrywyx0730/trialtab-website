@@ -38,6 +38,7 @@ enum SessionRevokeReason {
 enum AuthenticationChallengePurpose {
   SIGN_IN
   ACCOUNT_ESTABLISHMENT
+  ADMIN_BOOTSTRAP
 }
 
 enum AuthenticationChallengeStatus {
@@ -50,6 +51,12 @@ enum AuthenticationChallengeStatus {
 enum AuthenticationChallengeInvalidationReason {
   REPLACED
   MAX_ATTEMPTS
+}
+
+enum AdminBootstrapGrantStatus {
+  ACTIVE
+  CONSUMED
+  EXPIRED
 }
 
 enum ActivationCredentialStatus {
@@ -87,6 +94,7 @@ model Tournament {
   userAccounts UserAccount[]
   memberships  TournamentMembership[]
   identities   TournamentIdentity[]
+  adminBootstrapGrants AdminBootstrapGrant[]
 }
 
 model User {
@@ -102,6 +110,7 @@ model User {
   emails UserEmail[]
   authenticationChallenges AuthenticationChallenge[]
   sessions Session[]
+  resultingAdminBootstrapGrants AdminBootstrapGrant[]
 }
 
 model Session {
@@ -156,6 +165,25 @@ model AuthenticationChallenge {
 
   @@index([userId], map: "AuthenticationChallenge_userId_idx")
   @@index([normalizedEmail, createdAt, id], map: "AuthenticationChallenge_email_history_idx")
+}
+
+model AdminBootstrapGrant {
+  id               String                    @id @default(uuid())
+  tournamentId     String
+  normalizedEmail  String
+  selectorVerifier Bytes                     @unique
+  status           AdminBootstrapGrantStatus @default(ACTIVE)
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  resultingUserId  String?
+
+  tournament    Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  resultingUser User?      @relation(fields: [resultingUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([tournamentId, createdAt, id], map: "AdminBootstrapGrant_tournament_history_idx")
+  @@index([resultingUserId], map: "AdminBootstrapGrant_resultingUserId_idx")
 }
 
 model TournamentMembership {
