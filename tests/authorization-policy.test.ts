@@ -1,0 +1,473 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+
+import { PrismaClient } from "../app/generated/prisma/client";
+import {
+  AuthorizationError,
+  type AuthorizationResource,
+} from "../lib/authorization/authorization";
+import {
+  createAuthorizationPolicyService,
+  type AuthorizationDatabase,
+} from "../lib/authorization/authorization-policy";
+import {
+  createDisposableTestDatabase,
+  deployCommittedMigrations,
+} from "./database-test-utils";
+
+async function makeFixture() {
+  const temporary = createDisposableTestDatabase("numt-authorization-policy-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const database = new PrismaClient({
+    adapter: new PrismaBetterSqlite3({ url: temporary.databaseUrl }),
+  });
+
+  await database.tournament.createMany({
+    data: [
+      { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" },
+      { id: "tournament-b", name: "Tournament B", rounds: 4, format: "4v4" },
+    ],
+  });
+  await database.user.createMany({
+    data: [
+      { id: "admin-a" },
+      { id: "admin-b" },
+      { id: "judge-a" },
+      { id: "participant-a" },
+      { id: "no-membership" },
+    ],
+  });
+  await database.tournamentMembership.createMany({
+    data: [
+      {
+        id: "membership-admin-a",
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+        role: "ADMIN",
+      },
+      {
+        id: "membership-admin-b",
+        userId: "admin-b",
+        tournamentId: "tournament-b",
+        role: "ADMIN",
+      },
+      {
+        id: "membership-judge-a",
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+      {
+        id: "membership-participant-a",
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+        role: "PARTICIPANT",
+      },
+    ],
+  });
+  await database.team.createMany({
+    data: [
+      {
+        id: "team-a",
+        tournamentId: "tournament-a",
+        teamNumber: "101",
+        name: "Team A",
+      },
+      {
+        id: "team-b",
+        tournamentId: "tournament-b",
+        teamNumber: "201",
+        name: "Team B",
+      },
+    ],
+  });
+  await database.teamMember.createMany({
+    data: [
+      { id: "member-a", teamId: "team-a", name: "Member A" },
+      { id: "member-b", teamId: "team-b", name: "Member B" },
+    ],
+  });
+  await database.pairing.createMany({
+    data: [
+      {
+        id: "pairing-a",
+        tournamentId: "tournament-a",
+        roundNumber: 1,
+        prosecutionId: "team-a",
+        defenseId: "team-a",
+      },
+      {
+        id: "pairing-b",
+        tournamentId: "tournament-b",
+        roundNumber: 1,
+        prosecutionId: "team-b",
+        defenseId: "team-b",
+      },
+    ],
+  });
+  await database.ballot.createMany({
+    data: [
+      { id: "ballot-a", pairingId: "pairing-a", judgeName: "Display A" },
+      { id: "ballot-b", pairingId: "pairing-b", judgeName: "Display B" },
+    ],
+  });
+  await database.judge.createMany({
+    data: [
+      {
+        id: "judge-record-a",
+        tournamentId: "tournament-a",
+        name: "Judge A",
+        accessCode: "legacy-a",
+      },
+      {
+        id: "judge-record-b",
+        tournamentId: "tournament-b",
+        name: "Judge B",
+        accessCode: "legacy-b",
+      },
+    ],
+  });
+
+  return {
+    database,
+    policy: createAuthorizationPolicyService({ database }),
+    temporary,
+    async cleanup() {
+      await database.$disconnect();
+      temporary.cleanup();
+    },
+  };
+}
+
+type Fixture = Awaited<ReturnType<typeof makeFixture>>;
+
+async function withFixture(run: (fixture: Fixture) => Promise<void>) {
+  const fixture = await makeFixture();
+  try {
+    await run(fixture);
+  } finally {
+    await fixture.cleanup();
+  }
+}
+
+async function rejectsWithCode(
+  operation: Promise<unknown>,
+  code: AuthorizationError["code"]
+) {
+  await assert.rejects(operation, (error: unknown) => {
+    assert.ok(error instanceof AuthorizationError);
+    assert.equal(error.code, code);
+    return true;
+  });
+}
+
+test("ADMIN authorization is exact, tournament-scoped, and minimal", async () => {
+  await withFixture(async ({ policy }) => {
+    assert.deepEqual(
+      await policy.requireTournamentAdmin({
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+      }),
+      {
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+        membershipId: "membership-admin-a",
+      }
+    );
+
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "admin-a",
+        tournamentId: "tournament-b",
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "no-membership",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+test("roles are exact and nonhierarchical", async () => {
+  await withFixture(async ({ policy }) => {
+    await rejectsWithCode(
+      policy.requireTournamentRole({
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+        allowedRoles: ["JUDGE"],
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireTournamentRole({
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+        allowedRoles: ["PARTICIPANT"],
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireTournamentRole({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+        allowedRoles: ["JUDGE"],
+      }),
+      "FORBIDDEN"
+    );
+
+    const judge = await policy.requireTournamentRole({
+      userId: "judge-a",
+      tournamentId: "tournament-a",
+      allowedRoles: ["JUDGE"],
+    });
+    assert.equal(judge.role, "JUDGE");
+  });
+});
+
+test("membership role changes and deletion take effect without a new session", async () => {
+  await withFixture(async ({ database, policy }) => {
+    await policy.requireTournamentAdmin({
+      userId: "admin-a",
+      tournamentId: "tournament-a",
+    });
+
+    await database.tournamentMembership.update({
+      where: { id: "membership-admin-a" },
+      data: { role: "JUDGE" },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentMembership.update({
+      where: { id: "membership-admin-a" },
+      data: { role: "ADMIN" },
+    });
+    await policy.requireTournamentAdmin({
+      userId: "admin-a",
+      tournamentId: "tournament-a",
+    });
+    await database.tournamentMembership.delete({
+      where: { id: "membership-admin-a" },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentAdmin({
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+const resources: Array<{
+  a: AuthorizationResource;
+  b: AuthorizationResource;
+}> = [
+  {
+    a: { type: "TEAM", id: "team-a" },
+    b: { type: "TEAM", id: "team-b" },
+  },
+  {
+    a: { type: "TEAM_MEMBER", id: "member-a" },
+    b: { type: "TEAM_MEMBER", id: "member-b" },
+  },
+  {
+    a: { type: "PAIRING", id: "pairing-a" },
+    b: { type: "PAIRING", id: "pairing-b" },
+  },
+  {
+    a: { type: "BALLOT", id: "ballot-a" },
+    b: { type: "BALLOT", id: "ballot-b" },
+  },
+  {
+    a: { type: "JUDGE", id: "judge-record-a" },
+    b: { type: "JUDGE", id: "judge-record-b" },
+  },
+];
+
+test("resource ADMIN policy derives stored tournament ownership and blocks IDOR", async () => {
+  await withFixture(async ({ policy }) => {
+    for (const resource of resources) {
+      const allowed = await policy.requireResourceTournamentAdmin({
+        userId: "admin-a",
+        resource: resource.a,
+      });
+      assert.deepEqual(allowed, {
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+        membershipId: "membership-admin-a",
+        resource: resource.a,
+      });
+
+      await rejectsWithCode(
+        policy.requireResourceTournamentAdmin({
+          userId: "admin-a",
+          resource: resource.b,
+        }),
+        "RESOURCE_NOT_FOUND"
+      );
+      await rejectsWithCode(
+        policy.requireResourceTournamentAdmin({
+          userId: "admin-a",
+          resource: { ...resource.a, id: `missing-${resource.a.type}` },
+        }),
+        "RESOURCE_NOT_FOUND"
+      );
+    }
+
+    await rejectsWithCode(
+      policy.requireResourceTournamentAdmin({
+        userId: "admin-a",
+        resource: { type: "TEAM", id: "team-b" },
+        tournamentId: "tournament-a",
+      } as never),
+      "RESOURCE_NOT_FOUND"
+    );
+  });
+});
+
+test("same-tournament wrong roles deny without inheriting ADMIN capability", async () => {
+  await withFixture(async ({ policy }) => {
+    await rejectsWithCode(
+      policy.requireResourceTournamentAdmin({
+        userId: "judge-a",
+        resource: { type: "TEAM", id: "team-a" },
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+test("authorization policies compose with a Prisma transaction client", async () => {
+  await withFixture(async ({ database }) => {
+    const result = await database.$transaction(async (transaction) => {
+      const transactionalPolicy = createAuthorizationPolicyService({
+        database: transaction,
+      });
+      return transactionalPolicy.requireResourceTournamentAdmin({
+        userId: "admin-a",
+        resource: { type: "BALLOT", id: "ballot-a" },
+      });
+    });
+    assert.equal(result.tournamentId, "tournament-a");
+  });
+});
+
+test("storage and inconsistent relation failures fail closed with bounded errors", async () => {
+  const unavailable = new Error("database details must not escape");
+  const throwingDelegate = {
+    async findUnique() {
+      throw unavailable;
+    },
+  };
+  const failedDatabase = {
+    tournamentMembership: throwingDelegate,
+    team: throwingDelegate,
+    teamMember: throwingDelegate,
+    pairing: throwingDelegate,
+    ballot: throwingDelegate,
+    judge: throwingDelegate,
+  } as unknown as AuthorizationDatabase;
+  const failedPolicy = createAuthorizationPolicyService({
+    database: failedDatabase,
+  });
+
+  await rejectsWithCode(
+    failedPolicy.requireTournamentAdmin({
+      userId: "admin-a",
+      tournamentId: "tournament-a",
+    }),
+    "SERVICE_UNAVAILABLE"
+  );
+  for (const resource of resources.map((entry) => entry.a)) {
+    await rejectsWithCode(
+      failedPolicy.requireResourceTournamentAdmin({
+        userId: "admin-a",
+        resource,
+      }),
+      "SERVICE_UNAVAILABLE"
+    );
+  }
+
+  const inconsistentDatabase = {
+    ...failedDatabase,
+    teamMember: {
+      async findUnique() {
+        return { id: "broken-member", team: null };
+      },
+    },
+  } as unknown as AuthorizationDatabase;
+  const inconsistentPolicy = createAuthorizationPolicyService({
+    database: inconsistentDatabase,
+  });
+  await rejectsWithCode(
+    inconsistentPolicy.resolveResourceTournament({
+      type: "TEAM_MEMBER",
+      id: "broken-member",
+    }),
+    "AUTHORIZATION_CONFLICT"
+  );
+
+  const brokenBallotPolicy = createAuthorizationPolicyService({
+    database: {
+      ...failedDatabase,
+      ballot: {
+        async findUnique() {
+          return { id: "broken-ballot", pairing: null };
+        },
+      },
+    } as unknown as AuthorizationDatabase,
+  });
+  await rejectsWithCode(
+    brokenBallotPolicy.resolveResourceTournament({
+      type: "BALLOT",
+      id: "broken-ballot",
+    }),
+    "AUTHORIZATION_CONFLICT"
+  );
+});
+
+test("authorization errors do not disclose resource or membership metadata", async () => {
+  await withFixture(async ({ policy }) => {
+    try {
+      await policy.requireResourceTournamentAdmin({
+        userId: "admin-a",
+        resource: { type: "BALLOT", id: "ballot-b" },
+      });
+      assert.fail("expected authorization rejection");
+    } catch (error) {
+      assert.ok(error instanceof AuthorizationError);
+      assert.doesNotMatch(error.message, /ballot-b|tournament-b|admin-b/i);
+      assert.deepEqual(Object.keys(error).sort(), ["code", "name"]);
+      assert.doesNotMatch(
+        JSON.stringify(error),
+        /ballot-b|tournament-b|membership-admin-b|admin-b/i
+      );
+    }
+  });
+});
