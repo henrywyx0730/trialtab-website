@@ -104,6 +104,15 @@ export type RegeneratedActivationCredential =
 
 type LifecycleClient = PrismaClient | Prisma.TransactionClient;
 
+export type ClaimableActivationCredential = {
+  credential: ActivationCredentialMetadata;
+  identity: {
+    id: string;
+    tournamentId: string;
+    type: "PARTICIPANT" | "JUDGE";
+  };
+};
+
 type IdentityRecord = {
   id: string;
   tournamentId: string;
@@ -318,6 +327,80 @@ function prepareCredential(
       expiresAt,
     },
   };
+}
+
+export async function resolveActivationCredentialForClaimInTransaction(
+  transaction: Prisma.TransactionClient,
+  input: { activationId: string; now: Date }
+): Promise<ClaimableActivationCredential> {
+  validateNow(input.now);
+  let verifier: Buffer;
+  try {
+    verifier = computeActivationVerifier(input.activationId);
+  } catch {
+    throw lifecycleError("NO_ACTIVE_CREDENTIAL");
+  }
+
+  const credential = await transaction.activationCredential.findUnique({
+    where: { verifier: Uint8Array.from(verifier) },
+  });
+  if (!credential) throw lifecycleError("NO_ACTIVE_CREDENTIAL");
+  if (credential.status !== "ACTIVE") {
+    throw lifecycleError("CREDENTIAL_TERMINAL");
+  }
+  if (credential.expiresAt <= input.now) {
+    throw lifecycleError("CREDENTIAL_EXPIRED");
+  }
+  if (!hasCompleteRecoveryMaterial(credential)) {
+    throw lifecycleError("DATA_INTEGRITY_ERROR");
+  }
+
+  const identity = validateUnclaimedIdentity(
+    await findIdentity(transaction, credential.tournamentIdentityId)
+  );
+  return {
+    credential: credentialMetadata(credential),
+    identity: {
+      id: identity.id,
+      tournamentId: identity.tournamentId,
+      type: identity.type,
+    },
+  };
+}
+
+export async function consumeActivationCredentialForClaimInTransaction(
+  transaction: Prisma.TransactionClient,
+  input: {
+    credentialId: string;
+    tournamentIdentityId: string;
+    now: Date;
+  }
+) {
+  validateNow(input.now);
+  const consumed = await transaction.activationCredential.updateMany({
+    where: {
+      id: input.credentialId,
+      tournamentIdentityId: input.tournamentIdentityId,
+      status: "ACTIVE",
+      consumedAt: null,
+      expiresAt: { gt: input.now },
+    },
+    data: {
+      status: "CONSUMED",
+      consumedAt: input.now,
+      encryptedCiphertext: null,
+      encryptionIv: null,
+      authenticationTag: null,
+    },
+  });
+  if (consumed.count !== 1) {
+    throw lifecycleError("CONCURRENT_LIFECYCLE_CONFLICT");
+  }
+
+  const credential = await transaction.activationCredential.findUniqueOrThrow({
+    where: { id: input.credentialId },
+  });
+  return credentialMetadata(credential);
 }
 
 export function createActivationCredentialLifecycleService(options: {
