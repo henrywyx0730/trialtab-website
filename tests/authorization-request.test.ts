@@ -97,6 +97,36 @@ test("authenticated mutation validates Session and CSRF before ADMIN policy", as
   assert.equal(result.resource.id, "team-a");
 });
 
+test("authenticated mutation context contains no role or tournament claims", async () => {
+  let policyCalls = 0;
+  const service = createAuthenticatedAuthorizationService({
+    policy: policy({
+      async requireTournamentAdmin(input) {
+        policyCalls += 1;
+        return { ...adminContext, ...input };
+      },
+    }),
+    async resolveAuthenticatedRequest() {
+      return authenticated();
+    },
+    async validateAuthenticatedRequestMutation() {
+      return authenticated();
+    },
+  });
+
+  const result = await service.authenticateMutation(
+    new Request("https://numt.example/api/teams", { method: "POST" })
+  );
+
+  assert.deepEqual(result, {
+    userId: "admin-a",
+    sessionId: "session-admin-a",
+  });
+  assert.equal(policyCalls, 0);
+  assert.equal("role" in result, false);
+  assert.equal("tournamentId" in result, false);
+});
+
 test("CSRF rejection stops before authorization", async () => {
   let authorizationCalls = 0;
   const service = createAuthenticatedAuthorizationService({

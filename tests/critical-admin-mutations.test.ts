@@ -1,0 +1,822 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import * as nodeModule from "node:module";
+import { resolve } from "node:path";
+import test from "node:test";
+import { pathToFileURL } from "node:url";
+
+import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+
+import { PrismaClient } from "../app/generated/prisma/client";
+import { AuthorizationError } from "../lib/authorization/authorization";
+import { createAuthorizationPolicyService } from "../lib/authorization/authorization-policy";
+import { createAuthenticatedAuthorizationService } from "../lib/authorization/authorization-request";
+import { createCriticalAdminMutationHandlers } from "../lib/authorization/critical-admin-mutations";
+import { createSessionCsrfToken, parseCsrfKeyring } from "../lib/identity/csrf";
+import { parseSessionSecurityConfiguration } from "../lib/identity/session-cookie";
+import { createSessionLifecycleService } from "../lib/identity/session-lifecycle";
+import { createSessionRequestService } from "../lib/identity/session-request";
+import {
+  createDisposableTestDatabase,
+  deployCommittedMigrations,
+} from "./database-test-utils";
+
+const now = new Date("2031-03-04T05:06:07.000Z");
+const origin = "https://numt.example";
+const configuration = parseSessionSecurityConfiguration({
+  applicationOrigin: origin,
+  environment: "test",
+});
+const csrfKeyring = parseCsrfKeyring({
+  activeKeyVersion: "test",
+  encodedKeys: `test:${Buffer.alloc(32, 91).toString("base64")}`,
+});
+
+type ModuleResolution = {
+  shortCircuit?: boolean;
+  url: string;
+};
+
+const registerModuleHooks = (
+  nodeModule as unknown as {
+    registerHooks(hooks: {
+      resolve(
+        specifier: string,
+        context: unknown,
+        nextResolve: (
+          specifier: string,
+          context: unknown
+        ) => ModuleResolution | Promise<ModuleResolution>
+      ): ModuleResolution | Promise<ModuleResolution>;
+    }): unknown;
+  }
+).registerHooks;
+
+type Fixture = Awaited<ReturnType<typeof makeFixture>>;
+
+function scores(prosecution = 40, defense = 35) {
+  return [
+    { side: "P", category: "opening", slot: null, value: prosecution },
+    { side: "D", category: "opening", slot: null, value: defense },
+  ];
+}
+
+async function makeFixture() {
+  const temporary = createDisposableTestDatabase("numt-critical-admin-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const database = new PrismaClient({
+    adapter: new PrismaBetterSqlite3({ url: temporary.databaseUrl }),
+  });
+
+  await database.tournament.createMany({
+    data: [
+      { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" },
+      { id: "tournament-b", name: "Tournament B", rounds: 4, format: "4v4" },
+    ],
+  });
+  await database.user.createMany({
+    data: [
+      { id: "admin-a" },
+      { id: "admin-b" },
+      { id: "judge-a" },
+      { id: "participant-a" },
+      { id: "outsider" },
+    ],
+  });
+  await database.tournamentMembership.createMany({
+    data: [
+      {
+        id: "membership-admin-a",
+        userId: "admin-a",
+        tournamentId: "tournament-a",
+        role: "ADMIN",
+      },
+      {
+        id: "membership-admin-b",
+        userId: "admin-b",
+        tournamentId: "tournament-b",
+        role: "ADMIN",
+      },
+      {
+        id: "membership-judge-a",
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+      {
+        id: "membership-participant-a",
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+        role: "PARTICIPANT",
+      },
+    ],
+  });
+  await database.team.createMany({
+    data: [
+      { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
+      { id: "team-a2", tournamentId: "tournament-a", teamNumber: "102" },
+      { id: "team-a3", tournamentId: "tournament-a", teamNumber: "103" },
+      { id: "team-a4", tournamentId: "tournament-a", teamNumber: "104" },
+      { id: "team-b1", tournamentId: "tournament-b", teamNumber: "201" },
+      { id: "team-b2", tournamentId: "tournament-b", teamNumber: "202" },
+    ],
+  });
+  await database.teamMember.createMany({
+    data: [
+      { id: "member-a", teamId: "team-a1", name: "Member A" },
+      { id: "member-b", teamId: "team-b1", name: "Member B" },
+    ],
+  });
+  await database.pairing.createMany({
+    data: [
+      {
+        id: "pairing-a",
+        tournamentId: "tournament-a",
+        roundNumber: 1,
+        prosecutionId: "team-a1",
+        defenseId: "team-a2",
+      },
+      {
+        id: "pairing-a-delete",
+        tournamentId: "tournament-a",
+        roundNumber: 2,
+        prosecutionId: "team-a3",
+        defenseId: "team-a4",
+      },
+      {
+        id: "pairing-b",
+        tournamentId: "tournament-b",
+        roundNumber: 1,
+        prosecutionId: "team-b1",
+        defenseId: "team-b2",
+      },
+      {
+        id: "championship-a",
+        tournamentId: "tournament-a",
+        roundNumber: 5,
+        prosecutionId: "team-a1",
+        defenseId: "team-a2",
+        isChampionship: true,
+      },
+      {
+        id: "championship-b",
+        tournamentId: "tournament-b",
+        roundNumber: 5,
+        prosecutionId: "team-b1",
+        defenseId: "team-b2",
+        isChampionship: true,
+      },
+    ],
+  });
+  await database.ballot.createMany({
+    data: [
+      { id: "ballot-a", pairingId: "pairing-a", judgeName: "Judge A" },
+      { id: "ballot-b", pairingId: "pairing-b", judgeName: "Judge B" },
+      {
+        id: "championship-ballot-a",
+        pairingId: "championship-a",
+        judgeName: "Final Judge A",
+      },
+      {
+        id: "championship-ballot-b",
+        pairingId: "championship-b",
+        judgeName: "Final Judge B",
+      },
+    ],
+  });
+  await database.score.createMany({
+    data: [
+      {
+        id: "score-a",
+        ballotId: "ballot-a",
+        side: "P",
+        category: "opening",
+        value: 8,
+      },
+      {
+        id: "score-b",
+        ballotId: "ballot-b",
+        side: "P",
+        category: "opening",
+        value: 7,
+      },
+      {
+        id: "score-final-a",
+        ballotId: "championship-ballot-a",
+        side: "P",
+        category: "opening",
+        value: 9,
+      },
+      {
+        id: "score-final-b",
+        ballotId: "championship-ballot-b",
+        side: "P",
+        category: "opening",
+        value: 6,
+      },
+    ],
+  });
+
+  const sessions = createSessionLifecycleService({ database });
+  const issued = new Map<
+    string,
+    Awaited<ReturnType<typeof sessions.createForUser>>
+  >();
+  for (const userId of [
+    "admin-a",
+    "admin-b",
+    "judge-a",
+    "participant-a",
+    "outsider",
+  ]) {
+    issued.set(userId, await sessions.createForUser({ userId, now }));
+  }
+  const requestSessions = createSessionRequestService({
+    lifecycleService: sessions,
+    getConfiguration: () => configuration,
+    getCsrfKeyring: () => csrfKeyring,
+    async renewCookie() {},
+  });
+  const authorization = createAuthenticatedAuthorizationService({
+    policy: createAuthorizationPolicyService({ database }),
+    resolveAuthenticatedRequest: requestSessions.resolveAuthenticatedRequest,
+    validateAuthenticatedRequestMutation:
+      requestSessions.validateAuthenticatedRequestMutation,
+  });
+  const handlers = createCriticalAdminMutationHandlers({
+    database,
+    authenticateMutation: authorization.authenticateMutation,
+    now: () => now,
+  });
+
+  function request(input: {
+    method: "POST" | "PUT" | "PATCH" | "DELETE";
+    path: string;
+    body?: unknown;
+    userId?: string;
+    csrf?: "VALID" | "INVALID" | "MISSING";
+    requestOrigin?: string;
+    fetchSite?: string;
+    contentType?: string;
+  }) {
+    const headers = new Headers();
+    headers.set("origin", input.requestOrigin ?? origin);
+    headers.set("sec-fetch-site", input.fetchSite ?? "same-origin");
+    headers.set("content-type", input.contentType ?? "application/json");
+    if (input.userId) {
+      const session = issued.get(input.userId);
+      assert.ok(session);
+      headers.set(
+        "cookie",
+        `${configuration.cookieName}=${session.token}`
+      );
+      if (input.csrf !== "MISSING") {
+        headers.set(
+          "x-numt-csrf",
+          input.csrf === "INVALID"
+            ? "invalid"
+            : createSessionCsrfToken(session.session.id, csrfKeyring)
+        );
+      }
+    }
+    return new Request(`${origin}${input.path}`, {
+      method: input.method,
+      headers,
+      body: input.body === undefined ? undefined : JSON.stringify(input.body),
+    });
+  }
+
+  return { temporary, database, handlers, request };
+}
+
+async function fixture(run: (context: Fixture) => Promise<void>) {
+  const context = await makeFixture();
+  try {
+    await run(context);
+  } finally {
+    await context.database.$disconnect();
+    context.temporary.cleanup();
+  }
+}
+
+async function body(response: Response) {
+  return response.json() as Promise<Record<string, unknown>>;
+}
+
+test("every critical mutation family rejects a missing modern Session before writing", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const before = {
+      tournaments: await database.tournament.count(),
+      teams: await database.team.count(),
+      members: await database.teamMember.count(),
+      pairings: await database.pairing.count(),
+      ballots: await database.ballot.count(),
+      scores: await database.score.count(),
+    };
+    const cases = [
+      handlers.createTournament(
+        request({ method: "POST", path: "/api/tournaments", body: { name: "X", rounds: 4 } })
+      ),
+      handlers.createTeam(
+        request({ method: "POST", path: "/api/teams", body: { tournamentId: "tournament-a", teamNumber: "999" } })
+      ),
+      handlers.updateTeam(
+        request({ method: "PATCH", path: "/api/teams", body: { id: "team-a1", name: "Changed" } })
+      ),
+      handlers.createTeamMember(
+        request({ method: "POST", path: "/api/team-members", body: { teamId: "team-a1", name: "New" } })
+      ),
+      handlers.createPairing(
+        request({ method: "POST", path: "/api/pairings", body: { tournamentId: "tournament-a", roundNumber: 3, prosecutionId: "team-a3", defenseId: "team-a4" } })
+      ),
+      handlers.updatePairing(
+        request({ method: "PATCH", path: "/api/pairings", body: { id: "pairing-a", room: "Changed" } })
+      ),
+      handlers.deletePairing(
+        request({ method: "DELETE", path: "/api/pairings?id=pairing-a-delete" })
+      ),
+      handlers.createBallot(
+        request({ method: "POST", path: "/api/ballots", body: { pairingId: "pairing-a", judgeName: "New", scores: scores() } })
+      ),
+      handlers.updateBallot(
+        request({ method: "PATCH", path: "/api/ballots", body: { ballotId: "ballot-a", judgeName: "Changed", scores: scores() } })
+      ),
+      handlers.deleteBallot(
+        request({ method: "DELETE", path: "/api/ballots?id=ballot-a" })
+      ),
+      handlers.saveChampionship(
+        request({ method: "POST", path: "/api/championship", body: { tournamentId: "tournament-a", prosecutionId: "team-a1", defenseId: "team-a2" } })
+      ),
+      handlers.saveChampionshipBallot(
+        request({ method: "PUT", path: "/api/championship", body: { pairingId: "championship-a", judgeName: "Changed", scores: scores(), ballotId: "championship-ballot-a" } })
+      ),
+      handlers.deleteChampionshipBallot(
+        request({ method: "DELETE", path: "/api/championship?ballotId=championship-ballot-a" })
+      ),
+    ];
+
+    for (const operation of cases) {
+      assert.equal((await operation).status, 401);
+    }
+    assert.deepEqual(
+      {
+        tournaments: await database.tournament.count(),
+        teams: await database.team.count(),
+        members: await database.teamMember.count(),
+        pairings: await database.pairing.count(),
+        ballots: await database.ballot.count(),
+        scores: await database.score.count(),
+      },
+      before
+    );
+  }));
+
+test("shared mutation security rejects CSRF, Origin, Fetch Metadata, content type, and oversized bodies", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const attempts = [
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", csrf: "MISSING", body: { tournamentId: "tournament-a", teamNumber: "901" } }),
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", csrf: "INVALID", body: { tournamentId: "tournament-a", teamNumber: "902" } }),
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", requestOrigin: "https://attacker.example", body: { tournamentId: "tournament-a", teamNumber: "903" } }),
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", fetchSite: "cross-site", body: { tournamentId: "tournament-a", teamNumber: "904" } }),
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", contentType: "text/plain", body: { tournamentId: "tournament-a", teamNumber: "905" } }),
+    ];
+    for (const attempted of attempts) {
+      assert.equal((await handlers.createTeam(attempted)).status, 403);
+    }
+
+    const oversized = await handlers.createTeam(
+      request({
+        method: "POST",
+        path: "/api/teams",
+        userId: "admin-a",
+        body: {
+          tournamentId: "tournament-a",
+          teamNumber: "906",
+          name: "x".repeat(40_000),
+        },
+      })
+    );
+    assert.equal(oversized.status, 413);
+    assert.equal(await database.team.count({ where: { teamNumber: { startsWith: "90" } } }), 0);
+  }));
+
+test("JUDGE, PARTICIPANT, and no-membership users cannot use any ADMIN mutation family", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const families = [
+      (userId: string) => handlers.createTeam(request({ method: "POST", path: "/api/teams", userId, body: { tournamentId: "tournament-a", teamNumber: `role-${userId}` } })),
+      (userId: string) => handlers.createTeamMember(request({ method: "POST", path: "/api/team-members", userId, body: { teamId: "team-a1", name: `role-${userId}` } })),
+      (userId: string) => handlers.updatePairing(request({ method: "PATCH", path: "/api/pairings", userId, body: { id: "pairing-a", room: `role-${userId}` } })),
+      (userId: string) => handlers.updateBallot(request({ method: "PATCH", path: "/api/ballots", userId, body: { ballotId: "ballot-a", judgeName: `role-${userId}`, scores: scores() } })),
+      (userId: string) => handlers.saveChampionshipBallot(request({ method: "PUT", path: "/api/championship", userId, body: { pairingId: "championship-a", ballotId: "championship-ballot-a", judgeName: `role-${userId}`, scores: scores() } })),
+    ];
+
+    for (const userId of ["judge-a", "participant-a", "outsider"]) {
+      for (const family of families) {
+        const response = await family(userId);
+        assert.ok([403, 404].includes(response.status));
+      }
+    }
+    assert.equal((await database.pairing.findUniqueOrThrow({ where: { id: "pairing-a" } })).room, null);
+    assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })).judgeName, "Judge A");
+  }));
+
+test("stored resource ownership blocks cross-tournament IDOR for every existing-resource family", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const responses = [
+      await handlers.updateTeam(request({ method: "PATCH", path: "/api/teams", userId: "admin-a", body: { id: "team-b1", name: "Stolen" } })),
+      await handlers.createTeamMember(request({ method: "POST", path: "/api/team-members", userId: "admin-a", body: { teamId: "team-b1", name: "Stolen" } })),
+      await handlers.updatePairing(request({ method: "PATCH", path: "/api/pairings", userId: "admin-a", body: { id: "pairing-b", room: "Stolen" } })),
+      await handlers.deletePairing(request({ method: "DELETE", path: "/api/pairings?id=pairing-b", userId: "admin-a" })),
+      await handlers.updateBallot(request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: "ballot-b", judgeName: "Stolen", scores: scores() } })),
+      await handlers.deleteBallot(request({ method: "DELETE", path: "/api/ballots?id=ballot-b", userId: "admin-a" })),
+      await handlers.saveChampionshipBallot(request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-b", ballotId: "championship-ballot-b", judgeName: "Stolen", scores: scores() } })),
+      await handlers.saveChampionshipBallot(request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", ballotId: "championship-ballot-b", judgeName: "Mixed stolen", scores: scores() } })),
+      await handlers.saveChampionshipBallot(request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-b", ballotId: "championship-ballot-a", judgeName: "Mixed stolen", scores: scores() } })),
+      await handlers.deleteChampionshipBallot(request({ method: "DELETE", path: "/api/championship?ballotId=championship-ballot-b", userId: "admin-a" })),
+    ];
+    responses.forEach((response) => assert.equal(response.status, 404));
+    assert.equal((await database.team.findUniqueOrThrow({ where: { id: "team-b1" } })).name, null);
+    assert.equal(await database.teamMember.count({ where: { teamId: "team-b1" } }), 1);
+    assert.equal((await database.pairing.findUniqueOrThrow({ where: { id: "pairing-b" } })).room, null);
+    assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-b" } })).judgeName, "Judge B");
+    assert.equal(await database.ballot.count({ where: { id: "championship-ballot-b" } }), 1);
+  }));
+
+test("Pairing and Championship creation reject cross-tournament related Team IDs", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const pairing = await handlers.createPairing(
+      request({
+        method: "POST",
+        path: "/api/pairings",
+        userId: "admin-a",
+        body: {
+          tournamentId: "tournament-a",
+          roundNumber: 3,
+          prosecutionId: "team-a3",
+          defenseId: "team-b1",
+        },
+      })
+    );
+    const championship = await handlers.saveChampionship(
+      request({
+        method: "POST",
+        path: "/api/championship",
+        userId: "admin-a",
+        body: {
+          tournamentId: "tournament-a",
+          prosecutionId: "team-a1",
+          defenseId: "team-b1",
+        },
+      })
+    );
+    assert.equal(pairing.status, 404);
+    assert.equal(championship.status, 404);
+    assert.equal(await database.pairing.count({ where: { tournamentId: "tournament-a" } }), 3);
+  }));
+
+test("ADMIN mutations preserve team, pairing, All Loss, and TeamMember behavior", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const createdTeamResponse = await handlers.createTeam(
+      request({ method: "POST", path: "/api/teams", userId: "admin-a", body: { tournamentId: "tournament-a", teamNumber: "105", name: "Five" } })
+    );
+    assert.equal(createdTeamResponse.status, 200);
+    const createdTeam = (await body(createdTeamResponse)) as { id: string };
+    assert.equal((await handlers.updateTeam(request({ method: "PATCH", path: "/api/teams", userId: "admin-a", body: { id: createdTeam.id, name: "Renamed" } }))).status, 200);
+    assert.equal((await handlers.createTeamMember(request({ method: "POST", path: "/api/team-members", userId: "admin-a", body: { teamId: createdTeam.id, name: "Student", preferredRole: "Attorney", notes: "note" } }))).status, 200);
+
+    const createdPairingResponse = await handlers.createPairing(
+      request({ method: "POST", path: "/api/pairings", userId: "admin-a", body: { tournamentId: "tournament-a", roundNumber: 3, prosecutionId: "team-a3", defenseId: createdTeam.id, room: "301" } })
+    );
+    assert.equal(createdPairingResponse.status, 200);
+    const createdPairing = (await body(createdPairingResponse)) as { id: string };
+    const updated = await handlers.updatePairing(
+      request({ method: "PATCH", path: "/api/pairings", userId: "admin-a", body: { id: createdPairing.id, allLossPenalty: true, room: "302", presidingJudgeName: "Metadata only", scoringJudgeNames: "Also metadata" } })
+    );
+    assert.equal(updated.status, 200);
+    const stored = await database.pairing.findUniqueOrThrow({ where: { id: createdPairing.id } });
+    assert.equal(stored.prosecutionAllLossPenalty, true);
+    assert.equal(stored.defenseAllLossPenalty, true);
+    assert.equal(stored.room, "302");
+    assert.equal((await handlers.deletePairing(request({ method: "DELETE", path: `/api/pairings?id=${createdPairing.id}`, userId: "admin-a" }))).status, 200);
+  }));
+
+test("ADMIN ballot mutations preserve scoring and atomically replace child rows", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const createdResponse = await handlers.createBallot(
+      request({ method: "POST", path: "/api/ballots", userId: "admin-a", body: { pairingId: "pairing-a", judgeName: "Paper Judge", scores: scores(41, 37), awardNominations: [{ category: "attorney", side: "P", rank: 1, studentName: "Student" }] } })
+    );
+    assert.equal(createdResponse.status, 200);
+    const created = (await body(createdResponse)) as { id: string };
+    const stored = await database.ballot.findUniqueOrThrow({ where: { id: created.id }, include: { scores: true, awardNominations: true } });
+    assert.equal(stored.prosecutionTotal, 41);
+    assert.equal(stored.defenseTotal, 37);
+    assert.equal(stored.winnerTeamId, "team-a1");
+    assert.equal(stored.awardNominations[0].points, 5);
+
+    const updated = await handlers.updateBallot(
+      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: created.id, judgeName: "Corrected", scores: scores(33, 38), awardNominations: [] } })
+    );
+    assert.equal(updated.status, 200);
+    const corrected = await database.ballot.findUniqueOrThrow({ where: { id: created.id }, include: { scores: true, awardNominations: true } });
+    assert.equal(corrected.winnerTeamId, "team-a2");
+    assert.equal(corrected.scores.length, 2);
+    assert.equal(corrected.awardNominations.length, 0);
+    assert.equal((await handlers.deleteBallot(request({ method: "DELETE", path: `/api/ballots?id=${created.id}`, userId: "admin-a" }))).status, 200);
+    assert.equal(await database.ballot.count({ where: { id: created.id } }), 0);
+  }));
+
+test("ballot child replacement rolls back when the write fails", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const before = await database.score.findMany({ where: { ballotId: "ballot-a" } });
+    const response = await handlers.updateBallot(
+      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: "ballot-a", judgeName: "Broken", scores: scores(1e100, 1) } })
+    );
+    assert.equal(response.status, 503);
+    assert.deepEqual(await database.score.findMany({ where: { ballotId: "ballot-a" } }), before);
+    assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })).judgeName, "Judge A");
+  }));
+
+test("ADMIN championship mutations remain scoped and return current championship state", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const configured = await handlers.saveChampionship(
+      request({ method: "POST", path: "/api/championship", userId: "admin-a", body: { tournamentId: "tournament-a", prosecutionId: "team-a1", defenseId: "team-a2", room: "Final Court" } })
+    );
+    assert.equal(configured.status, 200);
+    const saved = await handlers.saveChampionshipBallot(
+      request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "New Final Judge", scores: scores(50, 45) } })
+    );
+    assert.equal(saved.status, 200);
+    const newBallot = await database.ballot.findFirstOrThrow({ where: { pairingId: "championship-a", judgeName: "New Final Judge" } });
+    assert.equal((await handlers.deleteChampionshipBallot(request({ method: "DELETE", path: `/api/championship?ballotId=${newBallot.id}`, userId: "admin-a" }))).status, 200);
+    assert.equal(await database.ballot.count({ where: { id: newBallot.id } }), 0);
+  }));
+
+test("live membership changes take effect on the next mutation without logout", () =>
+  fixture(async ({ database, handlers, request }) => {
+    async function rename(name: string) {
+      return handlers.updateTeam(
+        request({ method: "PATCH", path: "/api/teams", userId: "admin-a", body: { id: "team-a1", name } })
+      );
+    }
+    assert.equal((await rename("Allowed")).status, 200);
+    await database.tournamentMembership.update({ where: { id: "membership-admin-a" }, data: { role: "JUDGE" } });
+    assert.equal((await rename("Judge denied")).status, 403);
+    await database.tournamentMembership.update({ where: { id: "membership-admin-a" }, data: { role: "PARTICIPANT" } });
+    assert.equal((await rename("Participant denied")).status, 403);
+    await database.tournamentMembership.delete({ where: { id: "membership-admin-a" } });
+    assert.equal((await rename("No membership denied")).status, 404);
+    assert.equal((await database.team.findUniqueOrThrow({ where: { id: "team-a1" } })).name, "Allowed");
+  }));
+
+test("separate tournament ADMINs can mutate only their own tournament", () =>
+  fixture(async ({ database, handlers, request }) => {
+    assert.equal((await handlers.updateTeam(request({ method: "PATCH", path: "/api/teams", userId: "admin-a", body: { id: "team-a1", name: "A" } }))).status, 200);
+    assert.equal((await handlers.updateTeam(request({ method: "PATCH", path: "/api/teams", userId: "admin-a", body: { id: "team-b1", name: "Wrong" } }))).status, 404);
+    assert.equal((await handlers.updateTeam(request({ method: "PATCH", path: "/api/teams", userId: "admin-b", body: { id: "team-b1", name: "B" } }))).status, 200);
+    assert.equal((await database.team.findUniqueOrThrow({ where: { id: "team-a1" } })).name, "A");
+    assert.equal((await database.team.findUniqueOrThrow({ where: { id: "team-b1" } })).name, "B");
+  }));
+
+test("public tournament provisioning is disabled even for authenticated tournament ADMINs", () =>
+  fixture(async ({ database, handlers, request }) => {
+    for (const userId of ["admin-a", "judge-a", "outsider"]) {
+      const denied = await handlers.createTournament(
+        request({ method: "POST", path: "/api/tournaments", userId, body: { name: `Unauthorized ${userId}`, rounds: 4, format: "4v4" } })
+      );
+      assert.equal(denied.status, 403);
+      assert.deepEqual(await body(denied), { error: "FORBIDDEN" });
+    }
+    assert.equal(await database.tournament.count(), 2);
+  }));
+
+test("authentication infrastructure failure returns bounded 503 before transaction", async () => {
+  let transactionStarted = false;
+  const handlers = createCriticalAdminMutationHandlers({
+    database: {
+      async $transaction() {
+        transactionStarted = true;
+        throw new Error("must not run");
+      },
+    } as unknown as PrismaClient,
+    async authenticateMutation() {
+      throw new AuthorizationError("SERVICE_UNAVAILABLE");
+    },
+    now: () => now,
+  });
+  const response = await handlers.createTeam(
+    new Request(`${origin}/api/teams`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tournamentId: "tournament-a", teamNumber: "999" }),
+    })
+  );
+  assert.equal(response.status, 503);
+  assert.deepEqual(await body(response), { error: "SERVICE_UNAVAILABLE" });
+  assert.equal(transactionStarted, false);
+});
+
+test("authorization storage failure returns bounded 503 and never reaches mutation", async () => {
+  let mutated = false;
+  const handlers = createCriticalAdminMutationHandlers({
+    database: {
+      async $transaction(operation: (transaction: unknown) => Promise<unknown>) {
+        return operation({
+          tournamentMembership: {
+            async findUnique() {
+              throw new Error("sensitive storage details");
+            },
+          },
+          team: {
+            async create() {
+              mutated = true;
+              throw new Error("must not run");
+            },
+          },
+        });
+      },
+    } as unknown as PrismaClient,
+    async authenticateMutation() {
+      return { userId: "admin-a", sessionId: "session-a" };
+    },
+    now: () => now,
+  });
+  const response = await handlers.createTeam(
+    new Request(`${origin}/api/teams`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ tournamentId: "tournament-a", teamNumber: "999" }),
+    })
+  );
+  assert.equal(response.status, 503);
+  assert.deepEqual(await body(response), { error: "SERVICE_UNAVAILABLE" });
+  assert.equal(mutated, false);
+});
+
+test("production routes delegate mutations while reads remain separate and debug reset is retired", async () => {
+  const routes = [
+    "app/api/tournaments/route.ts",
+    "app/api/teams/route.ts",
+    "app/api/team-members/route.ts",
+    "app/api/pairings/route.ts",
+    "app/api/ballots/route.ts",
+    "app/api/championship/route.ts",
+  ];
+  for (const path of routes) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /critical-admin-mutations\.server/);
+    assert.match(source, /export async function GET|export const GET/);
+    assert.doesNotMatch(source, /localStorage|activeTournamentId|numtAccount|accessCode/);
+  }
+  const resetModule = await import("../app/api/dev/reset-simulation/route");
+  const response = await resetModule.DELETE();
+  assert.equal(response.status, 404);
+  assert.deepEqual(await body(response), { error: "NOT_FOUND" });
+  const resetSource = readFileSync("app/api/dev/reset-simulation/route.ts", "utf8");
+  assert.doesNotMatch(resetSource, /prisma|deleteMany|SIMULATION/);
+  const boundarySource = readFileSync(
+    "lib/authorization/critical-admin-mutations.ts",
+    "utf8"
+  );
+  assert.doesNotMatch(
+    boundarySource,
+    /localStorage|activeTournamentId|numtAccount|UserAccount|accessCode|ActivationCredential|AdminBootstrapGrant/
+  );
+});
+
+test("production mutation route exports enforce the shared authentication boundary", async () => {
+  const temporary = createDisposableTestDatabase("numt-critical-admin-routes-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const previousEnvironment = {
+    databaseUrl: process.env.DATABASE_URL,
+    nodeEnvironment: process.env.NODE_ENV,
+    publicOrigin: process.env.NUMT_PUBLIC_APP_ORIGIN,
+  };
+  const mutableEnvironment = process.env as Record<
+    string,
+    string | undefined
+  >;
+
+  mutableEnvironment.DATABASE_URL = temporary.databaseUrl;
+  mutableEnvironment.NODE_ENV = "test";
+  mutableEnvironment.NUMT_PUBLIC_APP_ORIGIN = origin;
+  registerModuleHooks({
+    resolve(specifier, context, nextResolve) {
+      if (specifier === "server-only") {
+        return {
+          shortCircuit: true,
+          url: pathToFileURL(
+            resolve("node_modules/next/dist/compiled/server-only/empty.js")
+          ).href,
+        };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+
+  try {
+    const [
+      tournamentRoute,
+      teamRoute,
+      teamMemberRoute,
+      pairingRoute,
+      ballotRoute,
+      championshipRoute,
+      resetRoute,
+    ] = await Promise.all([
+      import("../app/api/tournaments/route"),
+      import("../app/api/teams/route"),
+      import("../app/api/team-members/route"),
+      import("../app/api/pairings/route"),
+      import("../app/api/ballots/route"),
+      import("../app/api/championship/route"),
+      import("../app/api/dev/reset-simulation/route"),
+    ]);
+
+    const unauthenticatedRequest = (
+      path: string,
+      method: "POST" | "PUT",
+      payload: unknown
+    ) =>
+      new Request(`${origin}${path}`, {
+        method,
+        headers: {
+          "content-type": "application/json",
+          origin,
+          "sec-fetch-site": "same-origin",
+        },
+        body: JSON.stringify(payload),
+      });
+
+    const responses = await Promise.all([
+      tournamentRoute.POST(
+        unauthenticatedRequest("/api/tournaments", "POST", {
+          name: "Denied",
+          rounds: 4,
+        })
+      ),
+      teamRoute.POST(
+        unauthenticatedRequest("/api/teams", "POST", {
+          tournamentId: "missing",
+          teamNumber: "999",
+        })
+      ),
+      teamMemberRoute.POST(
+        unauthenticatedRequest("/api/team-members", "POST", {
+          teamId: "missing",
+          name: "Denied",
+        })
+      ),
+      pairingRoute.POST(
+        unauthenticatedRequest("/api/pairings", "POST", {
+          tournamentId: "missing",
+          roundNumber: 1,
+          prosecutionId: "missing-p",
+          defenseId: "missing-d",
+        })
+      ),
+      ballotRoute.POST(
+        unauthenticatedRequest("/api/ballots", "POST", {
+          pairingId: "missing",
+          judgeName: "Denied",
+          scores: [],
+        })
+      ),
+      championshipRoute.PUT(
+        unauthenticatedRequest("/api/championship", "PUT", {
+          pairingId: "missing",
+          judgeName: "Denied",
+          scores: [],
+        })
+      ),
+    ]);
+
+    responses.forEach((response) => assert.equal(response.status, 401));
+    assert.equal((await resetRoute.DELETE()).status, 404);
+
+    const { prisma } = await import("../lib/prisma");
+    assert.equal(await prisma.tournament.count(), 0);
+    assert.equal(await prisma.team.count(), 0);
+    assert.equal(await prisma.teamMember.count(), 0);
+    assert.equal(await prisma.pairing.count(), 0);
+    assert.equal(await prisma.ballot.count(), 0);
+    await prisma.$disconnect();
+  } finally {
+    if (previousEnvironment.databaseUrl === undefined) {
+      delete mutableEnvironment.DATABASE_URL;
+    } else {
+      mutableEnvironment.DATABASE_URL = previousEnvironment.databaseUrl;
+    }
+    if (previousEnvironment.nodeEnvironment === undefined) {
+      delete mutableEnvironment.NODE_ENV;
+    } else {
+      mutableEnvironment.NODE_ENV = previousEnvironment.nodeEnvironment;
+    }
+    if (previousEnvironment.publicOrigin === undefined) {
+      delete mutableEnvironment.NUMT_PUBLIC_APP_ORIGIN;
+    } else {
+      mutableEnvironment.NUMT_PUBLIC_APP_ORIGIN =
+        previousEnvironment.publicOrigin;
+    }
+    temporary.cleanup();
+  }
+});

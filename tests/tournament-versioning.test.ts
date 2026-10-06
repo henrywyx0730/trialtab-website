@@ -5,9 +5,22 @@ import test from "node:test";
 
 const repositoryRoot = process.cwd();
 
-test("normal and historical tournament creation paths set explicit versions", () => {
+test("public provisioning is disabled while trusted defaults and historical imports remain versioned", () => {
   const tournamentRoute = readFileSync(
     join(repositoryRoot, "app", "api", "tournaments", "route.ts"),
+    "utf8"
+  );
+  const adminMutations = readFileSync(
+    join(
+      repositoryRoot,
+      "lib",
+      "authorization",
+      "critical-admin-mutations.ts"
+    ),
+    "utf8"
+  );
+  const schema = readFileSync(
+    join(repositoryRoot, "prisma", "schema.prisma"),
     "utf8"
   );
   const historicalImporter = readFileSync(
@@ -15,9 +28,16 @@ test("normal and historical tournament creation paths set explicit versions", ()
     "utf8"
   );
 
+  assert.match(tournamentRoute, /handleTournamentCreation/);
+  const disabledProvisioning = adminMutations.slice(
+    adminMutations.indexOf("async function createTournament"),
+    adminMutations.indexOf("async function createTeam")
+  );
+  assert.match(disabledProvisioning, /error:\s*["']FORBIDDEN["']/);
+  assert.doesNotMatch(disabledProvisioning, /tournament\.create/);
   assert.match(
-    tournamentRoute,
-    /rankingFormulaVersion:\s*["']opponent_adjusted_v2["']/
+    schema,
+    /rankingFormulaVersion\s+RankingFormulaVersion\s+@default\(opponent_adjusted_v2\)/
   );
   assert.match(
     historicalImporter,

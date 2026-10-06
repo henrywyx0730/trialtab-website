@@ -78,6 +78,18 @@ export function createAuthenticatedAuthorizationService(options: {
     return { ...authorized, sessionId: authenticated.session.id };
   }
 
+  async function authenticateMutation(request: Request, now?: Date) {
+    const authenticated = await authenticate(
+      options.validateAuthenticatedRequestMutation,
+      request,
+      now
+    );
+    return {
+      userId: authenticated.user.id,
+      sessionId: authenticated.session.id,
+    };
+  }
+
   async function requireTournamentAdminForMutation(
     request: Request,
     tournamentId: string,
@@ -130,6 +142,7 @@ export function createAuthenticatedAuthorizationService(options: {
   }
 
   return {
+    authenticateMutation,
     requireTournamentAdminForRead,
     requireTournamentAdminForMutation,
     requireResourceAdminForRead,

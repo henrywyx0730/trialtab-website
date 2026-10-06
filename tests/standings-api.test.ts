@@ -115,7 +115,7 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     database = testDatabase.openDatabase();
 
     const [
-      { GET: getTournaments, POST: createTournament },
+      { GET: getTournaments },
       { GET: getStandings },
       { GET: exportStandings },
       prismaModule,
@@ -127,18 +127,25 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     ]);
     prisma = prismaModule.prisma as unknown as PrismaClientForTest;
 
-    const createResponse = await createTournament(
-      new Request("http://localhost/api/tournaments", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Future", rounds: 4, format: "4v4" }),
-      })
+    database
+      .prepare(
+        `INSERT INTO Tournament (
+          id, name, rounds, format, rankingFormulaVersion
+        ) VALUES (?, ?, ?, ?, ?)`
+      )
+      .run("future", "Future", 4, "4v4", "opponent_adjusted_v2");
+    const tournament = { id: "future" };
+    const tournamentResponse = await getTournaments();
+    const tournaments = await tournamentResponse.json();
+    const createdTournament = tournaments.find(
+      (entry: { id: string }) => entry.id === tournament.id
     );
-    const tournament = await createResponse.json();
-
-    assert.equal(createResponse.status, 200);
-    assert.equal(tournament.rankingFormulaVersion, "opponent_adjusted_v2");
-    assert.equal(tournament.formula.version, "opponent_adjusted_v2");
+    assert.equal(tournamentResponse.status, 200);
+    assert.equal(
+      createdTournament.rankingFormulaVersion,
+      "opponent_adjusted_v2"
+    );
+    assert.equal(createdTournament.formula.version, "opponent_adjusted_v2");
 
     insertTeam(database, "A", tournament.id, "1");
     insertTeam(database, "B", tournament.id, "2");

@@ -24,34 +24,8 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-
-    if (!body.teamId || !body.name) {
-      return Response.json(
-        { error: "Missing teamId or name" },
-        { status: 400 }
-      );
-    }
-
-    const member = await prisma.teamMember.create({
-      data: {
-        teamId: body.teamId,
-        name: body.name,
-        preferredRole: body.preferredRole || null,
-        sidePreference: body.sidePreference || null,
-        characterName: body.characterName || null,
-        notes: body.notes || null,
-      },
-    });
-
-    return Response.json(member);
-  } catch (error) {
-    console.error(error);
-
-    return Response.json(
-      { error: "Failed to create team member" },
-      { status: 500 }
-    );
-  }
+  const { handleTeamMemberCreation } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleTeamMemberCreation(request);
 }

@@ -24,26 +24,8 @@ export async function GET() {
 }
 
 export async function POST(request: Request) {
-  try {
-    const body = await request.json();
-
-    const tournament = await prisma.tournament.create({
-      data: {
-        name: body.name,
-        rounds: Number(body.rounds),
-        format: "4v4",
-        rankingFormulaVersion: "opponent_adjusted_v2",
-      },
-    });
-
-    return Response.json({
-      ...tournament,
-      formula: getRankingFormulaMetadata(tournament.rankingFormulaVersion),
-    });
-  } catch {
-    return Response.json(
-      { error: "Failed to create tournament" },
-      { status: 500 }
-    );
-  }
+  const { handleTournamentCreation } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleTournamentCreation(request);
 }
