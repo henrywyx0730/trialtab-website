@@ -8,43 +8,10 @@ type RosterAssignmentInput = {
 };
 
 export async function GET(request: Request) {
-  try {
-    const { searchParams } = new URL(request.url);
-    const pairingId = searchParams.get("pairingId");
-    const teamId = searchParams.get("teamId");
-    const side = searchParams.get("side");
-
-    if (!pairingId || !teamId || !side) {
-      return Response.json(
-        { error: "Missing pairingId, teamId, or side" },
-        { status: 400 }
-      );
-    }
-
-    const assignments = await prisma.roundRoleAssignment.findMany({
-      where: {
-        pairingId,
-        teamId,
-        side,
-      },
-      include: {
-        member: true,
-      },
-      orderBy: [
-        { witnessSlot: "asc" },
-        { role: "asc" },
-      ],
-    });
-
-    return Response.json(assignments);
-  } catch (error) {
-    console.error(error);
-
-    return Response.json(
-      { error: "Failed to load roster" },
-      { status: 500 }
-    );
-  }
+  const { handleRosterRead } = await import(
+    "@/lib/authorization/protected-tournament-reads.server"
+  );
+  return handleRosterRead(request);
 }
 
 export async function POST(request: Request) {

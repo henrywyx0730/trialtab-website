@@ -3,6 +3,9 @@ import { existsSync } from "node:fs";
 import { relative } from "node:path";
 import test from "node:test";
 
+import type { PrismaClient } from "../app/generated/prisma/client";
+import { createProtectedTournamentReadHandlers } from "../lib/authorization/protected-tournament-reads";
+
 import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
@@ -11,8 +14,6 @@ import {
 
 const repositoryRoot = process.cwd();
 const unsupportedFormulaMessage = "Unsupported ranking formula configuration.";
-const standingsFailureMessage = "Failed to calculate standings";
-const exportFailureMessage = "Failed to export standings";
 
 type PrismaClientForTest = {
   $disconnect(): Promise<void>;
@@ -95,6 +96,20 @@ function insertBallot(
     );
 }
 
+function insertAdminMembership(
+  database: TestSqliteDatabase,
+  tournamentId: string
+) {
+  const now = new Date().toISOString();
+  database
+    .prepare(
+      `INSERT INTO TournamentMembership (
+        id, userId, tournamentId, role, createdAt, updatedAt
+      ) VALUES (?, 'admin', ?, 'ADMIN', ?, ?)`
+    )
+    .run(`membership-${tournamentId}`, tournamentId, now, now);
+}
+
 test("standings APIs are isolated, versioned, precise, and fail safely", async (t) => {
   const testDatabase = createDisposableTestDatabase(
     "numt-standings-api-",
@@ -114,18 +129,22 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     process.env.DATABASE_URL = testDatabase.databaseUrl;
     database = testDatabase.openDatabase();
 
-    const [
-      { GET: getTournaments },
-      { GET: getStandings },
-      { GET: exportStandings },
-      prismaModule,
-    ] = await Promise.all([
-      import("../app/api/tournaments/route"),
-      import("../app/api/standings/route"),
-      import("../app/api/export/standings/route"),
-      import("../lib/prisma"),
-    ]);
+    const prismaModule = await import("../lib/prisma");
     prisma = prismaModule.prisma as unknown as PrismaClientForTest;
+    const handlers = createProtectedTournamentReadHandlers({
+      database: prismaModule.prisma as unknown as PrismaClient,
+      async authenticateRead() {
+        return { userId: "admin", sessionId: "test-session" };
+      },
+    });
+    const getTournaments = handlers.listTournaments;
+    const getStandings = handlers.getStandings;
+    const exportStandings = handlers.exportStandings;
+
+    const rowTimestamp = new Date().toISOString();
+    database
+      .prepare("INSERT INTO User (id, createdAt, updatedAt) VALUES ('admin', ?, ?)")
+      .run(rowTimestamp, rowTimestamp);
 
     database
       .prepare(
@@ -134,8 +153,11 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         ) VALUES (?, ?, ?, ?, ?)`
       )
       .run("future", "Future", 4, "4v4", "opponent_adjusted_v2");
+    insertAdminMembership(database, "future");
     const tournament = { id: "future" };
-    const tournamentResponse = await getTournaments();
+    const tournamentResponse = await getTournaments(
+      new Request("http://localhost/api/tournaments")
+    );
     const tournaments = await tournamentResponse.json();
     const createdTournament = tournaments.find(
       (entry: { id: string }) => entry.id === tournament.id
@@ -145,7 +167,7 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
       createdTournament.rankingFormulaVersion,
       "opponent_adjusted_v2"
     );
-    assert.equal(createdTournament.formula.version, "opponent_adjusted_v2");
+    assert.equal("formula" in createdTournament, false);
 
     insertTeam(database, "A", tournament.id, "1");
     insertTeam(database, "B", tournament.id, "2");
@@ -233,6 +255,7 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         ) VALUES (?, ?, ?, ?, ?)`
       )
       .run("legacy-csv", "Legacy CSV", 4, "4v4", "legacy_v1");
+    insertAdminMembership(database, "legacy-csv");
     insertTeam(database, "legacy-A", "legacy-csv", "1");
     insertTeam(database, "legacy-B", "legacy-csv", "2");
     insertPairing(database, {
@@ -266,6 +289,14 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     await t.test("typed unsupported formulas fail closed without disclosure", async (t) => {
       const corruptedVersion = "corrupted-private-version";
       const log = t.mock.method(console, "error", () => {});
+      database!
+        .prepare(
+          `INSERT INTO Tournament (
+            id, name, rounds, format, rankingFormulaVersion
+          ) VALUES ('unsupported', 'Unsupported', 4, '4v4', 'legacy_v1')`
+        )
+        .run();
+      insertAdminMembership(database!, "unsupported");
       const restoreFindUnique = replaceFindUnique(prisma!, async () =>
         ({
           id: "unsupported",
@@ -302,17 +333,25 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         assert.doesNotMatch(exportText, new RegExp(corruptedVersion));
         assert.doesNotMatch(standingsText, /standings\s*:/i);
         assert.doesNotMatch(exportText, /^"rank"/);
-        assert.equal(log.mock.calls.length, 2);
+        assert.equal(log.mock.calls.length, 0);
       } finally {
         restoreFindUnique();
       }
     });
 
-    await t.test("unexpected failures are logged and return generic JSON", async (t) => {
+    await t.test("unexpected failures return bounded generic JSON", async (t) => {
       const internalMessage =
         "private /filesystem/path query SELECT secret FROM Tournament";
       const internalError = new Error(internalMessage);
       const log = t.mock.method(console, "error", () => {});
+      database!
+        .prepare(
+          `INSERT INTO Tournament (
+            id, name, rounds, format, rankingFormulaVersion
+          ) VALUES ('internal', 'Internal', 4, '4v4', 'legacy_v1')`
+        )
+        .run();
+      insertAdminMembership(database!, "internal");
       const restoreFindUnique = replaceFindUnique(prisma!, async () => {
         throw internalError;
       });
@@ -329,21 +368,19 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         const standingsText = await standingsResponse.text();
         const exportText = await exportResponse.text();
 
-        assert.equal(standingsResponse.status, 500);
-        assert.equal(exportResponse.status, 500);
+        assert.equal(standingsResponse.status, 503);
+        assert.equal(exportResponse.status, 503);
         assert.deepEqual(JSON.parse(standingsText), {
-          error: standingsFailureMessage,
+          error: "SERVICE_UNAVAILABLE",
         });
         assert.deepEqual(JSON.parse(exportText), {
-          error: exportFailureMessage,
+          error: "SERVICE_UNAVAILABLE",
         });
         assert.doesNotMatch(standingsText, new RegExp(internalMessage));
         assert.doesNotMatch(exportText, new RegExp(internalMessage));
         assert.doesNotMatch(standingsText, /standings\s*:/i);
         assert.doesNotMatch(exportText, /^"rank"/);
-        assert.equal(log.mock.calls.length, 2);
-        assert.strictEqual(log.mock.calls[0].arguments[0], internalError);
-        assert.strictEqual(log.mock.calls[1].arguments[0], internalError);
+        assert.equal(log.mock.calls.length, 0);
       } finally {
         restoreFindUnique();
       }
@@ -358,7 +395,9 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     await t.test("corrupted stored enum data is never exposed", async (t) => {
       t.mock.method(console, "error", () => {});
 
-      const tournamentsResponse = await getTournaments();
+      const tournamentsResponse = await getTournaments(
+        new Request("http://localhost/api/tournaments")
+      );
       const standingsResponse = await getStandings(
         new Request(
           "http://localhost/api/standings?tournamentId=legacy-csv"
@@ -372,14 +411,14 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
       const standingsText = await standingsResponse.text();
       const exportText = await exportResponse.text();
 
-      assert.equal(tournamentsResponse.status, 500);
-      assert.equal(standingsResponse.status, 500);
-      assert.equal(exportResponse.status, 500);
+      assert.equal(tournamentsResponse.status, 503);
+      assert.equal(standingsResponse.status, 503);
+      assert.equal(exportResponse.status, 503);
       assert.deepEqual(JSON.parse(standingsText), {
-        error: standingsFailureMessage,
+        error: "SERVICE_UNAVAILABLE",
       });
       assert.deepEqual(JSON.parse(exportText), {
-        error: exportFailureMessage,
+        error: "SERVICE_UNAVAILABLE",
       });
       assert.doesNotMatch(standingsText, /unknown-stored-version/);
       assert.doesNotMatch(exportText, /unknown-stored-version/);

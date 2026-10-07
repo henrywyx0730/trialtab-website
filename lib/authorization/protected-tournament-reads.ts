@@ -1,0 +1,700 @@
+import type { PrismaClient } from "@/app/generated/prisma/client";
+import {
+  StandingsDataIntegrityError,
+  UNSUPPORTED_RANKING_FORMULA_MESSAGE,
+  UnsupportedRankingFormulaError,
+} from "@/lib/standings";
+import { calculateTournamentStandings } from "@/lib/standings/service";
+
+import { AuthorizationError } from "./authorization";
+import { createAuthorizationPolicyService } from "./authorization-policy";
+
+type AuthenticatedRead = (request: Request, now?: Date) => Promise<{
+  userId: string;
+  sessionId: string;
+}>;
+
+class ProtectedReadRequestError extends Error {
+  constructor(readonly status: 400 | 404, readonly code: string) {
+    super(code);
+    this.name = "ProtectedReadRequestError";
+  }
+}
+
+const privateHeaders = { "Cache-Control": "private, no-store" };
+
+function privateJson(body: unknown, status = 200) {
+  return Response.json(body, { status, headers: privateHeaders });
+}
+
+function csvEscape(value: unknown) {
+  const text = String(value ?? "");
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+function privateCsv(body: string, filename: string) {
+  return new Response(body, {
+    headers: {
+      ...privateHeaders,
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${filename}"`,
+    },
+  });
+}
+
+function requiredParameter(searchParams: URLSearchParams, name: string) {
+  const value = searchParams.get(name);
+  if (!value) throw new ProtectedReadRequestError(400, "INVALID_REQUEST");
+  return value;
+}
+
+function compareTeamNumbers(a: string, b: string) {
+  const numericA = Number(a);
+  const numericB = Number(b);
+  if (Number.isFinite(numericA) && Number.isFinite(numericB)) {
+    return numericA - numericB;
+  }
+  return a.localeCompare(b);
+}
+
+function authorizationResponse(error: AuthorizationError) {
+  const status =
+    error.code === "AUTHENTICATION_REQUIRED"
+      ? 401
+      : error.code === "FORBIDDEN"
+        ? 403
+        : error.code === "RESOURCE_NOT_FOUND"
+          ? 404
+          : error.code === "AUTHORIZATION_CONFLICT"
+            ? 409
+            : 503;
+  return privateJson({ error: error.code }, status);
+}
+
+export function createProtectedTournamentReadHandlers(options: {
+  database: PrismaClient;
+  authenticateRead: AuthenticatedRead;
+  now?: () => Date;
+}) {
+  const { database } = options;
+  const policy = createAuthorizationPolicyService({ database });
+
+  async function handle(
+    request: Request,
+    operation: (userId: string) => Promise<Response>
+  ) {
+    try {
+      const authenticated = await options.authenticateRead(
+        request,
+        options.now?.()
+      );
+      return await operation(authenticated.userId);
+    } catch (error) {
+      if (error instanceof AuthorizationError) {
+        return authorizationResponse(error);
+      }
+      if (error instanceof ProtectedReadRequestError) {
+        return privateJson({ error: error.code }, error.status);
+      }
+      if (error instanceof StandingsDataIntegrityError) {
+        return privateJson(
+          {
+            error: error.message,
+            code: "MALFORMED_SUBMITTED_BALLOT",
+            ballotId: error.ballotId,
+          },
+          422
+        );
+      }
+      if (error instanceof UnsupportedRankingFormulaError) {
+        return privateJson(
+          { error: UNSUPPORTED_RANKING_FORMULA_MESSAGE },
+          500
+        );
+      }
+      return privateJson({ error: "SERVICE_UNAVAILABLE" }, 503);
+    }
+  }
+
+  async function requireTournamentAdmin(userId: string, tournamentId: string) {
+    await policy.requireTournamentAdmin({ userId, tournamentId });
+  }
+
+  async function loadTournamentForStandings(tournamentId: string) {
+    const tournament = await database.tournament.findUnique({
+      where: { id: tournamentId },
+      select: {
+        id: true,
+        name: true,
+        rounds: true,
+        format: true,
+        rankingFormulaVersion: true,
+        teams: {
+          select: { id: true, teamNumber: true, name: true },
+        },
+        pairings: {
+          select: {
+            id: true,
+            prosecutionId: true,
+            defenseId: true,
+            prosecutionAllLossPenalty: true,
+            defenseAllLossPenalty: true,
+            isChampionship: true,
+            ballots: {
+              select: {
+                id: true,
+                submitted: true,
+                prosecutionTotal: true,
+                defenseTotal: true,
+              },
+            },
+          },
+        },
+      },
+    });
+    if (!tournament) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+    return tournament;
+  }
+
+  function standingsPayload(
+    tournament: Awaited<ReturnType<typeof loadTournamentForStandings>>
+  ) {
+    const calculation = calculateTournamentStandings(tournament);
+    const opponentNumbers = Object.fromEntries(
+      tournament.teams.map((team) => [team.id, team.teamNumber])
+    );
+    return {
+      tournament: {
+        id: tournament.id,
+        name: tournament.name,
+        rounds: tournament.rounds,
+        format: tournament.format,
+        rankingFormulaVersion: tournament.rankingFormulaVersion,
+      },
+      formula: calculation.metadata,
+      standings: calculation.standings.map((standing, index) => ({
+        rank: index + 1,
+        ...standing,
+        S:
+          calculation.version === "legacy_v1"
+            ? Number(standing.S.toFixed(6))
+            : standing.S,
+        opponents: standing.opponents.map(
+          (id) => opponentNumbers[id] ?? "?"
+        ),
+      })),
+    };
+  }
+
+  function listTournaments(request: Request) {
+    return handle(request, async (userId) => {
+      const memberships = await database.tournamentMembership.findMany({
+        where: { userId },
+        select: {
+          tournament: {
+            select: {
+              id: true,
+              name: true,
+              rounds: true,
+              format: true,
+              rankingFormulaVersion: true,
+              createdAt: true,
+            },
+          },
+        },
+      });
+      const tournaments = memberships
+        .map(({ tournament }) => tournament)
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+        .map((tournament) => ({
+          id: tournament.id,
+          name: tournament.name,
+          rounds: tournament.rounds,
+          format: tournament.format,
+          rankingFormulaVersion: tournament.rankingFormulaVersion,
+        }));
+      return privateJson(tournaments);
+    });
+  }
+
+  function listTeams(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const teams = await database.team.findMany({
+        where: { tournamentId },
+        select: {
+          id: true,
+          teamNumber: true,
+          name: true,
+          members: {
+            select: { id: true, name: true },
+            orderBy: { name: "asc" },
+          },
+        },
+      });
+      return privateJson(
+        teams.sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber))
+      );
+    });
+  }
+
+  function listTeamMembers(request: Request) {
+    return handle(request, async (userId) => {
+      const teamId = requiredParameter(
+        new URL(request.url).searchParams,
+        "teamId"
+      );
+      await policy.requireResourceTournamentAdmin({
+        userId,
+        resource: { type: "TEAM", id: teamId },
+      });
+      const members = await database.teamMember.findMany({
+        where: { teamId },
+        select: { id: true, name: true, preferredRole: true },
+        orderBy: { name: "asc" },
+      });
+      return privateJson(members);
+    });
+  }
+
+  function listPairings(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const [pairings, teams] = await Promise.all([
+        database.pairing.findMany({
+          where: { tournamentId, isChampionship: false },
+          select: {
+            id: true,
+            roundNumber: true,
+            prosecutionId: true,
+            defenseId: true,
+            room: true,
+            prosecutionAllLossPenalty: true,
+            defenseAllLossPenalty: true,
+            presidingJudgeName: true,
+            scoringJudgeNames: true,
+          },
+          orderBy: [{ roundNumber: "asc" }, { room: "asc" }],
+        }),
+        database.team.findMany({
+          where: { tournamentId },
+          select: {
+            id: true,
+            teamNumber: true,
+            name: true,
+          },
+        }),
+      ]);
+      const teamMap = new Map(teams.map((team) => [team.id, team]));
+      return privateJson(
+        pairings.map((pairing) => ({
+          ...pairing,
+          prosecutionTeam: teamMap.get(pairing.prosecutionId) ?? null,
+          defenseTeam: teamMap.get(pairing.defenseId) ?? null,
+        }))
+      );
+    });
+  }
+
+  function listBallots(request: Request) {
+    return handle(request, async (userId) => {
+      const searchParams = new URL(request.url).searchParams;
+      const ballotId = searchParams.get("id");
+      const pairingId = searchParams.get("pairingId");
+      const tournamentId = searchParams.get("tournamentId");
+      if ([ballotId, pairingId, tournamentId].filter(Boolean).length !== 1) {
+        throw new ProtectedReadRequestError(400, "INVALID_REQUEST");
+      }
+
+      if (ballotId) {
+        await policy.requireResourceTournamentAdmin({
+          userId,
+          resource: { type: "BALLOT", id: ballotId },
+        });
+        const ballot = await database.ballot.findUnique({
+          where: { id: ballotId },
+          select: {
+            id: true,
+            pairingId: true,
+            judgeName: true,
+            pairing: { select: { tournamentId: true } },
+            scores: {
+              select: {
+                side: true,
+                category: true,
+                slot: true,
+                value: true,
+              },
+            },
+            awardNominations: {
+              select: {
+                category: true,
+                side: true,
+                rank: true,
+                studentName: true,
+              },
+            },
+          },
+        });
+        if (!ballot) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+        return privateJson(ballot);
+      }
+
+      if (pairingId) {
+        await policy.requireResourceTournamentAdmin({
+          userId,
+          resource: { type: "PAIRING", id: pairingId },
+        });
+      } else {
+        await requireTournamentAdmin(userId, tournamentId!);
+      }
+      const ballots = await database.ballot.findMany({
+        where: pairingId
+          ? { pairingId }
+          : { pairing: { tournamentId: tournamentId! } },
+        select: {
+          id: true,
+          pairingId: true,
+          judgeName: true,
+          prosecutionTotal: true,
+          defenseTotal: true,
+          winnerTeamId: true,
+          margin: true,
+        },
+        orderBy: { createdAt: "desc" },
+      });
+      return privateJson(ballots);
+    });
+  }
+
+  function getStandings(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      return privateJson(
+        standingsPayload(await loadTournamentForStandings(tournamentId))
+      );
+    });
+  }
+
+  function getAwards(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const [pairings, teams] = await Promise.all([
+        database.pairing.findMany({
+          where: { tournamentId, isChampionship: false },
+          select: { id: true },
+        }),
+        database.team.findMany({
+          where: { tournamentId },
+          select: { id: true, teamNumber: true, name: true },
+        }),
+      ]);
+      const ballots = await database.ballot.findMany({
+        where: { pairingId: { in: pairings.map(({ id }) => id) } },
+        select: {
+          awardNominations: {
+            select: {
+              category: true,
+              studentName: true,
+              side: true,
+              teamId: true,
+              points: true,
+            },
+          },
+        },
+      });
+      const teamMap = new Map(teams.map((team) => [team.id, team]));
+      const standingsMap = new Map<
+        string,
+        {
+          category: string;
+          studentName: string;
+          side: string;
+          teamNumber: string;
+          teamName: string;
+          points: number;
+          nominations: number;
+        }
+      >();
+      for (const ballot of ballots) {
+        for (const award of ballot.awardNominations) {
+          const key = [
+            award.category,
+            award.studentName.trim().toLowerCase(),
+            award.side,
+            award.teamId ?? "",
+          ].join("|");
+          const team = award.teamId ? teamMap.get(award.teamId) : null;
+          const current = standingsMap.get(key) ?? {
+            category: award.category,
+            studentName: award.studentName,
+            side: award.side,
+            teamNumber: team?.teamNumber ?? "",
+            teamName: team?.name ?? "",
+            points: 0,
+            nominations: 0,
+          };
+          current.points += award.points;
+          current.nominations += 1;
+          standingsMap.set(key, current);
+        }
+      }
+      const standings = Array.from(standingsMap.values()).sort(
+        (a, b) =>
+          a.category.localeCompare(b.category) ||
+          b.points - a.points ||
+          b.nominations - a.nominations ||
+          a.studentName.localeCompare(b.studentName)
+      );
+      return privateJson(standings);
+    });
+  }
+
+  function exportBallots(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const pairings = await database.pairing.findMany({
+        where: { tournamentId, isChampionship: false },
+        select: {
+          roundNumber: true,
+          room: true,
+          prosecutionId: true,
+          defenseId: true,
+          ballots: {
+            select: {
+              id: true,
+              judgeName: true,
+              prosecutionTotal: true,
+              defenseTotal: true,
+              winnerTeamId: true,
+              margin: true,
+            },
+          },
+        },
+        orderBy: [{ roundNumber: "asc" }, { room: "asc" }],
+      });
+      const rows: unknown[][] = [[
+        "round",
+        "room",
+        "judgeName",
+        "prosecutionTeamId",
+        "defenseTeamId",
+        "prosecutionTotal",
+        "defenseTotal",
+        "winnerTeamId",
+        "margin",
+        "ballotId",
+      ]];
+      for (const pairing of pairings) {
+        for (const ballot of pairing.ballots) {
+          rows.push([
+            pairing.roundNumber,
+            pairing.room ?? "",
+            ballot.judgeName,
+            pairing.prosecutionId,
+            pairing.defenseId,
+            ballot.prosecutionTotal ?? "",
+            ballot.defenseTotal ?? "",
+            ballot.winnerTeamId ?? "",
+            ballot.margin ?? "",
+            ballot.id,
+          ]);
+        }
+      }
+      return privateCsv(
+        rows.map((row) => row.map(csvEscape).join(",")).join("\n"),
+        "numt-ballots.csv"
+      );
+    });
+  }
+
+  function exportStandings(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const tournament = await loadTournamentForStandings(tournamentId);
+      const calculation = calculateTournamentStandings(tournament);
+      const teamNumbers = Object.fromEntries(
+        tournament.teams.map((team) => [team.id, team.teamNumber])
+      );
+      const metricHeaders = calculation.metadata.usesCS
+        ? ["PD", "CS", "S"]
+        : ["OAP", "PD", "S"];
+      const rows = [
+        [
+          "rank",
+          "teamNumber",
+          "teamName",
+          "rankingFormulaVersion",
+          "rankingWins",
+          "rawWins",
+          "allLossPenaltyCount",
+          "rawLosses",
+          ...metricHeaders,
+          "opponents",
+        ],
+        ...calculation.standings.map((standing, index) => {
+          const metrics = calculation.metadata.usesCS
+            ? [
+                standing.PD,
+                "CS" in standing ? standing.CS : "",
+                standing.S.toFixed(6),
+              ]
+            : [
+                "OAP" in standing ? standing.OAP : "",
+                standing.PD,
+                standing.S,
+              ];
+          return [
+            index + 1,
+            standing.teamNumber,
+            standing.teamName ?? "",
+            calculation.version,
+            standing.rankingWins,
+            standing.rawWins,
+            standing.allLossPenaltyCount,
+            standing.rawLosses,
+            ...metrics,
+            standing.opponents
+              .map((opponentId) => teamNumbers[opponentId] ?? "")
+              .filter(Boolean)
+              .join("; "),
+          ];
+        }),
+      ];
+      return privateCsv(
+        rows.map((row) => row.map(csvEscape).join(",")).join("\n"),
+        "numt-standings.csv"
+      );
+    });
+  }
+
+  function getChampionship(request: Request) {
+    return handle(request, async (userId) => {
+      const tournamentId = requiredParameter(
+        new URL(request.url).searchParams,
+        "tournamentId"
+      );
+      await requireTournamentAdmin(userId, tournamentId);
+      const [teams, pairing] = await Promise.all([
+        database.team.findMany({
+          where: { tournamentId },
+          select: { id: true, teamNumber: true, name: true },
+        }),
+        database.pairing.findFirst({
+          where: { tournamentId, isChampionship: true },
+          select: {
+            id: true,
+            prosecutionId: true,
+            defenseId: true,
+            ballots: {
+              select: {
+                id: true,
+                judgeName: true,
+                prosecutionTotal: true,
+                defenseTotal: true,
+                winnerTeamId: true,
+                scores: {
+                  select: {
+                    side: true,
+                    category: true,
+                    slot: true,
+                    value: true,
+                  },
+                },
+              },
+              orderBy: { createdAt: "asc" },
+            },
+          },
+        }),
+      ]);
+      return privateJson({
+        teams: teams.sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber)),
+        pairing,
+      });
+    });
+  }
+
+  function getRoster(request: Request) {
+    return handle(request, async (userId) => {
+      const searchParams = new URL(request.url).searchParams;
+      const pairingId = requiredParameter(searchParams, "pairingId");
+      const teamId = requiredParameter(searchParams, "teamId");
+      const side = requiredParameter(searchParams, "side");
+      if (side !== "P" && side !== "D") {
+        throw new ProtectedReadRequestError(400, "INVALID_REQUEST");
+      }
+      await policy.requireResourceTournamentAdmin({
+        userId,
+        resource: { type: "PAIRING", id: pairingId },
+      });
+      const pairing = await database.pairing.findUnique({
+        where: { id: pairingId },
+        select: {
+          tournamentId: true,
+          prosecutionId: true,
+          defenseId: true,
+        },
+      });
+      if (!pairing) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      const expectedTeamId = side === "P" ? pairing.prosecutionId : pairing.defenseId;
+      if (teamId !== expectedTeamId) {
+        throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      }
+      const team = await database.team.findUnique({
+        where: { id: teamId },
+        select: { tournamentId: true },
+      });
+      if (!team || team.tournamentId !== pairing.tournamentId) {
+        throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      }
+      const assignments = await database.roundRoleAssignment.findMany({
+        where: { pairingId, teamId, side },
+        select: {
+          memberId: true,
+          role: true,
+          witnessSlot: true,
+        },
+        orderBy: [{ witnessSlot: "asc" }, { role: "asc" }],
+      });
+      return privateJson(assignments);
+    });
+  }
+
+  return {
+    listTournaments,
+    listTeams,
+    listTeamMembers,
+    listPairings,
+    listBallots,
+    getStandings,
+    getAwards,
+    exportBallots,
+    exportStandings,
+    getChampionship,
+    getRoster,
+  };
+}
