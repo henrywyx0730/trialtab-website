@@ -89,6 +89,16 @@ async function makeFixture() {
       { id: "member-b", teamId: "team-b", name: "Member B" },
     ],
   });
+  await database.tournamentIdentity.create({
+    data: {
+      id: "participant-identity-a",
+      tournamentId: "tournament-a",
+      type: "PARTICIPANT",
+      claimedByUserId: "participant-a",
+      teamMemberId: "member-a",
+      claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+    },
+  });
   await database.pairing.createMany({
     data: [
       {
@@ -241,6 +251,133 @@ test("roles are exact and nonhierarchical", async () => {
       allowedRoles: ["JUDGE"],
     });
     assert.equal(judge.role, "JUDGE");
+  });
+});
+
+test("participant authorization requires the live membership and claimed TeamMember identity chain", async () => {
+  await withFixture(async ({ database, policy }) => {
+    assert.deepEqual(
+      await policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      {
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+        membershipId: "membership-participant-a",
+        identityId: "participant-identity-a",
+        teamMemberId: "member-a",
+        teamId: "team-a",
+      }
+    );
+
+    for (const userId of ["admin-a", "judge-a", "no-membership"]) {
+      await rejectsWithCode(
+        policy.requireTournamentParticipant({
+          userId,
+          tournamentId: "tournament-a",
+        }),
+        "FORBIDDEN"
+      );
+    }
+
+    await database.tournamentMembership.update({
+      where: { id: "membership-participant-a" },
+      data: { role: "JUDGE" },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+test("participant identity changes and inconsistent tournament targets fail closed", async () => {
+  await withFixture(async ({ database, policy }) => {
+    await database.tournamentIdentity.update({
+      where: { id: "participant-identity-a" },
+      data: { claimedByUserId: null, claimedAt: null },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentIdentity.update({
+      where: { id: "participant-identity-a" },
+      data: {
+        claimedByUserId: "participant-a",
+        claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+        teamMemberId: "member-b",
+      },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "AUTHORIZATION_CONFLICT"
+    );
+  });
+});
+
+test("participant identity lookup ambiguity and storage failure are bounded", async () => {
+  await withFixture(async ({ database, policy }) => {
+    const original = database.tournamentIdentity.findMany;
+    database.tournamentIdentity.findMany = (async () => {
+      throw new Error("private identity storage failure");
+    }) as typeof database.tournamentIdentity.findMany;
+    await rejectsWithCode(
+      policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "SERVICE_UNAVAILABLE"
+    );
+    database.tournamentIdentity.findMany = (async () => [
+      {
+        id: "identity-one",
+        tournamentId: "tournament-a",
+        type: "PARTICIPANT",
+        claimedByUserId: "participant-a",
+        claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+        teamMemberId: "member-a",
+        judgeId: null,
+        teamMember: {
+          id: "member-a",
+          teamId: "team-a",
+          team: { id: "team-a", tournamentId: "tournament-a" },
+        },
+      },
+      {
+        id: "identity-two",
+        tournamentId: "tournament-a",
+        type: "PARTICIPANT",
+        claimedByUserId: "participant-a",
+        claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+        teamMemberId: "member-a",
+        judgeId: null,
+        teamMember: {
+          id: "member-a",
+          teamId: "team-a",
+          team: { id: "team-a", tournamentId: "tournament-a" },
+        },
+      },
+    ]) as unknown as typeof database.tournamentIdentity.findMany;
+    await rejectsWithCode(
+      policy.requireTournamentParticipant({
+        userId: "participant-a",
+        tournamentId: "tournament-a",
+      }),
+      "AUTHORIZATION_CONFLICT"
+    );
+    database.tournamentIdentity.findMany = original;
   });
 });
 

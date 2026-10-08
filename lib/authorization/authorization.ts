@@ -42,5 +42,14 @@ export type TournamentAdminContext = Readonly<{
   membershipId: string;
 }>;
 
+export type TournamentParticipantContext = Readonly<{
+  userId: string;
+  tournamentId: string;
+  membershipId: string;
+  identityId: string;
+  teamMemberId: string;
+  teamId: string;
+}>;
+
 export type ResourceTournamentAdminContext = TournamentAdminContext &
   Readonly<{ resource: AuthorizationResource }>;

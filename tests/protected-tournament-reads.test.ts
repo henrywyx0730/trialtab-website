@@ -81,9 +81,20 @@ async function makeFixture() {
       { id: "member-c", teamId: "team-c1", name: "Member C", preferredRole: "Both", notes: "private-c" },
     ],
   });
+  await database.tournamentIdentity.create({
+    data: {
+      id: "participant-identity-a",
+      tournamentId: "tournament-a",
+      type: "PARTICIPANT",
+      claimedByUserId: "participant-a",
+      teamMemberId: "member-a",
+      claimedAt: now,
+    },
+  });
   await database.pairing.createMany({
     data: [
       { id: "pairing-a", tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a1", defenseId: "team-a2", room: "A101", presidingJudgeName: "Judge A" },
+      { id: "pairing-other-a", tournamentId: "tournament-a", roundNumber: 2, prosecutionId: "team-a2", defenseId: "team-a2", room: "A102", presidingJudgeName: "Private Other Judge" },
       { id: "pairing-b", tournamentId: "tournament-b", roundNumber: 1, prosecutionId: "team-b1", defenseId: "team-b2", room: "B201", presidingJudgeName: "Judge B" },
       { id: "pairing-c", tournamentId: "tournament-c", roundNumber: 1, prosecutionId: "team-c1", defenseId: "team-c2", room: "C301", presidingJudgeName: "Judge C" },
       { id: "championship-a", tournamentId: "tournament-a", roundNumber: 5, prosecutionId: "team-a1", defenseId: "team-a2", room: "Final A", isChampionship: true },
@@ -267,7 +278,10 @@ test("ADMIN reads are tournament-scoped and return only current UI fields", () =
     );
     const pairings = (await json(pairingsResponse)) as Array<Record<string, unknown>>;
     assert.equal(pairingsResponse.status, 200);
-    assert.deepEqual(pairings.map((pairing) => pairing.id), ["pairing-a"]);
+    assert.deepEqual(pairings.map((pairing) => pairing.id), [
+      "pairing-a",
+      "pairing-other-a",
+    ]);
     assert.deepEqual(
       Object.keys(pairings[0].prosecutionTeam as Record<string, unknown>).sort(),
       ["id", "name", "teamNumber"]
@@ -433,7 +447,7 @@ test("unscoped global lists, wrong roles, and cross-tournament substitutions fai
     assert.doesNotMatch(await unscopedBallots.text(), /Judge A|Judge B|Judge C/);
     assert.doesNotMatch(await unscopedMembers.text(), /Member A|Member B|Member C/);
 
-    for (const userId of ["judge-a", "participant-a", "outsider"]) {
+    for (const userId of ["judge-a", "outsider"]) {
       const responses = await Promise.all([
         handlers.listTeams(request("/api/teams?tournamentId=tournament-a", userId)),
         handlers.listTeamMembers(request("/api/team-members?teamId=team-a1", userId)),
@@ -453,6 +467,22 @@ test("unscoped global lists, wrong roles, and cross-tournament substitutions fai
           /Tournament A|Alpha|Member A|Judge A|Student A|ballot-a/
         );
       }
+    }
+
+    const participantAdminOnlyResponses = await Promise.all([
+      handlers.listBallots(request("/api/ballots?tournamentId=tournament-a", "participant-a")),
+      handlers.getStandings(request("/api/standings?tournamentId=tournament-a", "participant-a")),
+      handlers.getAwards(request("/api/awards?tournamentId=tournament-a", "participant-a")),
+      handlers.exportBallots(request("/api/export/ballots?tournamentId=tournament-a", "participant-a")),
+      handlers.exportStandings(request("/api/export/standings?tournamentId=tournament-a", "participant-a")),
+      handlers.getChampionship(request("/api/championship?tournamentId=tournament-a", "participant-a")),
+    ]);
+    for (const response of participantAdminOnlyResponses) {
+      assert.equal(response.status, 403);
+      assert.doesNotMatch(
+        await response.text(),
+        /Tournament A|Alpha|Member A|Judge A|Student A|ballot-a/
+      );
     }
 
     const idorResponses = await Promise.all([
@@ -480,6 +510,125 @@ test("unscoped global lists, wrong roles, and cross-tournament substitutions fai
       request("/api/teams?tournamentId=tournament-b", "multi-role")
     );
     assert.equal(multiRoleB.status, 403);
+  }));
+
+test("PARTICIPANT reads expose only the claimed Team, its members, its Pairings, and its roster side", () =>
+  fixture(async ({ handlers, request }) => {
+    const teamsResponse = await handlers.listTeams(
+      request("/api/teams?tournamentId=tournament-a", "participant-a")
+    );
+    assert.equal(teamsResponse.status, 200);
+    const teams = (await json(teamsResponse)) as Array<Record<string, unknown>>;
+    assert.deepEqual(teams.map((team) => team.id), ["team-a1"]);
+    assert.doesNotMatch(JSON.stringify(teams), /team-a2|private-a/);
+
+    const membersResponse = await handlers.listTeamMembers(
+      request("/api/team-members?teamId=team-a1", "participant-a")
+    );
+    assert.equal(membersResponse.status, 200);
+    const members = (await json(membersResponse)) as Array<Record<string, unknown>>;
+    assert.deepEqual(members.map((member) => member.id), ["member-a"]);
+    assert.deepEqual(Object.keys(members[0]).sort(), [
+      "id",
+      "name",
+      "preferredRole",
+    ]);
+
+    const pairingsResponse = await handlers.listPairings(
+      request("/api/pairings?tournamentId=tournament-a", "participant-a")
+    );
+    assert.equal(pairingsResponse.status, 200);
+    const pairings = (await json(pairingsResponse)) as Array<Record<string, unknown>>;
+    assert.deepEqual(pairings.map((pairing) => pairing.id), ["pairing-a"]);
+    assert.deepEqual(Object.keys(pairings[0]).sort(), [
+      "defenseId",
+      "defenseTeam",
+      "id",
+      "ownSide",
+      "prosecutionId",
+      "prosecutionTeam",
+      "room",
+      "roundNumber",
+    ]);
+    assert.equal(pairings[0].ownSide, "P");
+    assert.equal("presidingJudgeName" in pairings[0], false);
+    assert.equal("scoringJudgeNames" in pairings[0], false);
+
+    const rosterResponse = await handlers.getRoster(
+      request(
+        "/api/rosters?pairingId=pairing-a&teamId=team-a1&side=P",
+        "participant-a"
+      )
+    );
+    assert.equal(rosterResponse.status, 200);
+    assert.deepEqual(await json(rosterResponse), [
+      { memberId: "member-a", role: "opening", witnessSlot: null },
+    ]);
+
+    for (const path of [
+      "/api/team-members?teamId=team-a2",
+      "/api/team-members?teamId=team-b1",
+      "/api/rosters?pairingId=pairing-a&teamId=team-a2&side=D",
+      "/api/rosters?pairingId=pairing-b&teamId=team-b1&side=P",
+    ]) {
+      const response = path.startsWith("/api/team-members")
+        ? await handlers.listTeamMembers(request(path, "participant-a"))
+        : await handlers.getRoster(request(path, "participant-a"));
+      assert.ok([403, 404].includes(response.status));
+      assert.doesNotMatch(await response.text(), /Beta|Gamma|Member B|roster-b/);
+    }
+
+    const crossTournamentTeams = await handlers.listTeams(
+      request("/api/teams?tournamentId=tournament-b", "participant-a")
+    );
+    const crossTournamentPairings = await handlers.listPairings(
+      request("/api/pairings?tournamentId=tournament-b", "participant-a")
+    );
+    assert.equal(crossTournamentTeams.status, 403);
+    assert.equal(crossTournamentPairings.status, 403);
+  }));
+
+test("participant membership and identity changes take effect on the next read", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const read = () =>
+      handlers.listTeams(
+        request("/api/teams?tournamentId=tournament-a", "participant-a")
+      );
+    assert.equal((await read()).status, 200);
+    await database.tournamentIdentity.update({
+      where: { id: "participant-identity-a" },
+      data: { claimedByUserId: null, claimedAt: null },
+    });
+    assert.equal((await read()).status, 403);
+    await database.tournamentIdentity.update({
+      where: { id: "participant-identity-a" },
+      data: { claimedByUserId: "participant-a", claimedAt: now },
+    });
+    await database.tournamentMembership.update({
+      where: { id: "membership-participant-a" },
+      data: { role: "JUDGE" },
+    });
+    assert.equal((await read()).status, 403);
+  }));
+
+test("participant pairing reads fail closed on an inconsistent opponent tournament", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.pairing.update({
+      where: { id: "pairing-a" },
+      data: { defenseId: "team-b1" },
+    });
+    const response = await handlers.listPairings(
+      request("/api/pairings?tournamentId=tournament-a", "participant-a")
+    );
+    assert.equal(response.status, 409);
+    assert.deepEqual(await json(response), { error: "AUTHORIZATION_CONFLICT" });
+    const roster = await handlers.getRoster(
+      request(
+        "/api/rosters?pairingId=pairing-a&teamId=team-a1&side=P",
+        "participant-a"
+      )
+    );
+    assert.equal(roster.status, 404);
   }));
 
 test("roster reads validate pairing, team, and side as one tournament object", () =>
@@ -572,5 +721,36 @@ test("authentication, membership, resource, and data failures return bounded 503
       assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });
     } finally {
       database.team.findMany = originalTeams;
+    }
+
+    const originalIdentities = database.tournamentIdentity.findMany;
+    database.tournamentIdentity.findMany = (async () => {
+      throw new Error("private participant identity failure");
+    }) as typeof database.tournamentIdentity.findMany;
+    try {
+      const response = await handlers.listTeams(
+        request("/api/teams?tournamentId=tournament-a", "participant-a")
+      );
+      assert.equal(response.status, 503);
+      assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });
+    } finally {
+      database.tournamentIdentity.findMany = originalIdentities;
+    }
+
+    const originalAssignments = database.roundRoleAssignment.findMany;
+    database.roundRoleAssignment.findMany = (async () => {
+      throw new Error("private roster storage failure");
+    }) as typeof database.roundRoleAssignment.findMany;
+    try {
+      const response = await handlers.getRoster(
+        request(
+          "/api/rosters?pairingId=pairing-a&teamId=team-a1&side=P",
+          "participant-a"
+        )
+      );
+      assert.equal(response.status, 503);
+      assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });
+    } finally {
+      database.roundRoleAssignment.findMany = originalAssignments;
     }
   }));

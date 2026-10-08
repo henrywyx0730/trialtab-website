@@ -120,6 +120,26 @@ export function createProtectedTournamentReadHandlers(options: {
     await policy.requireTournamentAdmin({ userId, tournamentId });
   }
 
+  async function requireTeamReadContext(userId: string, tournamentId: string) {
+    const membership = await policy.requireTournamentMembership({
+      userId,
+      tournamentId,
+    });
+    if (membership.role === "ADMIN") {
+      return { kind: "ADMIN" as const };
+    }
+    if (membership.role === "PARTICIPANT") {
+      return {
+        kind: "PARTICIPANT" as const,
+        participant: await policy.requireTournamentParticipant({
+          userId,
+          tournamentId,
+        }),
+      };
+    }
+    throw new AuthorizationError("FORBIDDEN");
+  }
+
   async function loadTournamentForStandings(tournamentId: string) {
     const tournament = await database.tournament.findUnique({
       where: { id: tournamentId },
@@ -223,9 +243,12 @@ export function createProtectedTournamentReadHandlers(options: {
         new URL(request.url).searchParams,
         "tournamentId"
       );
-      await requireTournamentAdmin(userId, tournamentId);
+      const access = await requireTeamReadContext(userId, tournamentId);
       const teams = await database.team.findMany({
-        where: { tournamentId },
+        where:
+          access.kind === "ADMIN"
+            ? { tournamentId }
+            : { id: access.participant.teamId, tournamentId },
         select: {
           id: true,
           teamNumber: true,
@@ -248,10 +271,18 @@ export function createProtectedTournamentReadHandlers(options: {
         new URL(request.url).searchParams,
         "teamId"
       );
-      await policy.requireResourceTournamentAdmin({
-        userId,
-        resource: { type: "TEAM", id: teamId },
+      const team = await database.team.findUnique({
+        where: { id: teamId },
+        select: { tournamentId: true },
       });
+      if (!team) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      const access = await requireTeamReadContext(userId, team.tournamentId);
+      if (
+        access.kind === "PARTICIPANT" &&
+        access.participant.teamId !== teamId
+      ) {
+        throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      }
       const members = await database.teamMember.findMany({
         where: { teamId },
         select: { id: true, name: true, preferredRole: true },
@@ -267,7 +298,56 @@ export function createProtectedTournamentReadHandlers(options: {
         new URL(request.url).searchParams,
         "tournamentId"
       );
-      await requireTournamentAdmin(userId, tournamentId);
+      const access = await requireTeamReadContext(userId, tournamentId);
+      if (access.kind === "PARTICIPANT") {
+        const teamId = access.participant.teamId;
+        const pairings = await database.pairing.findMany({
+          where: {
+            tournamentId,
+            isChampionship: false,
+            OR: [{ prosecutionId: teamId }, { defenseId: teamId }],
+          },
+          select: {
+            id: true,
+            roundNumber: true,
+            prosecutionId: true,
+            defenseId: true,
+            room: true,
+          },
+          orderBy: [{ roundNumber: "asc" }, { room: "asc" }],
+        });
+        const teamIds = [
+          ...new Set(
+            pairings.flatMap((pairing) => [
+              pairing.prosecutionId,
+              pairing.defenseId,
+            ])
+          ),
+        ];
+        const teams = await database.team.findMany({
+          where: { id: { in: teamIds }, tournamentId },
+          select: { id: true, teamNumber: true, name: true },
+        });
+        const teamMap = new Map(teams.map((team) => [team.id, team]));
+        if (
+          pairings.some(
+            (pairing) =>
+              pairing.prosecutionId === pairing.defenseId ||
+              !teamMap.has(pairing.prosecutionId) ||
+              !teamMap.has(pairing.defenseId)
+          )
+        ) {
+          throw new AuthorizationError("AUTHORIZATION_CONFLICT");
+        }
+        return privateJson(
+          pairings.map((pairing) => ({
+            ...pairing,
+            ownSide: pairing.prosecutionId === teamId ? "P" : "D",
+            prosecutionTeam: teamMap.get(pairing.prosecutionId) ?? null,
+            defenseTeam: teamMap.get(pairing.defenseId) ?? null,
+          }))
+        );
+      }
       const [pairings, teams] = await Promise.all([
         database.pairing.findMany({
           where: { tournamentId, isChampionship: false },
@@ -647,10 +727,6 @@ export function createProtectedTournamentReadHandlers(options: {
       if (side !== "P" && side !== "D") {
         throw new ProtectedReadRequestError(400, "INVALID_REQUEST");
       }
-      await policy.requireResourceTournamentAdmin({
-        userId,
-        resource: { type: "PAIRING", id: pairingId },
-      });
       const pairing = await database.pairing.findUnique({
         where: { id: pairingId },
         select: {
@@ -660,15 +736,28 @@ export function createProtectedTournamentReadHandlers(options: {
         },
       });
       if (!pairing) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      const access = await requireTeamReadContext(userId, pairing.tournamentId);
       const expectedTeamId = side === "P" ? pairing.prosecutionId : pairing.defenseId;
       if (teamId !== expectedTeamId) {
         throw new ProtectedReadRequestError(404, "NOT_FOUND");
       }
-      const team = await database.team.findUnique({
-        where: { id: teamId },
-        select: { tournamentId: true },
+      if (
+        access.kind === "PARTICIPANT" &&
+        access.participant.teamId !== teamId
+      ) {
+        throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      }
+      if (pairing.prosecutionId === pairing.defenseId) {
+        throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      }
+      const pairingTeams = await database.team.findMany({
+        where: {
+          id: { in: [pairing.prosecutionId, pairing.defenseId] },
+          tournamentId: pairing.tournamentId,
+        },
+        select: { id: true },
       });
-      if (!team || team.tournamentId !== pairing.tournamentId) {
+      if (pairingTeams.length !== 2) {
         throw new ProtectedReadRequestError(404, "NOT_FOUND");
       }
       const assignments = await database.roundRoleAssignment.findMany({

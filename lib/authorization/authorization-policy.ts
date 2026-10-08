@@ -8,12 +8,14 @@ import {
   type AuthorizationResource,
   type ResourceTournamentAdminContext,
   type TournamentAdminContext,
+  type TournamentParticipantContext,
   type TournamentRoleContext,
 } from "./authorization";
 
 export type AuthorizationDatabase = Pick<
   PrismaClient,
   | "tournamentMembership"
+  | "tournamentIdentity"
   | "team"
   | "teamMember"
   | "pairing"
@@ -119,6 +121,76 @@ export function createAuthorizationPolicyService(options: {
     };
   }
 
+  async function requireTournamentParticipant(input: {
+    userId: string;
+    tournamentId: string;
+  }): Promise<TournamentParticipantContext> {
+    const membership = await requireTournamentRole({
+      ...input,
+      allowedRoles: ["PARTICIPANT"],
+    });
+    const identities = await storeOperation(() =>
+      database.tournamentIdentity.findMany({
+        where: {
+          claimedByUserId: input.userId,
+          tournamentId: input.tournamentId,
+          type: "PARTICIPANT",
+        },
+        take: 2,
+        select: {
+          id: true,
+          tournamentId: true,
+          type: true,
+          claimedByUserId: true,
+          claimedAt: true,
+          teamMemberId: true,
+          judgeId: true,
+          teamMember: {
+            select: {
+              id: true,
+              teamId: true,
+              team: {
+                select: {
+                  id: true,
+                  tournamentId: true,
+                },
+              },
+            },
+          },
+        },
+      })
+    );
+    if (identities.length === 0) reject("FORBIDDEN");
+    if (identities.length !== 1) reject("AUTHORIZATION_CONFLICT");
+
+    const identity = identities[0];
+    const member = identity.teamMember;
+    if (
+      identity.claimedByUserId !== input.userId ||
+      identity.tournamentId !== input.tournamentId ||
+      identity.type !== "PARTICIPANT" ||
+      !identity.claimedAt ||
+      identity.judgeId !== null ||
+      !identity.teamMemberId ||
+      !member ||
+      member.id !== identity.teamMemberId ||
+      !member.team ||
+      member.team.id !== member.teamId ||
+      member.team.tournamentId !== input.tournamentId
+    ) {
+      reject("AUTHORIZATION_CONFLICT");
+    }
+
+    return {
+      userId: membership.userId,
+      tournamentId: membership.tournamentId,
+      membershipId: membership.membershipId,
+      identityId: identity.id,
+      teamMemberId: member.id,
+      teamId: member.team.id,
+    };
+  }
+
   async function resolveResourceTournament(
     resource: AuthorizationResource
   ): Promise<string> {
@@ -196,6 +268,7 @@ export function createAuthorizationPolicyService(options: {
     requireTournamentMembership,
     requireTournamentRole,
     requireTournamentAdmin,
+    requireTournamentParticipant,
     resolveResourceTournament,
     requireResourceTournamentAdmin,
   };
