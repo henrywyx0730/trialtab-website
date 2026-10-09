@@ -27,7 +27,8 @@ export type AuthorizationResource =
   | { type: "TEAM_MEMBER"; id: string }
   | { type: "PAIRING"; id: string }
   | { type: "BALLOT"; id: string }
-  | { type: "JUDGE"; id: string };
+  | { type: "JUDGE"; id: string }
+  | { type: "JUDGE_ASSIGNMENT"; id: string };
 
 export type TournamentRoleContext = Readonly<{
   userId: string;
@@ -50,6 +51,20 @@ export type TournamentParticipantContext = Readonly<{
   teamMemberId: string;
   teamId: string;
 }>;
+
+export type TournamentJudgeContext = Readonly<{
+  userId: string;
+  tournamentId: string;
+  membershipId: string;
+  identityId: string;
+  judgeId: string;
+}>;
+
+export type JudgePairingAssignmentContext = TournamentJudgeContext &
+  Readonly<{
+    pairingId: string;
+    assignmentId: string;
+  }>;
 
 export type ResourceTournamentAdminContext = TournamentAdminContext &
   Readonly<{ resource: AuthorizationResource }>;

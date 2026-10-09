@@ -1,0 +1,252 @@
+import type { PrismaClient } from "@/app/generated/prisma/client";
+import {
+  AuthenticationHttpError,
+  readBoundedJsonObject,
+} from "@/lib/identity/authentication-http-security";
+
+import { AuthorizationError } from "./authorization";
+import { createAuthorizationPolicyService } from "./authorization-policy";
+
+type AuthenticationContext = Readonly<{
+  userId: string;
+  sessionId: string;
+}>;
+
+type Dependencies = {
+  database: PrismaClient;
+  authenticateRead: (
+    request: Request,
+    now?: Date
+  ) => Promise<AuthenticationContext>;
+  authenticateMutation: (
+    request: Request,
+    now?: Date
+  ) => Promise<AuthenticationContext>;
+  now?: () => Date;
+};
+
+type AssignmentManagementErrorCode =
+  | "INVALID_REQUEST"
+  | "RESOURCE_NOT_FOUND"
+  | "ASSIGNMENT_CONFLICT";
+
+class AssignmentManagementError extends Error {
+  constructor(readonly code: AssignmentManagementErrorCode) {
+    super(code);
+    this.name = "AssignmentManagementError";
+  }
+}
+
+function reject(code: AssignmentManagementErrorCode): never {
+  throw new AssignmentManagementError(code);
+}
+
+function requiredString(value: unknown) {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    reject("INVALID_REQUEST");
+  }
+  return value.trim();
+}
+
+function databaseErrorCode(error: unknown) {
+  return typeof error === "object" && error !== null && "code" in error
+    ? String(error.code)
+    : "";
+}
+
+function isConcurrentAssignmentError(error: unknown) {
+  return [
+    "P2002",
+    "P2034",
+    "SQLITE_BUSY",
+    "SQLITE_BUSY_SNAPSHOT",
+  ].includes(databaseErrorCode(error));
+}
+
+function jsonResponse(body: unknown, status: number) {
+  return Response.json(body, {
+    status,
+    headers: {
+      "Cache-Control": "private, no-store",
+      Vary: "Origin, Sec-Fetch-Site",
+    },
+  });
+}
+
+function errorResponse(error: unknown) {
+  if (error instanceof AuthorizationError) {
+    const statuses: Record<AuthorizationError["code"], number> = {
+      AUTHENTICATION_REQUIRED: 401,
+      FORBIDDEN: 403,
+      RESOURCE_NOT_FOUND: 404,
+      AUTHORIZATION_CONFLICT: 409,
+      SERVICE_UNAVAILABLE: 503,
+    };
+    return jsonResponse({ error: error.code }, statuses[error.code]);
+  }
+  if (error instanceof AuthenticationHttpError) {
+    return jsonResponse(
+      { error: error.code },
+      error.code === "PAYLOAD_TOO_LARGE"
+        ? 413
+        : error.code === "REQUEST_REJECTED"
+          ? 403
+          : 400
+    );
+  }
+  if (error instanceof AssignmentManagementError) {
+    const statuses: Record<AssignmentManagementErrorCode, number> = {
+      INVALID_REQUEST: 400,
+      RESOURCE_NOT_FOUND: 404,
+      ASSIGNMENT_CONFLICT: 409,
+    };
+    return jsonResponse({ error: error.code }, statuses[error.code]);
+  }
+  if (isConcurrentAssignmentError(error)) {
+    return jsonResponse({ error: "ASSIGNMENT_CONFLICT" }, 409);
+  }
+  return jsonResponse({ error: "SERVICE_UNAVAILABLE" }, 503);
+}
+
+export function createJudgeAssignmentManagementHandlers(
+  dependencies: Dependencies
+) {
+  const operationNow = () => dependencies.now?.() ?? new Date();
+
+  async function listAssignments(request: Request) {
+    try {
+      const actor = await dependencies.authenticateRead(request, operationNow());
+      const tournamentId = requiredString(
+        new URL(request.url).searchParams.get("tournamentId")
+      );
+      const assignments = await dependencies.database.$transaction(async (tx) => {
+        await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
+          userId: actor.userId,
+          tournamentId,
+        });
+        const rows = await tx.judgeAssignment.findMany({
+          where: { pairing: { tournamentId } },
+          select: {
+            id: true,
+            status: true,
+            judgeId: true,
+            pairingId: true,
+            judge: { select: { name: true, tournamentId: true } },
+            pairing: {
+              select: { roundNumber: true, room: true, tournamentId: true },
+            },
+          },
+          orderBy: [
+            { pairing: { roundNumber: "asc" } },
+            { pairingId: "asc" },
+            { judgeId: "asc" },
+          ],
+        });
+        if (
+          rows.some(
+            (row) =>
+              row.judge.tournamentId !== tournamentId ||
+              row.pairing.tournamentId !== tournamentId
+          )
+        ) {
+          throw new AuthorizationError("AUTHORIZATION_CONFLICT");
+        }
+        return rows.map((row) => ({
+          id: row.id,
+          judgeId: row.judgeId,
+          judgeName: row.judge.name,
+          pairingId: row.pairingId,
+          roundNumber: row.pairing.roundNumber,
+          room: row.pairing.room,
+          status: row.status,
+        }));
+      });
+      return jsonResponse(assignments, 200);
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  async function createAssignment(request: Request) {
+    try {
+      const actor = await dependencies.authenticateMutation(
+        request,
+        operationNow()
+      );
+      const input = await readBoundedJsonObject(request, 32 * 1024);
+      const judgeId = requiredString(input.judgeId);
+      const pairingId = requiredString(input.pairingId);
+      const assignment = await dependencies.database.$transaction(async (tx) => {
+        const policy = createAuthorizationPolicyService({ database: tx });
+        const authorized = await policy.requireResourceTournamentAdmin({
+          userId: actor.userId,
+          resource: { type: "PAIRING", id: pairingId },
+        });
+        const [judge, pairing] = await Promise.all([
+          tx.judge.findUnique({
+            where: { id: judgeId },
+            select: { id: true, tournamentId: true },
+          }),
+          tx.pairing.findUnique({
+            where: { id: pairingId },
+            select: { id: true, tournamentId: true },
+          }),
+        ]);
+        if (
+          !judge ||
+          !pairing ||
+          judge.tournamentId !== authorized.tournamentId ||
+          pairing.tournamentId !== authorized.tournamentId
+        ) {
+          reject("RESOURCE_NOT_FOUND");
+        }
+        const existing = await tx.judgeAssignment.findUnique({
+          where: { judgeId_pairingId: { judgeId, pairingId } },
+          select: { id: true },
+        });
+        if (existing) reject("ASSIGNMENT_CONFLICT");
+        return tx.judgeAssignment.create({
+          data: { judgeId, pairingId },
+          select: {
+            id: true,
+            judgeId: true,
+            pairingId: true,
+            status: true,
+            createdAt: true,
+          },
+        });
+      });
+      return jsonResponse(assignment, 201);
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  async function deleteAssignment(request: Request) {
+    try {
+      const actor = await dependencies.authenticateMutation(
+        request,
+        operationNow()
+      );
+      const input = await readBoundedJsonObject(request, 32 * 1024);
+      const assignmentId = requiredString(input.assignmentId);
+      await dependencies.database.$transaction(async (tx) => {
+        await createAuthorizationPolicyService({
+          database: tx,
+        }).requireResourceTournamentAdmin({
+          userId: actor.userId,
+          resource: { type: "JUDGE_ASSIGNMENT", id: assignmentId },
+        });
+        const deleted = await tx.judgeAssignment.deleteMany({
+          where: { id: assignmentId },
+        });
+        if (deleted.count !== 1) reject("ASSIGNMENT_CONFLICT");
+      });
+      return jsonResponse({ deleted: true }, 200);
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  return { listAssignments, createAssignment, deleteAssignment };
+}

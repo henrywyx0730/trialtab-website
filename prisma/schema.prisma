@@ -409,6 +409,8 @@ model JudgeAssignment {
 
   pairing Pairing @relation(fields: [pairingId], references: [id])
   judge   Judge   @relation(fields: [judgeId], references: [id])
+
+  @@unique([judgeId, pairingId])
 }
 
 model AwardNomination {

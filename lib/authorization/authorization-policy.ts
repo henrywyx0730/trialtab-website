@@ -6,8 +6,10 @@ import type {
 import {
   AuthorizationError,
   type AuthorizationResource,
+  type JudgePairingAssignmentContext,
   type ResourceTournamentAdminContext,
   type TournamentAdminContext,
+  type TournamentJudgeContext,
   type TournamentParticipantContext,
   type TournamentRoleContext,
 } from "./authorization";
@@ -21,6 +23,7 @@ export type AuthorizationDatabase = Pick<
   | "pairing"
   | "ballot"
   | "judge"
+  | "judgeAssignment"
 >;
 
 const roles = new Set<TournamentMembershipRole>([
@@ -191,6 +194,120 @@ export function createAuthorizationPolicyService(options: {
     };
   }
 
+  async function requireTournamentJudge(input: {
+    userId: string;
+    tournamentId: string;
+  }): Promise<TournamentJudgeContext> {
+    const membership = await requireTournamentRole({
+      ...input,
+      allowedRoles: ["JUDGE"],
+    });
+    const identities = await storeOperation(() =>
+      database.tournamentIdentity.findMany({
+        where: {
+          claimedByUserId: input.userId,
+          tournamentId: input.tournamentId,
+          type: "JUDGE",
+        },
+        take: 2,
+        select: {
+          id: true,
+          tournamentId: true,
+          type: true,
+          claimedByUserId: true,
+          claimedAt: true,
+          judgeId: true,
+          teamMemberId: true,
+          judge: {
+            select: {
+              id: true,
+              tournamentId: true,
+            },
+          },
+        },
+      })
+    );
+    if (identities.length === 0) reject("FORBIDDEN");
+    if (identities.length !== 1) reject("AUTHORIZATION_CONFLICT");
+
+    const identity = identities[0];
+    const judge = identity.judge;
+    if (
+      identity.claimedByUserId !== input.userId ||
+      identity.tournamentId !== input.tournamentId ||
+      identity.type !== "JUDGE" ||
+      !identity.claimedAt ||
+      identity.teamMemberId !== null ||
+      !identity.judgeId ||
+      !judge ||
+      judge.id !== identity.judgeId ||
+      judge.tournamentId !== input.tournamentId
+    ) {
+      reject("AUTHORIZATION_CONFLICT");
+    }
+
+    return {
+      userId: membership.userId,
+      tournamentId: membership.tournamentId,
+      membershipId: membership.membershipId,
+      identityId: identity.id,
+      judgeId: judge.id,
+    };
+  }
+
+  async function requireJudgeAssignmentForPairing(input: {
+    userId: string;
+    pairingId: string;
+  }): Promise<JudgePairingAssignmentContext> {
+    if (!validIdentifier(input.pairingId)) reject("RESOURCE_NOT_FOUND");
+    const pairing = await storeOperation(() =>
+      database.pairing.findUnique({
+        where: { id: input.pairingId },
+        select: { id: true, tournamentId: true },
+      })
+    );
+    if (!pairing) reject("RESOURCE_NOT_FOUND");
+
+    const judge = await requireTournamentJudge({
+      userId: input.userId,
+      tournamentId: pairing.tournamentId,
+    });
+    const assignments = await storeOperation(() =>
+      database.judgeAssignment.findMany({
+        where: {
+          pairingId: pairing.id,
+          judgeId: judge.judgeId,
+        },
+        take: 2,
+        select: {
+          id: true,
+          pairingId: true,
+          judgeId: true,
+          pairing: { select: { tournamentId: true } },
+          judge: { select: { tournamentId: true } },
+        },
+      })
+    );
+    if (assignments.length === 0) reject("FORBIDDEN");
+    if (assignments.length !== 1) reject("AUTHORIZATION_CONFLICT");
+
+    const assignment = assignments[0];
+    if (
+      assignment.pairingId !== pairing.id ||
+      assignment.judgeId !== judge.judgeId ||
+      assignment.pairing.tournamentId !== judge.tournamentId ||
+      assignment.judge.tournamentId !== judge.tournamentId
+    ) {
+      reject("AUTHORIZATION_CONFLICT");
+    }
+
+    return {
+      ...judge,
+      pairingId: pairing.id,
+      assignmentId: assignment.id,
+    };
+  }
+
   async function resolveResourceTournament(
     resource: AuthorizationResource
   ): Promise<string> {
@@ -237,6 +354,24 @@ export function createAuthorizationPolicyService(options: {
           });
           return row?.tournamentId ?? null;
         }
+        case "JUDGE_ASSIGNMENT": {
+          const row = await database.judgeAssignment.findUnique({
+            where: { id: resource.id },
+            select: {
+              pairing: { select: { tournamentId: true } },
+              judge: { select: { tournamentId: true } },
+            },
+          });
+          if (!row) return null;
+          if (
+            !row.pairing?.tournamentId ||
+            !row.judge?.tournamentId ||
+            row.pairing.tournamentId !== row.judge.tournamentId
+          ) {
+            reject("AUTHORIZATION_CONFLICT");
+          }
+          return row.pairing.tournamentId;
+        }
       }
     });
 
@@ -269,6 +404,8 @@ export function createAuthorizationPolicyService(options: {
     requireTournamentRole,
     requireTournamentAdmin,
     requireTournamentParticipant,
+    requireTournamentJudge,
+    requireJudgeAssignmentForPairing,
     resolveResourceTournament,
     requireResourceTournamentAdmin,
   };

@@ -107,6 +107,15 @@ async function makeFixture() {
         roundNumber: 1,
         prosecutionId: "team-a",
         defenseId: "team-a",
+        presidingJudgeName: "Judge A",
+      },
+      {
+        id: "pairing-a-unassigned",
+        tournamentId: "tournament-a",
+        roundNumber: 2,
+        prosecutionId: "team-a",
+        defenseId: "team-a",
+        presidingJudgeName: "Judge A",
       },
       {
         id: "pairing-b",
@@ -136,6 +145,30 @@ async function makeFixture() {
         tournamentId: "tournament-b",
         name: "Judge B",
         accessCode: "legacy-b",
+      },
+    ],
+  });
+  await database.tournamentIdentity.create({
+    data: {
+      id: "judge-identity-a",
+      tournamentId: "tournament-a",
+      type: "JUDGE",
+      claimedByUserId: "judge-a",
+      judgeId: "judge-record-a",
+      claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+    },
+  });
+  await database.judgeAssignment.createMany({
+    data: [
+      {
+        id: "judge-assignment-a",
+        pairingId: "pairing-a",
+        judgeId: "judge-record-a",
+      },
+      {
+        id: "judge-assignment-b",
+        pairingId: "pairing-b",
+        judgeId: "judge-record-b",
       },
     ],
   });
@@ -381,6 +414,239 @@ test("participant identity lookup ambiguity and storage failure are bounded", as
   });
 });
 
+test("judge authorization requires the live JUDGE membership and claimed Judge identity", async () => {
+  await withFixture(async ({ database, policy }) => {
+    assert.deepEqual(
+      await policy.requireTournamentJudge({
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+      }),
+      {
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+        membershipId: "membership-judge-a",
+        identityId: "judge-identity-a",
+        judgeId: "judge-record-a",
+      }
+    );
+
+    for (const userId of ["admin-a", "participant-a", "no-membership"]) {
+      await rejectsWithCode(
+        policy.requireTournamentJudge({
+          userId,
+          tournamentId: "tournament-a",
+        }),
+        "FORBIDDEN"
+      );
+    }
+
+    await database.tournamentMembership.update({
+      where: { id: "membership-judge-a" },
+      data: { role: "PARTICIPANT" },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentJudge({
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentMembership.update({
+      where: { id: "membership-judge-a" },
+      data: { role: "JUDGE" },
+    });
+    await policy.requireTournamentJudge({
+      userId: "judge-a",
+      tournamentId: "tournament-a",
+    });
+    await database.tournamentMembership.delete({
+      where: { id: "membership-judge-a" },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentJudge({
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+test("judge Pairing authority requires a live relational JudgeAssignment", async () => {
+  await withFixture(async ({ database, policy }) => {
+    assert.deepEqual(
+      await policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a",
+      }),
+      {
+        userId: "judge-a",
+        tournamentId: "tournament-a",
+        membershipId: "membership-judge-a",
+        identityId: "judge-identity-a",
+        judgeId: "judge-record-a",
+        pairingId: "pairing-a",
+        assignmentId: "judge-assignment-a",
+      }
+    );
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a-unassigned",
+      }),
+      "FORBIDDEN"
+    );
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-b",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.judgeAssignment.delete({
+      where: { id: "judge-assignment-a" },
+    });
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a",
+      }),
+      "FORBIDDEN"
+    );
+  });
+});
+
+test("judge identity and assignment inconsistencies fail closed without name fallback", async () => {
+  await withFixture(async ({ database, policy }) => {
+    await database.judgeAssignment.create({
+      data: {
+        id: "judge-assignment-cross-tournament",
+        judgeId: "judge-record-a",
+        pairingId: "pairing-b",
+      },
+    });
+    await rejectsWithCode(
+      policy.resolveResourceTournament({
+        type: "JUDGE_ASSIGNMENT",
+        id: "judge-assignment-cross-tournament",
+      }),
+      "AUTHORIZATION_CONFLICT"
+    );
+
+    await database.tournamentIdentity.update({
+      where: { id: "judge-identity-a" },
+      data: { claimedByUserId: null, claimedAt: null },
+    });
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentIdentity.update({
+      where: { id: "judge-identity-a" },
+      data: {
+        claimedByUserId: "admin-a",
+        claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+      },
+    });
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a",
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentIdentity.update({
+      where: { id: "judge-identity-a" },
+      data: {
+        claimedByUserId: "judge-a",
+        claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+        tournamentId: "tournament-b",
+      },
+    });
+    await database.tournamentMembership.create({
+      data: {
+        id: "membership-judge-b-inconsistent",
+        userId: "judge-a",
+        tournamentId: "tournament-b",
+        role: "JUDGE",
+      },
+    });
+    await rejectsWithCode(
+      policy.requireTournamentJudge({
+        userId: "judge-a",
+        tournamentId: "tournament-b",
+      }),
+      "AUTHORIZATION_CONFLICT"
+    );
+  });
+});
+
+test("judge authorization maps corrupt identity and storage failures to bounded errors", async () => {
+  const membership = {
+    id: "membership-judge-a",
+    userId: "judge-a",
+    tournamentId: "tournament-a",
+    role: "JUDGE" as const,
+  };
+  const throwingDelegate = {
+    async findUnique() {
+      return membership;
+    },
+    async findMany() {
+      throw new Error("private identity failure");
+    },
+  };
+  const unavailable = createAuthorizationPolicyService({
+    database: {
+      tournamentMembership: throwingDelegate,
+      tournamentIdentity: throwingDelegate,
+    } as unknown as AuthorizationDatabase,
+  });
+  await rejectsWithCode(
+    unavailable.requireTournamentJudge({
+      userId: "judge-a",
+      tournamentId: "tournament-a",
+    }),
+    "SERVICE_UNAVAILABLE"
+  );
+
+  const corrupt = createAuthorizationPolicyService({
+    database: {
+      tournamentMembership: throwingDelegate,
+      tournamentIdentity: {
+        async findMany() {
+          return [
+            {
+              id: "identity-corrupt",
+              tournamentId: "tournament-a",
+              type: "JUDGE",
+              claimedByUserId: "judge-a",
+              claimedAt: new Date("2030-01-02T03:04:05.000Z"),
+              judgeId: "judge-record-a",
+              teamMemberId: "member-a",
+              judge: { id: "judge-record-a", tournamentId: "tournament-a" },
+            },
+          ];
+        },
+      },
+    } as unknown as AuthorizationDatabase,
+  });
+  await rejectsWithCode(
+    corrupt.requireTournamentJudge({
+      userId: "judge-a",
+      tournamentId: "tournament-a",
+    }),
+    "AUTHORIZATION_CONFLICT"
+  );
+});
+
 test("membership role changes and deletion take effect without a new session", async () => {
   await withFixture(async ({ database, policy }) => {
     await policy.requireTournamentAdmin({
@@ -444,6 +710,10 @@ const resources: Array<{
   {
     a: { type: "JUDGE", id: "judge-record-a" },
     b: { type: "JUDGE", id: "judge-record-b" },
+  },
+  {
+    a: { type: "JUDGE_ASSIGNMENT", id: "judge-assignment-a" },
+    b: { type: "JUDGE_ASSIGNMENT", id: "judge-assignment-b" },
   },
 ];
 
@@ -529,6 +799,7 @@ test("storage and inconsistent relation failures fail closed with bounded errors
     pairing: throwingDelegate,
     ballot: throwingDelegate,
     judge: throwingDelegate,
+    judgeAssignment: throwingDelegate,
   } as unknown as AuthorizationDatabase;
   const failedPolicy = createAuthorizationPolicyService({
     database: failedDatabase,
