@@ -505,6 +505,26 @@ test("judge Pairing authority requires a live relational JudgeAssignment", async
       "FORBIDDEN"
     );
 
+    await database.judgeAssignment.update({
+      where: { id: "judge-assignment-a" },
+      data: { status: "cancelled" },
+    });
+    await rejectsWithCode(
+      policy.requireJudgeAssignmentForPairing({
+        userId: "judge-a",
+        pairingId: "pairing-a",
+      }),
+      "FORBIDDEN"
+    );
+    await database.judgeAssignment.update({
+      where: { id: "judge-assignment-a" },
+      data: { status: "submitted" },
+    });
+    await policy.requireJudgeAssignmentForPairing({
+      userId: "judge-a",
+      pairingId: "pairing-a",
+    });
+
     await database.judgeAssignment.delete({
       where: { id: "judge-assignment-a" },
     });

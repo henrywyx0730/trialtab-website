@@ -13,6 +13,7 @@ import {
   type TournamentParticipantContext,
   type TournamentRoleContext,
 } from "./authorization";
+import { isAuthoritativeJudgeAssignmentStatus } from "./judge-assignment-authority";
 
 export type AuthorizationDatabase = Pick<
   PrismaClient,
@@ -283,6 +284,7 @@ export function createAuthorizationPolicyService(options: {
           id: true,
           pairingId: true,
           judgeId: true,
+          status: true,
           pairing: { select: { tournamentId: true } },
           judge: { select: { tournamentId: true } },
         },
@@ -292,6 +294,9 @@ export function createAuthorizationPolicyService(options: {
     if (assignments.length !== 1) reject("AUTHORIZATION_CONFLICT");
 
     const assignment = assignments[0];
+    if (!isAuthoritativeJudgeAssignmentStatus(assignment.status)) {
+      reject("FORBIDDEN");
+    }
     if (
       assignment.pairingId !== pairing.id ||
       assignment.judgeId !== judge.judgeId ||
