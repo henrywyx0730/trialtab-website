@@ -106,6 +106,7 @@ enum BallotRevisionAction {
   DRAFT_SAVED
   SUBMITTED
   REOPENED
+  REOPENED_SAVED
   CORRECTED
 }
 
