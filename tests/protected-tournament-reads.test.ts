@@ -434,6 +434,91 @@ test("exports contain only the authorized tournament and remain private", () =>
     assertPrivate(standingsResponse);
   }));
 
+test("scoring projections exclude draft and reopened ballots", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.ballot.createMany({
+      data: [
+        {
+          id: "draft-ballot-a",
+          pairingId: "pairing-a",
+          judgeName: "Draft Judge",
+          lifecycleStatus: "DRAFT",
+          submitted: false,
+        },
+        {
+          id: "reopened-ballot-a",
+          pairingId: "pairing-a",
+          judgeName: "Reopened Judge",
+          prosecutionTotal: 100,
+          defenseTotal: 0,
+          winnerTeamId: "team-a1",
+          margin: 100,
+          lifecycleStatus: "REOPENED",
+          submitted: false,
+        },
+        {
+          id: "reopened-championship-ballot-a",
+          pairingId: "championship-a",
+          judgeName: "Reopened Final Judge",
+          prosecutionTotal: 100,
+          defenseTotal: 0,
+          winnerTeamId: "team-a1",
+          margin: 100,
+          lifecycleStatus: "REOPENED",
+          submitted: false,
+        },
+      ],
+    });
+    await database.awardNomination.create({
+      data: {
+        id: "draft-award-a",
+        ballotId: "draft-ballot-a",
+        teamId: "team-a1",
+        studentName: "Draft Student",
+        category: "attorney",
+        side: "P",
+        rank: 1,
+        points: 5,
+      },
+    });
+
+    const standingsResponse = await handlers.getStandings(
+      request("/api/standings?tournamentId=tournament-a", "admin-a")
+    );
+    const standings = (await json(standingsResponse)) as Record<string, unknown>;
+    const alpha = (standings.standings as Array<Record<string, unknown>>).find(
+      (item) => item.teamId === "team-a1"
+    );
+    assert.ok(alpha);
+    assert.equal(alpha.rawWins, 1);
+    assert.equal(alpha.PD, 5);
+
+    const awardsResponse = await handlers.getAwards(
+      request("/api/awards?tournamentId=tournament-a", "admin-a")
+    );
+    const awards = (await json(awardsResponse)) as Array<Record<string, unknown>>;
+    assert.deepEqual(awards.map((award) => award.studentName), ["Student A"]);
+
+    const exportResponse = await handlers.exportBallots(
+      request("/api/export/ballots?tournamentId=tournament-a", "admin-a")
+    );
+    const csv = await exportResponse.text();
+    assert.match(csv, /ballot-a/);
+    assert.doesNotMatch(csv, /draft-ballot-a|reopened-ballot-a/);
+
+    const championshipResponse = await handlers.getChampionship(
+      request("/api/championship?tournamentId=tournament-a", "admin-a")
+    );
+    const championship = (await json(championshipResponse)) as Record<string, unknown>;
+    const championshipBallots = (
+      championship.pairing as Record<string, unknown>
+    ).ballots as Array<Record<string, unknown>>;
+    assert.deepEqual(
+      championshipBallots.map((ballot) => ballot.id),
+      ["championship-ballot-a"]
+    );
+  }));
+
 test("unscoped global lists, wrong roles, and cross-tournament substitutions fail closed", () =>
   fixture(async ({ handlers, request }) => {
     const unscopedBallots = await handlers.listBallots(

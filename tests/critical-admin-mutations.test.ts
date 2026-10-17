@@ -55,10 +55,30 @@ const registerModuleHooks = (
 type Fixture = Awaited<ReturnType<typeof makeFixture>>;
 
 function scores(prosecution = 40, defense = 35) {
-  return [
+  const values: Array<{
+    side: "P" | "D";
+    category: string;
+    slot: number | null;
+    value: number;
+  }> = [
     { side: "P", category: "opening", slot: null, value: prosecution },
     { side: "D", category: "opening", slot: null, value: defense },
+    { side: "P", category: "closing", slot: null, value: 0 },
+    { side: "D", category: "closing", slot: null, value: 0 },
   ];
+  for (let slot = 1; slot <= 2; slot += 1) {
+    values.push(
+      { side: "P", category: "direct_exam", slot, value: 0 },
+      { side: "P", category: "witness_direct", slot, value: 0 },
+      { side: "P", category: "witness_cross", slot, value: 0 },
+      { side: "D", category: "cross_exam", slot, value: 0 },
+      { side: "D", category: "direct_exam", slot, value: 0 },
+      { side: "D", category: "witness_direct", slot, value: 0 },
+      { side: "D", category: "witness_cross", slot, value: 0 },
+      { side: "P", category: "cross_exam", slot, value: 0 }
+    );
+  }
+  return values;
 }
 
 async function makeFixture() {
@@ -170,17 +190,33 @@ async function makeFixture() {
   });
   await database.ballot.createMany({
     data: [
-      { id: "ballot-a", pairingId: "pairing-a", judgeName: "Judge A" },
-      { id: "ballot-b", pairingId: "pairing-b", judgeName: "Judge B" },
+      {
+        id: "ballot-a",
+        pairingId: "pairing-a",
+        judgeName: "Judge A",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+      },
+      {
+        id: "ballot-b",
+        pairingId: "pairing-b",
+        judgeName: "Judge B",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+      },
       {
         id: "championship-ballot-a",
         pairingId: "championship-a",
         judgeName: "Final Judge A",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
       },
       {
         id: "championship-ballot-b",
         pairingId: "championship-b",
         judgeName: "Final Judge B",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
       },
     ],
   });
@@ -503,41 +539,58 @@ test("ADMIN mutations preserve team, pairing, All Loss, and TeamMember behavior"
 test("ADMIN ballot mutations preserve scoring and atomically replace child rows", () =>
   fixture(async ({ database, handlers, request }) => {
     const createdResponse = await handlers.createBallot(
-      request({ method: "POST", path: "/api/ballots", userId: "admin-a", body: { pairingId: "pairing-a", judgeName: "Paper Judge", scores: scores(41, 37), awardNominations: [{ category: "attorney", side: "P", rank: 1, studentName: "Student" }] } })
+      request({ method: "POST", path: "/api/ballots", userId: "admin-a", body: { pairingId: "pairing-a", judgeName: "Paper Judge", scores: scores(9, 7), awardNominations: [{ category: "attorney", side: "P", rank: 1, studentName: "Student" }] } })
     );
     assert.equal(createdResponse.status, 200);
     const created = (await body(createdResponse)) as { id: string };
     const stored = await database.ballot.findUniqueOrThrow({ where: { id: created.id }, include: { scores: true, awardNominations: true } });
-    assert.equal(stored.prosecutionTotal, 41);
-    assert.equal(stored.defenseTotal, 37);
+    assert.equal(stored.prosecutionTotal, 9);
+    assert.equal(stored.defenseTotal, 7);
     assert.equal(stored.winnerTeamId, "team-a1");
     assert.equal(stored.provenance, "ADMIN_PAPER");
     assert.equal(stored.lifecycleStatus, "SUBMITTED");
     assert.equal(stored.submitted, true);
     assert.equal(stored.judgeAssignmentId, null);
     assert.equal(stored.awardNominations[0].points, 5);
+    assert.equal(
+      await database.ballotRevision.count({ where: { ballotId: created.id } }),
+      1
+    );
+
+    const unaudited = await handlers.updateBallot(
+      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: created.id, judgeName: "Unaudited", scores: scores(6, 8), awardNominations: [] } })
+    );
+    assert.equal(unaudited.status, 400);
 
     const updated = await handlers.updateBallot(
-      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: created.id, judgeName: "Corrected", scores: scores(33, 38), awardNominations: [] } })
+      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: created.id, expectedRevisionNumber: 1, reason: "Corrected from the signed paper ballot", judgeName: "Corrected", scores: scores(6, 8), awardNominations: [] } })
     );
     assert.equal(updated.status, 200);
     const corrected = await database.ballot.findUniqueOrThrow({ where: { id: created.id }, include: { scores: true, awardNominations: true } });
     assert.equal(corrected.winnerTeamId, "team-a2");
     assert.equal(corrected.provenance, "ADMIN_PAPER");
     assert.equal(corrected.lifecycleStatus, "SUBMITTED");
-    assert.equal(corrected.scores.length, 2);
+    assert.equal(corrected.scores.length, 20);
     assert.equal(corrected.awardNominations.length, 0);
-    assert.equal((await handlers.deleteBallot(request({ method: "DELETE", path: `/api/ballots?id=${created.id}`, userId: "admin-a" }))).status, 200);
-    assert.equal(await database.ballot.count({ where: { id: created.id } }), 0);
+    const correction = await database.ballotRevision.findFirstOrThrow({
+      where: { ballotId: created.id, action: "CORRECTED" },
+    });
+    assert.equal(correction.revisionNumber, 2);
+    assert.equal(correction.reason, "Corrected from the signed paper ballot");
+    const correctionSnapshot = JSON.parse(correction.snapshotJson);
+    assert.equal(correctionSnapshot.before.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(correctionSnapshot.after.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal((await handlers.deleteBallot(request({ method: "DELETE", path: `/api/ballots?id=${created.id}`, userId: "admin-a" }))).status, 409);
+    assert.equal(await database.ballot.count({ where: { id: created.id } }), 1);
   }));
 
-test("ballot child replacement rolls back when the write fails", () =>
+test("invalid ADMIN correction leaves existing ballot children unchanged", () =>
   fixture(async ({ database, handlers, request }) => {
     const before = await database.score.findMany({ where: { ballotId: "ballot-a" } });
     const response = await handlers.updateBallot(
-      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: "ballot-a", judgeName: "Broken", scores: scores(1e100, 1) } })
+      request({ method: "PATCH", path: "/api/ballots", userId: "admin-a", body: { ballotId: "ballot-a", expectedRevisionNumber: 0, reason: "Invalid score must not persist", judgeName: "Broken", scores: scores(1e100, 1) } })
     );
-    assert.equal(response.status, 503);
+    assert.equal(response.status, 400);
     assert.deepEqual(await database.score.findMany({ where: { ballotId: "ballot-a" } }), before);
     assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })).judgeName, "Judge A");
   }));
@@ -573,7 +626,7 @@ test("durable Ballot revisions prevent destructive ADMIN deletion", () =>
       })
     );
 
-    assert.equal(response.status, 503);
+    assert.equal(response.status, 409);
     assert.equal(await database.ballot.count({ where: { id: "ballot-a" } }), 1);
     assert.deepEqual(
       await database.score.findMany({ where: { ballotId: "ballot-a" } }),
@@ -594,14 +647,15 @@ test("ADMIN championship mutations remain scoped and return current championship
     );
     assert.equal(configured.status, 200);
     const saved = await handlers.saveChampionshipBallot(
-      request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "New Final Judge", scores: scores(50, 45) } })
+      request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "New Final Judge", scores: scores(10, 9) } })
     );
     assert.equal(saved.status, 200);
     const newBallot = await database.ballot.findFirstOrThrow({ where: { pairingId: "championship-a", judgeName: "New Final Judge" } });
     assert.equal(newBallot.provenance, "ADMIN_PAPER");
     assert.equal(newBallot.lifecycleStatus, "SUBMITTED");
-    assert.equal((await handlers.deleteChampionshipBallot(request({ method: "DELETE", path: `/api/championship?ballotId=${newBallot.id}`, userId: "admin-a" }))).status, 200);
-    assert.equal(await database.ballot.count({ where: { id: newBallot.id } }), 0);
+    assert.equal(await database.ballotRevision.count({ where: { ballotId: newBallot.id } }), 1);
+    assert.equal((await handlers.deleteChampionshipBallot(request({ method: "DELETE", path: `/api/championship?ballotId=${newBallot.id}`, userId: "admin-a" }))).status, 409);
+    assert.equal(await database.ballot.count({ where: { id: newBallot.id } }), 1);
   }));
 
 test("live membership changes take effect on the next mutation without logout", () =>

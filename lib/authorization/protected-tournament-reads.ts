@@ -161,6 +161,7 @@ export function createProtectedTournamentReadHandlers(options: {
             defenseAllLossPenalty: true,
             isChampionship: true,
             ballots: {
+              where: { submitted: true, lifecycleStatus: "SUBMITTED" },
               select: {
                 id: true,
                 submitted: true,
@@ -486,7 +487,11 @@ export function createProtectedTournamentReadHandlers(options: {
         }),
       ]);
       const ballots = await database.ballot.findMany({
-        where: { pairingId: { in: pairings.map(({ id }) => id) } },
+        where: {
+          pairingId: { in: pairings.map(({ id }) => id) },
+          submitted: true,
+          lifecycleStatus: "SUBMITTED",
+        },
         select: {
           awardNominations: {
             select: {
@@ -561,6 +566,7 @@ export function createProtectedTournamentReadHandlers(options: {
           prosecutionId: true,
           defenseId: true,
           ballots: {
+            where: { submitted: true, lifecycleStatus: "SUBMITTED" },
             select: {
               id: true,
               judgeName: true,
@@ -691,6 +697,7 @@ export function createProtectedTournamentReadHandlers(options: {
             prosecutionId: true,
             defenseId: true,
             ballots: {
+              where: { submitted: true, lifecycleStatus: "SUBMITTED" },
               select: {
                 id: true,
                 judgeName: true,

@@ -9,7 +9,7 @@ const teams = [
   { id: "team-3", teamNumber: "3", name: "Three" },
 ];
 
-test("legacy standings preserve the current golden output", () => {
+test("legacy standings preserve submitted scoring while excluding unsubmitted ballots", () => {
   const standings = calculateLegacyV1Standings(teams, [
     {
       prosecutionId: "team-2",
@@ -33,20 +33,6 @@ test("legacy standings preserve the current golden output", () => {
 
   assert.deepEqual(standings, [
     {
-      teamId: "team-2",
-      teamNumber: "2",
-      teamName: "Two",
-      W: 0.5,
-      rankingWins: 0.5,
-      rawWins: 1.5,
-      rawLosses: 0,
-      allLossPenaltyCount: 1,
-      CS: 0.5,
-      PD: 5,
-      S: 55.4,
-      opponents: ["team-10"],
-    },
-    {
       teamId: "team-3",
       teamNumber: "3",
       teamName: "Three",
@@ -61,17 +47,31 @@ test("legacy standings preserve the current golden output", () => {
       opponents: [],
     },
     {
+      teamId: "team-2",
+      teamNumber: "2",
+      teamName: "Two",
+      W: -0.5,
+      rankingWins: -0.5,
+      rawWins: 0.5,
+      rawLosses: 0,
+      allLossPenaltyCount: 1,
+      CS: 0.5,
+      PD: 0,
+      S: -45,
+      opponents: ["team-10"],
+    },
+    {
       teamId: "team-10",
       teamNumber: "10",
       teamName: "Ten",
       W: -0.5,
       rankingWins: -0.5,
       rawWins: 0.5,
-      rawLosses: 1,
+      rawLosses: 0,
       allLossPenaltyCount: 1,
-      CS: 1.5,
-      PD: -5,
-      S: -35.4,
+      CS: 0.5,
+      PD: 0,
+      S: -45,
       opponents: ["team-2"],
     },
   ]);

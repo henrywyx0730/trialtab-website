@@ -68,10 +68,11 @@ function v2(teams: Team[], pairings: Pairing[]) {
   return calculateStandings("opponent_adjusted_v2", teams, pairings).standings;
 }
 
-function standing(
-  standings: ReturnType<typeof v2>,
-  teamId: string
-) {
+function legacy(teams: Team[], pairings: Pairing[]) {
+  return calculateStandings("legacy_v1", teams, pairings).standings;
+}
+
+function standing<T extends { teamId: string }>(standings: T[], teamId: string) {
   const value = standings.find((item) => item.teamId === teamId);
   assert.ok(value, `missing standing for ${teamId}`);
   return value;
@@ -110,6 +111,16 @@ test("v2 ignores unsubmitted ballots completely", () => {
   assert.equal(standing(standings, "A").rawLosses, 0);
   assert.equal(standing(standings, "A").PD, 0);
   assert.equal(standing(standings, "A").OAP, 0);
+});
+
+test("legacy v1 ignores unsubmitted ballots completely", () => {
+  const standings = legacy([team("A", "1"), team("B", "2")], [
+    pairing("ab", "A", "B", [ballot("draft", 100, 0, false)]),
+  ]);
+
+  assert.equal(standing(standings, "A").rawWins, 0);
+  assert.equal(standing(standings, "A").rawLosses, 0);
+  assert.equal(standing(standings, "A").PD, 0);
 });
 
 test("v2 rejects submitted ballots with missing totals and identifies the ballot", () => {

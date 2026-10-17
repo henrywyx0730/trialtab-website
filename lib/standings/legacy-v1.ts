@@ -67,6 +67,8 @@ export function calculateLegacyV1Standings(
     }
 
     for (const ballot of pairing.ballots) {
+      if (ballot.submitted !== true) continue;
+
       const pTotal = ballot.prosecutionTotal ?? 0;
       const dTotal = ballot.defenseTotal ?? 0;
       const pMargin = pTotal - dTotal;

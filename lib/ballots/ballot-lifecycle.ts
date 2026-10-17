@@ -1,0 +1,804 @@
+import type { Prisma, PrismaClient } from "@/app/generated/prisma/client";
+
+import { AuthorizationError } from "@/lib/authorization/authorization";
+import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
+
+export type BallotScoreInput = Readonly<{
+  side: "P" | "D";
+  category: string;
+  slot: number | null;
+  value: number;
+  comment?: string | null;
+}>;
+
+export type BallotAwardInput = Readonly<{
+  category: "attorney" | "witness";
+  side: "P" | "D";
+  rank: number;
+  studentName: string;
+}>;
+
+type BallotContentInput = Readonly<{
+  judgeName: string;
+  scores: readonly BallotScoreInput[];
+  awardNominations: readonly BallotAwardInput[];
+  generalComments?: string | null;
+}>;
+
+type ExpectedRevision = Readonly<{ expectedRevisionNumber: number }>;
+
+export type BallotLifecycleErrorCode =
+  | "INVALID_INPUT"
+  | "INVALID_SCORING"
+  | "REASON_REQUIRED"
+  | "BALLOT_NOT_FOUND"
+  | "FORBIDDEN"
+  | "INVALID_TRANSITION"
+  | "CONCURRENT_MODIFICATION"
+  | "COMMITTED_HISTORY"
+  | "SERVICE_UNAVAILABLE";
+
+const messages: Record<BallotLifecycleErrorCode, string> = {
+  INVALID_INPUT: "The ballot input is invalid.",
+  INVALID_SCORING: "The ballot scoring structure is invalid.",
+  REASON_REQUIRED: "A correction reason is required.",
+  BALLOT_NOT_FOUND: "The ballot is unavailable.",
+  FORBIDDEN: "The ballot operation is not permitted.",
+  INVALID_TRANSITION: "The ballot lifecycle transition is not permitted.",
+  CONCURRENT_MODIFICATION: "The ballot changed during this operation.",
+  COMMITTED_HISTORY: "Committed ballot history cannot be deleted.",
+  SERVICE_UNAVAILABLE: "The ballot service is unavailable.",
+};
+
+export class BallotLifecycleError extends Error {
+  constructor(readonly code: BallotLifecycleErrorCode) {
+    super(messages[code]);
+    this.name = "BallotLifecycleError";
+  }
+}
+
+function reject(code: BallotLifecycleErrorCode): never {
+  throw new BallotLifecycleError(code);
+}
+
+function translateAuthorizationError(error: AuthorizationError): never {
+  switch (error.code) {
+    case "FORBIDDEN":
+      reject("FORBIDDEN");
+    case "RESOURCE_NOT_FOUND":
+      reject("BALLOT_NOT_FOUND");
+    case "AUTHENTICATION_REQUIRED":
+      reject("FORBIDDEN");
+    case "AUTHORIZATION_CONFLICT":
+      reject("FORBIDDEN");
+    case "SERVICE_UNAVAILABLE":
+      reject("SERVICE_UNAVAILABLE");
+  }
+}
+
+function translateStoreError(error: unknown): never {
+  if (error instanceof BallotLifecycleError) throw error;
+  if (error instanceof AuthorizationError) translateAuthorizationError(error);
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String(error.code)
+      : "";
+  const message = error instanceof Error ? error.message : "";
+  if (
+    code === "P2002" ||
+    /unique constraint|database is locked|write conflict/i.test(message)
+  ) {
+    reject("CONCURRENT_MODIFICATION");
+  }
+  reject("SERVICE_UNAVAILABLE");
+}
+
+function requireIdentifier(value: string) {
+  if (typeof value !== "string" || value.length === 0) reject("INVALID_INPUT");
+  return value;
+}
+
+function requireJudgeName(value: string) {
+  const judgeName = typeof value === "string" ? value.trim() : "";
+  if (!judgeName) reject("INVALID_INPUT");
+  return judgeName;
+}
+
+function requireReason(value: string) {
+  const reason = typeof value === "string" ? value.trim() : "";
+  if (!reason) reject("REASON_REQUIRED");
+  return reason;
+}
+
+function requireExpectedRevision(value: number) {
+  if (!Number.isSafeInteger(value) || value < 0) reject("INVALID_INPUT");
+  return value;
+}
+
+function witnessCount(format: string) {
+  if (format === "4v4") return 2;
+  if (format === "6v6") return 3;
+  reject("INVALID_SCORING");
+}
+
+function scoreKey(score: Pick<BallotScoreInput, "side" | "category" | "slot">) {
+  return `${score.side}:${score.category}:${score.slot ?? "none"}`;
+}
+
+function expectedScoreKeys(format: string) {
+  const keys = new Set<string>();
+  for (const side of ["P", "D"] as const) {
+    keys.add(scoreKey({ side, category: "opening", slot: null }));
+    keys.add(scoreKey({ side, category: "closing", slot: null }));
+  }
+  for (let slot = 1; slot <= witnessCount(format); slot += 1) {
+    for (const side of ["P", "D"] as const) {
+      for (const category of [
+        "direct_exam",
+        "witness_direct",
+        "witness_cross",
+        "cross_exam",
+      ]) {
+        keys.add(scoreKey({ side, category, slot }));
+      }
+    }
+  }
+  return keys;
+}
+
+function normalizeScores(
+  values: readonly BallotScoreInput[],
+  format: string,
+  requireComplete: boolean
+) {
+  if (!Array.isArray(values)) reject("INVALID_SCORING");
+  const expected = expectedScoreKeys(format);
+  const seen = new Set<string>();
+  const scores = values.map((value) => {
+    if (
+      !value ||
+      (value.side !== "P" && value.side !== "D") ||
+      typeof value.category !== "string" ||
+      (value.slot !== null && !Number.isSafeInteger(value.slot)) ||
+      !Number.isSafeInteger(value.value) ||
+      value.value < 0 ||
+      value.value > 10 ||
+      (value.comment !== undefined &&
+        value.comment !== null &&
+        typeof value.comment !== "string")
+    ) {
+      reject("INVALID_SCORING");
+    }
+    const key = scoreKey(value);
+    if (!expected.has(key) || seen.has(key)) reject("INVALID_SCORING");
+    seen.add(key);
+    return {
+      side: value.side,
+      category: value.category,
+      slot: value.slot,
+      value: value.value,
+      comment: value.comment?.trim() || null,
+    };
+  });
+  if (requireComplete && seen.size !== expected.size) {
+    reject("INVALID_SCORING");
+  }
+  return scores;
+}
+
+function normalizeAwards(values: readonly BallotAwardInput[]) {
+  if (!Array.isArray(values)) reject("INVALID_INPUT");
+  return values.map((value) => {
+    const studentName =
+      value && typeof value.studentName === "string"
+        ? value.studentName.trim()
+        : "";
+    if (
+      !studentName ||
+      (value.category !== "attorney" && value.category !== "witness") ||
+      (value.side !== "P" && value.side !== "D") ||
+      !Number.isSafeInteger(value.rank) ||
+      value.rank < 1 ||
+      value.rank > 4
+    ) {
+      reject("INVALID_INPUT");
+    }
+    return { ...value, studentName };
+  });
+}
+
+function rankPoints(rank: number) {
+  return rank >= 1 && rank <= 4 ? 5 - rank : 0;
+}
+
+function calculateFacts(
+  pairing: { prosecutionId: string; defenseId: string },
+  scores: ReturnType<typeof normalizeScores>
+) {
+  const prosecutionTotal = scores
+    .filter(({ side }) => side === "P")
+    .reduce((total, score) => total + score.value, 0);
+  const defenseTotal = scores
+    .filter(({ side }) => side === "D")
+    .reduce((total, score) => total + score.value, 0);
+  const winnerSide =
+    prosecutionTotal > defenseTotal
+      ? "P"
+      : defenseTotal > prosecutionTotal
+        ? "D"
+        : null;
+  return {
+    prosecutionTotal,
+    defenseTotal,
+    winnerSide,
+    winnerTeamId:
+      winnerSide === "P"
+        ? pairing.prosecutionId
+        : winnerSide === "D"
+          ? pairing.defenseId
+          : null,
+    margin: Math.abs(prosecutionTotal - defenseTotal),
+  } as const;
+}
+
+function awardCreates(
+  awards: ReturnType<typeof normalizeAwards>,
+  pairing: { prosecutionId: string; defenseId: string },
+  winnerSide: "P" | "D" | null
+) {
+  return awards.map((award) => ({
+    teamId: award.side === "P" ? pairing.prosecutionId : pairing.defenseId,
+    studentName: award.studentName,
+    category: award.category,
+    side: award.side,
+    rank: award.rank,
+    points: rankPoints(award.rank) + (award.side === winnerSide ? 1 : 0),
+  }));
+}
+
+const ballotStateInclude = {
+  pairing: {
+    select: {
+      id: true,
+      tournamentId: true,
+      prosecutionId: true,
+      defenseId: true,
+      tournament: { select: { format: true } },
+    },
+  },
+  scores: { orderBy: [{ side: "asc" }, { category: "asc" }, { slot: "asc" }, { id: "asc" }] },
+  awardNominations: {
+    orderBy: [{ category: "asc" }, { rank: "asc" }, { id: "asc" }],
+  },
+} satisfies Prisma.BallotInclude;
+
+type BallotState = Prisma.BallotGetPayload<{ include: typeof ballotStateInclude }>;
+
+function snapshot(state: BallotState) {
+  return {
+    ballot: {
+      id: state.id,
+      pairingId: state.pairingId,
+      judgeAssignmentId: state.judgeAssignmentId,
+      judgeName: state.judgeName,
+      prosecutionTotal: state.prosecutionTotal,
+      defenseTotal: state.defenseTotal,
+      winnerTeamId: state.winnerTeamId,
+      margin: state.margin,
+      generalComments: state.generalComments,
+      provenance: state.provenance,
+      lifecycleStatus: state.lifecycleStatus,
+      submitted: state.submitted,
+      createdAt: state.createdAt.toISOString(),
+    },
+    scores: state.scores.map((score) => ({
+      side: score.side,
+      category: score.category,
+      slot: score.slot,
+      value: score.value,
+      comment: score.comment,
+    })),
+    awardNominations: state.awardNominations.map((award) => ({
+      teamId: award.teamId,
+      studentName: award.studentName,
+      category: award.category,
+      side: award.side,
+      rank: award.rank,
+      points: award.points,
+    })),
+  };
+}
+
+async function loadBallot(database: Prisma.TransactionClient, ballotId: string) {
+  const ballot = await database.ballot.findUnique({
+    where: { id: ballotId },
+    include: ballotStateInclude,
+  });
+  if (!ballot) reject("BALLOT_NOT_FOUND");
+  return ballot;
+}
+
+async function requireRevision(
+  database: Prisma.TransactionClient,
+  ballotId: string,
+  expectedRevisionNumber: number
+) {
+  const latest = await database.ballotRevision.findFirst({
+    where: { ballotId },
+    orderBy: { revisionNumber: "desc" },
+    select: { revisionNumber: true },
+  });
+  const currentRevisionNumber = latest?.revisionNumber ?? 0;
+  if (currentRevisionNumber !== requireExpectedRevision(expectedRevisionNumber)) {
+    reject("CONCURRENT_MODIFICATION");
+  }
+  return currentRevisionNumber + 1;
+}
+
+async function createRevision(
+  database: Prisma.TransactionClient,
+  input: {
+    ballotId: string;
+    revisionNumber: number;
+    actorUserId: string;
+    actorRole: "ADMIN" | "JUDGE";
+    action: "DRAFT_SAVED" | "SUBMITTED" | "REOPENED" | "REOPENED_SAVED" | "CORRECTED";
+    lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED";
+    reason?: string | null;
+    value: unknown;
+  }
+) {
+  return database.ballotRevision.create({
+    data: {
+      ballotId: input.ballotId,
+      revisionNumber: input.revisionNumber,
+      actorUserId: input.actorUserId,
+      actorRole: input.actorRole,
+      action: input.action,
+      lifecycleStatus: input.lifecycleStatus,
+      reason: input.reason ?? null,
+      snapshotVersion: 1,
+      snapshotJson: JSON.stringify(input.value),
+    },
+  });
+}
+
+async function replaceContent(
+  database: Prisma.TransactionClient,
+  ballot: BallotState,
+  content: BallotContentInput,
+  lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED",
+  requireComplete: boolean
+) {
+  const judgeName = requireJudgeName(content.judgeName);
+  const scores = normalizeScores(
+    content.scores,
+    ballot.pairing.tournament.format,
+    requireComplete
+  );
+  const awards = normalizeAwards(content.awardNominations);
+  const facts = calculateFacts(ballot.pairing, scores);
+  await database.score.deleteMany({ where: { ballotId: ballot.id } });
+  await database.awardNomination.deleteMany({ where: { ballotId: ballot.id } });
+  await database.ballot.update({
+    where: { id: ballot.id },
+    data: {
+      judgeName,
+      prosecutionTotal: requireComplete ? facts.prosecutionTotal : null,
+      defenseTotal: requireComplete ? facts.defenseTotal : null,
+      winnerTeamId: requireComplete ? facts.winnerTeamId : null,
+      margin: requireComplete ? facts.margin : null,
+      generalComments: content.generalComments?.trim() || null,
+      lifecycleStatus,
+      submitted: lifecycleStatus === "SUBMITTED",
+      scores: { createMany: { data: scores } },
+      awardNominations:
+        awards.length > 0
+          ? {
+              createMany: {
+                data: awardCreates(awards, ballot.pairing, facts.winnerSide),
+              },
+            }
+          : undefined,
+    },
+  });
+  return loadBallot(database, ballot.id);
+}
+
+function createTransactionOperations(database: Prisma.TransactionClient) {
+  const policy = createAuthorizationPolicyService({ database });
+
+  async function requireAdminForBallot(userId: string, ballotId: string) {
+    try {
+      await policy.requireResourceTournamentAdmin({
+        userId: requireIdentifier(userId),
+        resource: { type: "BALLOT", id: requireIdentifier(ballotId) },
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) translateAuthorizationError(error);
+      throw error;
+    }
+  }
+
+  async function requireAdminForPairing(userId: string, pairingId: string) {
+    try {
+      await policy.requireResourceTournamentAdmin({
+        userId: requireIdentifier(userId),
+        resource: { type: "PAIRING", id: requireIdentifier(pairingId) },
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) translateAuthorizationError(error);
+      throw error;
+    }
+  }
+
+  async function requireJudgeOwnership(userId: string, ballot: BallotState) {
+    let authority;
+    try {
+      authority = await policy.requireJudgeAssignmentForPairing({
+        userId: requireIdentifier(userId),
+        pairingId: ballot.pairingId,
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) translateAuthorizationError(error);
+      throw error;
+    }
+    if (
+      ballot.provenance !== "JUDGE_ONLINE" ||
+      !ballot.judgeAssignmentId ||
+      authority.assignmentId !== ballot.judgeAssignmentId
+    ) {
+      reject("BALLOT_NOT_FOUND");
+    }
+    return authority;
+  }
+
+  async function createJudgeDraft(input: {
+    userId: string;
+    pairingId: string;
+  } & BallotContentInput) {
+    let authority;
+    try {
+      authority = await policy.requireJudgeAssignmentForPairing({
+        userId: requireIdentifier(input.userId),
+        pairingId: requireIdentifier(input.pairingId),
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) translateAuthorizationError(error);
+      throw error;
+    }
+    const pairing = await database.pairing.findUnique({
+      where: { id: input.pairingId },
+      select: {
+        id: true,
+        prosecutionId: true,
+        defenseId: true,
+        tournament: { select: { format: true } },
+      },
+    });
+    if (!pairing) reject("BALLOT_NOT_FOUND");
+    const scores = normalizeScores(input.scores, pairing.tournament.format, false);
+    const awards = normalizeAwards(input.awardNominations);
+    const created = await database.ballot.create({
+      data: {
+        pairingId: input.pairingId,
+        judgeAssignmentId: authority.assignmentId,
+        judgeName: requireJudgeName(input.judgeName),
+        provenance: "JUDGE_ONLINE",
+        lifecycleStatus: "DRAFT",
+        submitted: false,
+        generalComments: input.generalComments?.trim() || null,
+        scores: { createMany: { data: scores } },
+        awardNominations:
+          awards.length > 0
+            ? {
+                createMany: {
+                  data: awardCreates(awards, pairing, null),
+                },
+              }
+            : undefined,
+      },
+    });
+    const state = await loadBallot(database, created.id);
+    const revision = await createRevision(database, {
+      ballotId: state.id,
+      revisionNumber: 1,
+      actorUserId: input.userId,
+      actorRole: "JUDGE",
+      action: "DRAFT_SAVED",
+      lifecycleStatus: "DRAFT",
+      value: snapshot(state),
+    });
+    return { ballot: state, revision };
+  }
+
+  async function saveJudgeBallot(input: {
+    userId: string;
+    ballotId: string;
+  } & ExpectedRevision & BallotContentInput) {
+    const ballot = await loadBallot(database, requireIdentifier(input.ballotId));
+    await requireJudgeOwnership(input.userId, ballot);
+    if (ballot.lifecycleStatus === "SUBMITTED") reject("INVALID_TRANSITION");
+    const revisionNumber = await requireRevision(
+      database,
+      ballot.id,
+      input.expectedRevisionNumber
+    );
+    const updated = await replaceContent(
+      database,
+      ballot,
+      input,
+      ballot.lifecycleStatus,
+      false
+    );
+    const action =
+      ballot.lifecycleStatus === "REOPENED" ? "REOPENED_SAVED" : "DRAFT_SAVED";
+    const revision = await createRevision(database, {
+      ballotId: ballot.id,
+      revisionNumber,
+      actorUserId: input.userId,
+      actorRole: "JUDGE",
+      action,
+      lifecycleStatus: ballot.lifecycleStatus,
+      value: snapshot(updated),
+    });
+    return { ballot: updated, revision };
+  }
+
+  async function submitJudgeBallot(input: {
+    userId: string;
+    ballotId: string;
+  } & ExpectedRevision & BallotContentInput) {
+    const ballot = await loadBallot(database, requireIdentifier(input.ballotId));
+    const authority = await requireJudgeOwnership(input.userId, ballot);
+    if (ballot.lifecycleStatus === "SUBMITTED") reject("INVALID_TRANSITION");
+    const revisionNumber = await requireRevision(
+      database,
+      ballot.id,
+      input.expectedRevisionNumber
+    );
+    const updated = await replaceContent(
+      database,
+      ballot,
+      input,
+      "SUBMITTED",
+      true
+    );
+    await database.judgeAssignment.update({
+      where: { id: authority.assignmentId },
+      data: { status: "submitted" },
+    });
+    const revision = await createRevision(database, {
+      ballotId: ballot.id,
+      revisionNumber,
+      actorUserId: input.userId,
+      actorRole: "JUDGE",
+      action: "SUBMITTED",
+      lifecycleStatus: "SUBMITTED",
+      value: snapshot(updated),
+    });
+    return { ballot: updated, revision };
+  }
+
+  async function createAdminPaperBallot(input: {
+    userId: string;
+    pairingId: string;
+  } & BallotContentInput) {
+    await requireAdminForPairing(input.userId, input.pairingId);
+    const pairing = await database.pairing.findUnique({
+      where: { id: input.pairingId },
+      select: {
+        id: true,
+        prosecutionId: true,
+        defenseId: true,
+        tournament: { select: { format: true } },
+      },
+    });
+    if (!pairing) reject("BALLOT_NOT_FOUND");
+    const scores = normalizeScores(input.scores, pairing.tournament.format, true);
+    const awards = normalizeAwards(input.awardNominations);
+    const facts = calculateFacts(pairing, scores);
+    const created = await database.ballot.create({
+      data: {
+        pairingId: pairing.id,
+        judgeName: requireJudgeName(input.judgeName),
+        prosecutionTotal: facts.prosecutionTotal,
+        defenseTotal: facts.defenseTotal,
+        winnerTeamId: facts.winnerTeamId,
+        margin: facts.margin,
+        generalComments: input.generalComments?.trim() || null,
+        provenance: "ADMIN_PAPER",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+        scores: { createMany: { data: scores } },
+        awardNominations:
+          awards.length > 0
+            ? {
+                createMany: {
+                  data: awardCreates(awards, pairing, facts.winnerSide),
+                },
+              }
+            : undefined,
+      },
+    });
+    const state = await loadBallot(database, created.id);
+    const revision = await createRevision(database, {
+      ballotId: state.id,
+      revisionNumber: 1,
+      actorUserId: input.userId,
+      actorRole: "ADMIN",
+      action: "SUBMITTED",
+      lifecycleStatus: "SUBMITTED",
+      value: snapshot(state),
+    });
+    return { ballot: state, revision };
+  }
+
+  async function reopenSubmittedBallotAsAdmin(input: {
+    userId: string;
+    ballotId: string;
+    reason: string;
+  } & ExpectedRevision) {
+    await requireAdminForBallot(input.userId, input.ballotId);
+    const reason = requireReason(input.reason);
+    const ballot = await loadBallot(database, input.ballotId);
+    if (ballot.lifecycleStatus !== "SUBMITTED" || !ballot.submitted) {
+      reject("INVALID_TRANSITION");
+    }
+    if (ballot.provenance !== "JUDGE_ONLINE" || !ballot.judgeAssignmentId) {
+      reject("INVALID_TRANSITION");
+    }
+    const assignment = await database.judgeAssignment.findUnique({
+      where: { id: ballot.judgeAssignmentId },
+      select: { pairingId: true, status: true },
+    });
+    if (
+      !assignment ||
+      assignment.pairingId !== ballot.pairingId ||
+      assignment.status !== "submitted"
+    ) {
+      reject("INVALID_TRANSITION");
+    }
+    const revisionNumber = await requireRevision(
+      database,
+      ballot.id,
+      input.expectedRevisionNumber
+    );
+    const before = snapshot(ballot);
+    await database.ballot.update({
+      where: { id: ballot.id },
+      data: { lifecycleStatus: "REOPENED", submitted: false },
+    });
+    await database.judgeAssignment.update({
+      where: { id: ballot.judgeAssignmentId },
+      data: { status: "assigned" },
+    });
+    const updated = await loadBallot(database, ballot.id);
+    const revision = await createRevision(database, {
+      ballotId: ballot.id,
+      revisionNumber,
+      actorUserId: input.userId,
+      actorRole: "ADMIN",
+      action: "REOPENED",
+      lifecycleStatus: "REOPENED",
+      reason,
+      value: { before, after: snapshot(updated) },
+    });
+    return { ballot: updated, revision };
+  }
+
+  async function correctSubmittedBallotAsAdmin(input: {
+    userId: string;
+    ballotId: string;
+    reason: string;
+  } & ExpectedRevision & BallotContentInput) {
+    await requireAdminForBallot(input.userId, input.ballotId);
+    const reason = requireReason(input.reason);
+    const ballot = await loadBallot(database, input.ballotId);
+    if (ballot.lifecycleStatus !== "SUBMITTED" || !ballot.submitted) {
+      reject("INVALID_TRANSITION");
+    }
+    const revisionNumber = await requireRevision(
+      database,
+      ballot.id,
+      input.expectedRevisionNumber
+    );
+    const before = snapshot(ballot);
+    const updated = await replaceContent(
+      database,
+      ballot,
+      input,
+      "SUBMITTED",
+      true
+    );
+    const revision = await createRevision(database, {
+      ballotId: ballot.id,
+      revisionNumber,
+      actorUserId: input.userId,
+      actorRole: "ADMIN",
+      action: "CORRECTED",
+      lifecycleStatus: "SUBMITTED",
+      reason,
+      value: { before, after: snapshot(updated) },
+    });
+    return { ballot: updated, revision };
+  }
+
+  async function deleteBallotAsAdmin(input: {
+    userId: string;
+    ballotId: string;
+  }) {
+    await requireAdminForBallot(input.userId, input.ballotId);
+    const ballot = await loadBallot(database, input.ballotId);
+    const revisionCount = await database.ballotRevision.count({
+      where: { ballotId: ballot.id },
+    });
+    if (
+      revisionCount > 0 ||
+      ballot.submitted ||
+      ballot.lifecycleStatus !== "DRAFT"
+    ) {
+      reject("COMMITTED_HISTORY");
+    }
+    await database.score.deleteMany({ where: { ballotId: ballot.id } });
+    await database.awardNomination.deleteMany({ where: { ballotId: ballot.id } });
+    await database.ballot.delete({ where: { id: ballot.id } });
+    return { id: ballot.id, tournamentId: ballot.pairing.tournamentId };
+  }
+
+  return {
+    createJudgeDraft,
+    saveJudgeBallot,
+    submitJudgeBallot,
+    createAdminPaperBallot,
+    reopenSubmittedBallotAsAdmin,
+    correctSubmittedBallotAsAdmin,
+    deleteBallotAsAdmin,
+  };
+}
+
+export function createBallotLifecycleTransactionService(input: {
+  database: Prisma.TransactionClient;
+}) {
+  return createTransactionOperations(input.database);
+}
+
+export function createBallotLifecycleService(input: { database: PrismaClient }) {
+  const run = async <T>(
+    operation: (
+      service: ReturnType<typeof createTransactionOperations>
+    ) => Promise<T>
+  ) => {
+    try {
+      return await input.database.$transaction((transaction) =>
+        operation(createTransactionOperations(transaction))
+      );
+    } catch (error) {
+      translateStoreError(error);
+    }
+  };
+
+  return {
+    createJudgeDraft: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["createJudgeDraft"]>[0]
+    ) => run((service) => service.createJudgeDraft(value)),
+    saveJudgeBallot: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["saveJudgeBallot"]>[0]
+    ) => run((service) => service.saveJudgeBallot(value)),
+    submitJudgeBallot: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["submitJudgeBallot"]>[0]
+    ) => run((service) => service.submitJudgeBallot(value)),
+    createAdminPaperBallot: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["createAdminPaperBallot"]>[0]
+    ) => run((service) => service.createAdminPaperBallot(value)),
+    reopenSubmittedBallotAsAdmin: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["reopenSubmittedBallotAsAdmin"]>[0]
+    ) => run((service) => service.reopenSubmittedBallotAsAdmin(value)),
+    correctSubmittedBallotAsAdmin: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["correctSubmittedBallotAsAdmin"]>[0]
+    ) => run((service) => service.correctSubmittedBallotAsAdmin(value)),
+    deleteBallotAsAdmin: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["deleteBallotAsAdmin"]>[0]
+    ) => run((service) => service.deleteBallotAsAdmin(value)),
+  };
+}

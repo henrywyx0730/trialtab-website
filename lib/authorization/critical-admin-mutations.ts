@@ -5,6 +5,12 @@ import {
   authenticationJsonResponse,
   readBoundedJsonObject,
 } from "@/lib/identity/authentication-http-security";
+import {
+  BallotLifecycleError,
+  createBallotLifecycleService,
+  type BallotAwardInput,
+  type BallotScoreInput,
+} from "@/lib/ballots/ballot-lifecycle";
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
@@ -21,21 +27,6 @@ type Dependencies = {
     now?: Date
   ) => Promise<AuthenticationContext>;
   now?: () => Date;
-};
-
-type IncomingScore = {
-  side: "P" | "D";
-  category: string;
-  slot: number | null;
-  value: number;
-  comment?: string | null;
-};
-
-type IncomingAward = {
-  category: "attorney" | "witness";
-  side: "P" | "D";
-  rank: number;
-  studentName: string;
 };
 
 type MutationErrorCode =
@@ -87,6 +78,20 @@ function errorResponse(error: unknown) {
     };
     return response({ error: error.code }, statuses[error.code]);
   }
+  if (error instanceof BallotLifecycleError) {
+    const statuses: Record<BallotLifecycleError["code"], number> = {
+      INVALID_INPUT: 400,
+      INVALID_SCORING: 400,
+      REASON_REQUIRED: 400,
+      BALLOT_NOT_FOUND: 404,
+      FORBIDDEN: 403,
+      INVALID_TRANSITION: 409,
+      CONCURRENT_MODIFICATION: 409,
+      COMMITTED_HISTORY: 409,
+      SERVICE_UNAVAILABLE: 503,
+    };
+    return response({ error: error.code }, statuses[error.code]);
+  }
   return response({ error: "SERVICE_UNAVAILABLE" }, 503);
 }
 
@@ -135,108 +140,6 @@ function sameMatchup(
   );
 }
 
-function calculateTotal(scores: IncomingScore[], side: "P" | "D") {
-  return scores
-    .filter((score) => score.side === side)
-    .reduce((sum, score) => sum + Number(score.value ?? 0), 0);
-}
-
-function rankPoints(rank: number) {
-  if (rank === 1) return 4;
-  if (rank === 2) return 3;
-  if (rank === 3) return 2;
-  if (rank === 4) return 1;
-  return 0;
-}
-
-function normalizeScores(raw: unknown[]): IncomingScore[] {
-  return raw.map((value) => {
-    const score = value as IncomingScore;
-    return {
-      side: score.side,
-      category: score.category,
-      slot: score.slot ?? null,
-      value: Number(score.value ?? 0),
-      comment: score.comment || null,
-    };
-  });
-}
-
-function normalizeAwards(raw: unknown): IncomingAward[] {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .map((value) => {
-      const award = value as IncomingAward;
-      return {
-        category: award.category,
-        side: award.side,
-        rank: Number(award.rank),
-        studentName: String(award.studentName || "").trim(),
-      };
-    })
-    .filter(
-      (award) =>
-        award.studentName &&
-        ["attorney", "witness"].includes(award.category) &&
-        ["P", "D"].includes(award.side) &&
-        award.rank >= 1 &&
-        award.rank <= 4
-    );
-}
-
-function ballotFacts(
-  pairing: { prosecutionId: string; defenseId: string },
-  scores: IncomingScore[]
-) {
-  const prosecutionTotal = calculateTotal(scores, "P");
-  const defenseTotal = calculateTotal(scores, "D");
-  const margin = Math.abs(prosecutionTotal - defenseTotal);
-  const winnerSide: "P" | "D" | null =
-    prosecutionTotal > defenseTotal
-      ? "P"
-      : defenseTotal > prosecutionTotal
-        ? "D"
-        : null;
-  return {
-    prosecutionTotal,
-    defenseTotal,
-    margin,
-    winnerSide,
-    winnerTeamId:
-      winnerSide === "P"
-        ? pairing.prosecutionId
-        : winnerSide === "D"
-          ? pairing.defenseId
-          : null,
-  };
-}
-
-function scoreCreates(scores: IncomingScore[], comments: boolean) {
-  return scores.map((score) => ({
-    side: score.side,
-    category: score.category,
-    slot: score.slot,
-    value: score.value,
-    comment: comments ? score.comment || null : null,
-  }));
-}
-
-function awardCreates(
-  awards: IncomingAward[],
-  pairing: { prosecutionId: string; defenseId: string },
-  winnerSide: "P" | "D" | null
-) {
-  return awards.map((award) => ({
-    teamId:
-      award.side === "P" ? pairing.prosecutionId : pairing.defenseId,
-    studentName: award.studentName,
-    category: award.category,
-    side: award.side,
-    rank: award.rank,
-    points: rankPoints(award.rank) + (winnerSide === award.side ? 1 : 0),
-  }));
-}
-
 async function requireTeamsInTournament(
   database: Prisma.TransactionClient,
   tournamentId: string,
@@ -271,6 +174,7 @@ async function loadChampionship(
       where: { tournamentId, isChampionship: true },
       include: {
         ballots: {
+          where: { submitted: true, lifecycleStatus: "SUBMITTED" },
           include: { scores: true },
           orderBy: { createdAt: "asc" },
         },
@@ -286,6 +190,9 @@ async function loadChampionship(
 export function createCriticalAdminMutationHandlers(
   dependencies: Dependencies
 ) {
+  const ballotLifecycle = createBallotLifecycleService({
+    database: dependencies.database,
+  });
   const operationNow = () => dependencies.now?.() ?? new Date();
 
   async function run(operation: () => Promise<Response>) {
@@ -509,47 +416,14 @@ export function createCriticalAdminMutationHandlers(
       const input = await body(request, 256 * 1024);
       const pairingId = requiredString(input.pairingId);
       const judgeName = requiredString(input.judgeName);
-      if (!Array.isArray(input.scores)) reject("INVALID_REQUEST");
-      const scores = normalizeScores(input.scores);
-      const awards = normalizeAwards(input.awardNominations);
-      const ballot = await dependencies.database.$transaction(async (tx) => {
-        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
-          userId: actor.userId,
-          resource: { type: "PAIRING", id: pairingId },
-        });
-        const pairing = await tx.pairing.findUnique({ where: { id: pairingId } });
-        if (!pairing) reject("RESOURCE_NOT_FOUND");
-        const facts = ballotFacts(pairing, scores);
-        return tx.ballot.create({
-          data: {
-            pairingId,
-            judgeName,
-            prosecutionTotal: facts.prosecutionTotal,
-            defenseTotal: facts.defenseTotal,
-            winnerTeamId: facts.winnerTeamId,
-            margin: facts.margin,
-            generalComments: null,
-            provenance: "ADMIN_PAPER",
-            lifecycleStatus: "SUBMITTED",
-            submitted: true,
-            scores: { createMany: { data: scoreCreates(scores, true) } },
-            awardNominations:
-              awards.length > 0
-                ? {
-                    createMany: {
-                      data: awardCreates(
-                        awards,
-                        pairing,
-                        facts.winnerSide
-                      ),
-                    },
-                  }
-                : undefined,
-          },
-          include: { scores: true, awardNominations: true },
-        });
+      const result = await ballotLifecycle.createAdminPaperBallot({
+        userId: actor.userId,
+        pairingId,
+        judgeName,
+        scores: input.scores as BallotScoreInput[],
+        awardNominations: (input.awardNominations ?? []) as BallotAwardInput[],
       });
-      return response(ballot, 200);
+      return response(result.ballot, 200);
     });
   }
 
@@ -559,50 +433,16 @@ export function createCriticalAdminMutationHandlers(
       const input = await body(request, 256 * 1024);
       const ballotId = requiredString(input.ballotId);
       const judgeName = requiredString(input.judgeName);
-      if (!Array.isArray(input.scores)) reject("INVALID_REQUEST");
-      const scores = normalizeScores(input.scores);
-      const awards = normalizeAwards(input.awardNominations);
-      const ballot = await dependencies.database.$transaction(async (tx) => {
-        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
-          userId: actor.userId,
-          resource: { type: "BALLOT", id: ballotId },
-        });
-        const existing = await tx.ballot.findUnique({
-          where: { id: ballotId },
-          include: { pairing: true },
-        });
-        if (!existing) reject("RESOURCE_NOT_FOUND");
-        const facts = ballotFacts(existing.pairing, scores);
-        await tx.score.deleteMany({ where: { ballotId } });
-        await tx.awardNomination.deleteMany({ where: { ballotId } });
-        return tx.ballot.update({
-          where: { id: ballotId },
-          data: {
-            judgeName,
-            prosecutionTotal: facts.prosecutionTotal,
-            defenseTotal: facts.defenseTotal,
-            winnerTeamId: facts.winnerTeamId,
-            margin: facts.margin,
-            lifecycleStatus: "SUBMITTED",
-            submitted: true,
-            scores: { createMany: { data: scoreCreates(scores, true) } },
-            awardNominations:
-              awards.length > 0
-                ? {
-                    createMany: {
-                      data: awardCreates(
-                        awards,
-                        existing.pairing,
-                        facts.winnerSide
-                      ),
-                    },
-                  }
-                : undefined,
-          },
-          include: { scores: true, awardNominations: true },
-        });
+      const result = await ballotLifecycle.correctSubmittedBallotAsAdmin({
+        userId: actor.userId,
+        ballotId,
+        expectedRevisionNumber: Number(input.expectedRevisionNumber),
+        reason: String(input.reason ?? ""),
+        judgeName,
+        scores: input.scores as BallotScoreInput[],
+        awardNominations: (input.awardNominations ?? []) as BallotAwardInput[],
       });
-      return response(ballot, 200);
+      return response(result.ballot, 200);
     });
   }
 
@@ -610,14 +450,9 @@ export function createCriticalAdminMutationHandlers(
     return run(async () => {
       const actor = await authenticated(request);
       const ballotId = requiredString(new URL(request.url).searchParams.get("id"));
-      await dependencies.database.$transaction(async (tx) => {
-        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
-          userId: actor.userId,
-          resource: { type: "BALLOT", id: ballotId },
-        });
-        await tx.score.deleteMany({ where: { ballotId } });
-        await tx.awardNomination.deleteMany({ where: { ballotId } });
-        await tx.ballot.delete({ where: { id: ballotId } });
+      await ballotLifecycle.deleteBallotAsAdmin({
+        userId: actor.userId,
+        ballotId,
       });
       return response({ ok: true }, 200);
     });
@@ -690,72 +525,41 @@ export function createCriticalAdminMutationHandlers(
       const input = await body(request, 256 * 1024);
       const pairingId = requiredString(input.pairingId);
       const judgeName = requiredString(input.judgeName);
-      if (!Array.isArray(input.scores)) reject("INVALID_REQUEST");
-      const scores = normalizeScores(input.scores);
-      const result = await dependencies.database.$transaction(async (tx) => {
-        const policy = createAuthorizationPolicyService({ database: tx });
-        const pairingScope = await policy.requireResourceTournamentAdmin({
-          userId: actor.userId,
-          resource: { type: "PAIRING", id: pairingId },
+      const pairing = await dependencies.database.pairing.findUnique({
+        where: { id: pairingId },
+        select: { id: true, tournamentId: true, isChampionship: true },
+      });
+      if (!pairing || !pairing.isChampionship) reject("RESOURCE_NOT_FOUND");
+      if (input.ballotId) {
+        const ballotId = requiredString(input.ballotId);
+        const ballot = await dependencies.database.ballot.findUnique({
+          where: { id: ballotId },
+          select: { pairingId: true },
         });
-        const pairing = await tx.pairing.findUnique({ where: { id: pairingId } });
-        if (!pairing || !pairing.isChampionship) {
+        if (!ballot || ballot.pairingId !== pairingId) {
           reject("RESOURCE_NOT_FOUND");
         }
-        const facts = ballotFacts(pairing, scores);
-        if (input.ballotId) {
-          const ballotId = requiredString(input.ballotId);
-          const ballotScope = await policy.requireResourceTournamentAdmin({
-            userId: actor.userId,
-            resource: { type: "BALLOT", id: ballotId },
-          });
-          if (ballotScope.tournamentId !== pairingScope.tournamentId) {
-            reject("RESOURCE_NOT_FOUND");
-          }
-          const existing = await tx.ballot.findUnique({
-            where: { id: ballotId },
-            include: { pairing: true },
-          });
-          if (
-            !existing ||
-            existing.pairingId !== pairing.id ||
-            !existing.pairing.isChampionship
-          ) {
-            reject("RESOURCE_NOT_FOUND");
-          }
-          await tx.score.deleteMany({ where: { ballotId } });
-          await tx.awardNomination.deleteMany({ where: { ballotId } });
-          await tx.ballot.update({
-            where: { id: ballotId },
-            data: {
-              judgeName,
-              prosecutionTotal: facts.prosecutionTotal,
-              defenseTotal: facts.defenseTotal,
-              winnerTeamId: facts.winnerTeamId,
-              margin: facts.margin,
-              lifecycleStatus: "SUBMITTED",
-              submitted: true,
-              scores: { createMany: { data: scoreCreates(scores, false) } },
-            },
-          });
-        } else {
-          await tx.ballot.create({
-            data: {
-              pairingId: pairing.id,
-              judgeName,
-              prosecutionTotal: facts.prosecutionTotal,
-              defenseTotal: facts.defenseTotal,
-              winnerTeamId: facts.winnerTeamId,
-              margin: facts.margin,
-              provenance: "ADMIN_PAPER",
-              lifecycleStatus: "SUBMITTED",
-              submitted: true,
-              scores: { createMany: { data: scoreCreates(scores, false) } },
-            },
-          });
-        }
-        return loadChampionship(tx, pairing.tournamentId);
-      });
+        await ballotLifecycle.correctSubmittedBallotAsAdmin({
+          userId: actor.userId,
+          ballotId,
+          expectedRevisionNumber: Number(input.expectedRevisionNumber),
+          reason: String(input.reason ?? ""),
+          judgeName,
+          scores: input.scores as BallotScoreInput[],
+          awardNominations: [],
+        });
+      } else {
+        await ballotLifecycle.createAdminPaperBallot({
+          userId: actor.userId,
+          pairingId,
+          judgeName,
+          scores: input.scores as BallotScoreInput[],
+          awardNominations: [],
+        });
+      }
+      const result = await dependencies.database.$transaction((tx) =>
+        loadChampionship(tx, pairing.tournamentId)
+      );
       return response(result, 200);
     });
   }
@@ -766,23 +570,13 @@ export function createCriticalAdminMutationHandlers(
       const ballotId = requiredString(
         new URL(request.url).searchParams.get("ballotId")
       );
-      const result = await dependencies.database.$transaction(async (tx) => {
-        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
-          userId: actor.userId,
-          resource: { type: "BALLOT", id: ballotId },
-        });
-        const ballot = await tx.ballot.findUnique({
-          where: { id: ballotId },
-          include: { pairing: true },
-        });
-        if (!ballot || !ballot.pairing.isChampionship) {
-          reject("RESOURCE_NOT_FOUND");
-        }
-        await tx.score.deleteMany({ where: { ballotId } });
-        await tx.awardNomination.deleteMany({ where: { ballotId } });
-        await tx.ballot.delete({ where: { id: ballotId } });
-        return loadChampionship(tx, ballot.pairing.tournamentId);
+      const deleted = await ballotLifecycle.deleteBallotAsAdmin({
+        userId: actor.userId,
+        ballotId,
       });
+      const result = await dependencies.database.$transaction((tx) =>
+        loadChampionship(tx, deleted.tournamentId)
+      );
       return response(result, 200);
     });
   }

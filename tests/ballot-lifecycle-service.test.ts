@@ -1,0 +1,656 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+
+import { PrismaClient } from "../app/generated/prisma/client";
+import {
+  BallotLifecycleError,
+  createBallotLifecycleService,
+  type BallotScoreInput,
+} from "../lib/ballots/ballot-lifecycle";
+import {
+  createDisposableTestDatabase,
+  deployCommittedMigrations,
+} from "./database-test-utils";
+
+type Fixture = Awaited<ReturnType<typeof makeFixture>>;
+
+function completeScores(offset = 0): BallotScoreInput[] {
+  const scores: BallotScoreInput[] = [
+    { side: "P", category: "opening", slot: null, value: 8 + offset },
+    { side: "D", category: "opening", slot: null, value: 7 },
+    { side: "P", category: "closing", slot: null, value: 9 },
+    { side: "D", category: "closing", slot: null, value: 8 },
+  ];
+  for (let slot = 1; slot <= 2; slot += 1) {
+    scores.push(
+      { side: "P", category: "direct_exam", slot, value: 8 },
+      { side: "P", category: "witness_direct", slot, value: 8 },
+      { side: "P", category: "witness_cross", slot, value: 7 },
+      { side: "D", category: "cross_exam", slot, value: 7 },
+      { side: "D", category: "direct_exam", slot, value: 8 },
+      { side: "D", category: "witness_direct", slot, value: 8 },
+      { side: "D", category: "witness_cross", slot, value: 7 },
+      { side: "P", category: "cross_exam", slot, value: 7 }
+    );
+  }
+  return scores;
+}
+
+async function makeFixture() {
+  const temporary = createDisposableTestDatabase("numt-ballot-lifecycle-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const database = new PrismaClient({
+    adapter: new PrismaBetterSqlite3({ url: temporary.databaseUrl }),
+  });
+
+  await database.tournament.createMany({
+    data: [
+      { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" },
+      { id: "tournament-b", name: "Tournament B", rounds: 4, format: "4v4" },
+    ],
+  });
+  await database.user.createMany({
+    data: [
+      { id: "judge-user" },
+      { id: "other-judge-user" },
+      { id: "admin-user" },
+      { id: "foreign-admin-user" },
+    ],
+  });
+  await database.tournamentMembership.createMany({
+    data: [
+      {
+        id: "judge-membership",
+        userId: "judge-user",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+      {
+        id: "other-judge-membership",
+        userId: "other-judge-user",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+      {
+        id: "admin-membership",
+        userId: "admin-user",
+        tournamentId: "tournament-a",
+        role: "ADMIN",
+      },
+      {
+        id: "foreign-admin-membership",
+        userId: "foreign-admin-user",
+        tournamentId: "tournament-b",
+        role: "ADMIN",
+      },
+    ],
+  });
+  await database.team.createMany({
+    data: [
+      { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
+      { id: "team-a2", tournamentId: "tournament-a", teamNumber: "102" },
+      { id: "team-b1", tournamentId: "tournament-b", teamNumber: "201" },
+      { id: "team-b2", tournamentId: "tournament-b", teamNumber: "202" },
+    ],
+  });
+  await database.pairing.createMany({
+    data: [
+      {
+        id: "pairing-a",
+        tournamentId: "tournament-a",
+        roundNumber: 1,
+        prosecutionId: "team-a1",
+        defenseId: "team-a2",
+      },
+      {
+        id: "pairing-b",
+        tournamentId: "tournament-b",
+        roundNumber: 1,
+        prosecutionId: "team-b1",
+        defenseId: "team-b2",
+      },
+    ],
+  });
+  await database.judge.createMany({
+    data: [
+      {
+        id: "judge-a",
+        tournamentId: "tournament-a",
+        name: "Judge A",
+        accessCode: "legacy-a",
+      },
+      {
+        id: "judge-a-other",
+        tournamentId: "tournament-a",
+        name: "Judge Other",
+        accessCode: "legacy-other",
+      },
+    ],
+  });
+  const claimedAt = new Date("2032-01-02T03:04:05.000Z");
+  await database.tournamentIdentity.createMany({
+    data: [
+      {
+        id: "judge-identity",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        claimedByUserId: "judge-user",
+        judgeId: "judge-a",
+        claimedAt,
+      },
+      {
+        id: "other-judge-identity",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        claimedByUserId: "other-judge-user",
+        judgeId: "judge-a-other",
+        claimedAt,
+      },
+    ],
+  });
+  await database.judgeAssignment.createMany({
+    data: [
+      {
+        id: "assignment-a",
+        pairingId: "pairing-a",
+        judgeId: "judge-a",
+        position: "SCORING",
+        status: "assigned",
+      },
+      {
+        id: "assignment-other",
+        pairingId: "pairing-a",
+        judgeId: "judge-a-other",
+        position: "PRESIDING",
+        status: "assigned",
+      },
+    ],
+  });
+
+  return {
+    temporary,
+    database,
+    lifecycle: createBallotLifecycleService({ database }),
+  };
+}
+
+async function fixture(run: (value: Fixture) => Promise<void>) {
+  const value = await makeFixture();
+  try {
+    await run(value);
+  } finally {
+    await value.database.$disconnect();
+    value.temporary.cleanup();
+  }
+}
+
+async function rejectsWithCode(
+  operation: Promise<unknown>,
+  code: BallotLifecycleError["code"]
+) {
+  await assert.rejects(operation, (error) => {
+    assert.ok(error instanceof BallotLifecycleError);
+    assert.equal(error.code, code);
+    return true;
+  });
+}
+
+test("Judge draft, save, and submit use live assignment ownership and durable revisions", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: completeScores().slice(0, 2),
+      awardNominations: [],
+    });
+    assert.equal(draft.ballot.lifecycleStatus, "DRAFT");
+    assert.equal(draft.ballot.submitted, false);
+    assert.equal(draft.ballot.provenance, "JUDGE_ONLINE");
+    assert.equal(draft.ballot.judgeAssignmentId, "assignment-a");
+    assert.equal(draft.revision.revisionNumber, 1);
+    assert.equal(draft.revision.action, "DRAFT_SAVED");
+
+    const saved = await lifecycle.saveJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(saved.ballot.lifecycleStatus, "DRAFT");
+    assert.equal(saved.revision.revisionNumber, 2);
+    assert.equal(saved.revision.action, "DRAFT_SAVED");
+
+    const submitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 2,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(submitted.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(submitted.ballot.submitted, true);
+    assert.equal(submitted.revision.revisionNumber, 3);
+    assert.equal(submitted.revision.action, "SUBMITTED");
+    assert.equal(
+      (await database.judgeAssignment.findUniqueOrThrow({
+        where: { id: "assignment-a" },
+      })).status,
+      "submitted"
+    );
+
+    const snapshots = await database.ballotRevision.findMany({
+      where: { ballotId: draft.ballot.id },
+      orderBy: { revisionNumber: "asc" },
+    });
+    assert.equal(snapshots.length, 3);
+    for (const revision of snapshots) {
+      const snapshot = JSON.parse(revision.snapshotJson);
+      assert.equal(typeof snapshot.ballot, "object");
+      assert.ok(Array.isArray(snapshot.scores));
+      assert.ok(Array.isArray(snapshot.awardNominations));
+    }
+
+    await rejectsWithCode(
+      lifecycle.saveJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 3,
+        judgeName: "Judge A",
+        scores: completeScores(1),
+        awardNominations: [],
+      }),
+      "INVALID_TRANSITION"
+    );
+  }));
+
+test("Judge submission requires a complete valid score structure", () =>
+  fixture(async ({ lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: [],
+      awardNominations: [],
+    });
+    await rejectsWithCode(
+      lifecycle.submitJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Judge A",
+        scores: completeScores().slice(0, -1),
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+  }));
+
+test("concurrent Judge draft creation cannot create duplicate online Ballots", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const attempts = await Promise.allSettled([
+      lifecycle.createJudgeDraft({
+        userId: "judge-user",
+        pairingId: "pairing-a",
+        judgeName: "Judge A",
+        scores: [],
+        awardNominations: [],
+      }),
+      lifecycle.createJudgeDraft({
+        userId: "judge-user",
+        pairingId: "pairing-a",
+        judgeName: "Judge A",
+        scores: [],
+        awardNominations: [],
+      }),
+    ]);
+
+    assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
+    assert.equal(attempts.filter(({ status }) => status === "rejected").length, 1);
+    assert.equal(
+      await database.ballot.count({
+        where: { judgeAssignmentId: "assignment-a", pairingId: "pairing-a" },
+      }),
+      1
+    );
+  }));
+
+test("ADMIN reopening excludes the Ballot until its owning Judge resubmits", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    const reopened = await lifecycle.reopenSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 2,
+      reason: "Judge reported a transcription issue",
+    });
+    assert.equal(reopened.ballot.lifecycleStatus, "REOPENED");
+    assert.equal(reopened.ballot.submitted, false);
+    assert.equal(reopened.revision.action, "REOPENED");
+    const reopenedEnvelope = JSON.parse(reopened.revision.snapshotJson);
+    assert.equal(reopenedEnvelope.before.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(reopenedEnvelope.after.ballot.lifecycleStatus, "REOPENED");
+
+    const saved = await lifecycle.saveJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 3,
+      judgeName: "Judge A",
+      scores: completeScores(1),
+      awardNominations: [],
+    });
+    assert.equal(saved.revision.action, "REOPENED_SAVED");
+    assert.equal(saved.ballot.lifecycleStatus, "REOPENED");
+
+    const resubmitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 4,
+      judgeName: "Judge A",
+      scores: completeScores(1),
+      awardNominations: [],
+    });
+    assert.equal(resubmitted.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(resubmitted.revision.revisionNumber, 5);
+    assert.equal(await database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }), 5);
+  }));
+
+test("ADMIN direct correction requires a reason and records complete before and after snapshots", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(created.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(created.revision.action, "SUBMITTED");
+
+    await rejectsWithCode(
+      lifecycle.correctSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "   ",
+        judgeName: "Paper Judge",
+        scores: completeScores(1),
+        awardNominations: [],
+      }),
+      "REASON_REQUIRED"
+    );
+
+    const corrected = await lifecycle.correctSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: created.ballot.id,
+      expectedRevisionNumber: 1,
+      reason: "Correct score copied from the signed paper ballot",
+      judgeName: "Paper Judge",
+      scores: completeScores(1),
+      awardNominations: [],
+    });
+    assert.equal(corrected.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(corrected.ballot.submitted, true);
+    assert.equal(corrected.revision.action, "CORRECTED");
+    const envelope = JSON.parse(corrected.revision.snapshotJson);
+    assert.equal(envelope.before.ballot.prosecutionTotal + 1, envelope.after.ballot.prosecutionTotal);
+    assert.equal(envelope.before.scores.length, completeScores().length);
+    assert.equal(envelope.after.scores.length, completeScores().length);
+    assert.equal(await database.ballotRevision.count({ where: { ballotId: created.ballot.id } }), 2);
+  }));
+
+test("ADMIN paper Ballots use correction rather than an unowned reopen path", () =>
+  fixture(async ({ lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    await rejectsWithCode(
+      lifecycle.reopenSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "Cannot delegate this paper ballot to an unproven owner",
+      }),
+      "INVALID_TRANSITION"
+    );
+  }));
+
+test("ADMIN can audit-correct a historical submitted Ballot without fabricating ownership", () =>
+  fixture(async ({ database, lifecycle }) => {
+    await database.ballot.create({
+      data: {
+        id: "historical-ballot",
+        pairingId: "pairing-a",
+        judgeName: "Historical Judge",
+        provenance: "HISTORICAL_UNATTRIBUTED",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+        prosecutionTotal: 1,
+        defenseTotal: 0,
+        winnerTeamId: "team-a1",
+        margin: 1,
+      },
+    });
+
+    const corrected = await lifecycle.correctSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: "historical-ballot",
+      expectedRevisionNumber: 0,
+      reason: "Corrected from the signed historical paper ballot",
+      judgeName: "Historical Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    assert.equal(corrected.ballot.provenance, "HISTORICAL_UNATTRIBUTED");
+    assert.equal(corrected.ballot.judgeAssignmentId, null);
+    assert.equal(corrected.revision.revisionNumber, 1);
+    assert.equal(corrected.revision.action, "CORRECTED");
+  }));
+
+test("revision insertion failure rolls back every scoring change", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    const before = await database.ballot.findUniqueOrThrow({
+      where: { id: created.ballot.id },
+      include: { scores: { orderBy: { id: "asc" } }, awardNominations: true },
+    });
+    await database.$executeRawUnsafe(`
+      CREATE TRIGGER reject_ballot_revision
+      BEFORE INSERT ON BallotRevision
+      BEGIN
+        SELECT RAISE(ABORT, 'revision unavailable');
+      END
+    `);
+
+    await assert.rejects(
+      lifecycle.correctSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "Must roll back",
+        judgeName: "Changed",
+        scores: completeScores(1),
+        awardNominations: [],
+      })
+    );
+    const after = await database.ballot.findUniqueOrThrow({
+      where: { id: created.ballot.id },
+      include: { scores: { orderBy: { id: "asc" } }, awardNominations: true },
+    });
+    assert.deepEqual(after, before);
+    assert.equal(await database.ballotRevision.count({ where: { ballotId: created.ballot.id } }), 1);
+  }));
+
+test("optimistic revision sequencing prevents stale and concurrent overwrites", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    const attempts = await Promise.allSettled([
+      lifecycle.correctSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "Correction A",
+        judgeName: "Paper Judge",
+        scores: completeScores(1),
+        awardNominations: [],
+      }),
+      lifecycle.correctSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "Correction B",
+        judgeName: "Paper Judge",
+        scores: completeScores(2),
+        awardNominations: [],
+      }),
+    ]);
+    assert.equal(attempts.filter(({ status }) => status === "fulfilled").length, 1);
+    assert.equal(attempts.filter(({ status }) => status === "rejected").length, 1);
+    assert.equal(await database.ballotRevision.count({ where: { ballotId: created.ballot.id } }), 2);
+  }));
+
+test("live assignment, identity, membership, and tournament ownership are revalidated", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: [],
+      awardNominations: [],
+    });
+
+    await rejectsWithCode(
+      lifecycle.saveJudgeBallot({
+        userId: "other-judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Other Judge",
+        scores: [],
+        awardNominations: [],
+      }),
+      "BALLOT_NOT_FOUND"
+    );
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "cancelled" },
+    });
+    await rejectsWithCode(
+      lifecycle.saveJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Judge A",
+        scores: [],
+        awardNominations: [],
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "assigned" },
+    });
+    await database.tournamentMembership.update({
+      where: { id: "judge-membership" },
+      data: { role: "PARTICIPANT" },
+    });
+    await rejectsWithCode(
+      lifecycle.saveJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Judge A",
+        scores: [],
+        awardNominations: [],
+      }),
+      "FORBIDDEN"
+    );
+
+    await database.tournamentMembership.update({
+      where: { id: "judge-membership" },
+      data: { role: "JUDGE" },
+    });
+    await database.tournamentIdentity.update({
+      where: { id: "judge-identity" },
+      data: { claimedByUserId: null, claimedAt: null },
+    });
+    await rejectsWithCode(
+      lifecycle.saveJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Judge A",
+        scores: [],
+        awardNominations: [],
+      }),
+      "FORBIDDEN"
+    );
+
+    await rejectsWithCode(
+      lifecycle.createAdminPaperBallot({
+        userId: "admin-user",
+        pairingId: "pairing-b",
+        judgeName: "Foreign",
+        scores: completeScores(),
+        awardNominations: [],
+      }),
+      "BALLOT_NOT_FOUND"
+    );
+  }));
+
+test("committed Ballots cannot be deleted through lifecycle operations", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await rejectsWithCode(
+      lifecycle.deleteBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+      }),
+      "COMMITTED_HISTORY"
+    );
+    assert.equal(await database.ballot.count({ where: { id: created.ballot.id } }), 1);
+  }));
