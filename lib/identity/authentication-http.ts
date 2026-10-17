@@ -8,6 +8,7 @@ import {
   AuthenticationChallengeError,
   type createAuthenticationChallengeLifecycleService,
 } from "./authentication-challenge-lifecycle";
+import { generateAuthenticationChallengeSelector } from "./authentication-challenge";
 import {
   AuthenticationHttpError,
   authenticationJsonResponse,
@@ -148,8 +149,8 @@ function rateLimitResponse(kind: "ALLOWED" | "DENIED" | "UNAVAILABLE") {
   return null;
 }
 
-function genericChallengeResponse() {
-  return authenticationJsonResponse({ ok: true }, 202);
+function genericChallengeResponse(selector: string) {
+  return authenticationJsonResponse({ ok: true, selector }, 202);
 }
 
 function invalidChallengeResponse() {
@@ -233,12 +234,14 @@ export function createAuthenticationHttpHandlers(
       const limitedResponse = rateLimitResponse(limited.kind);
       if (limitedResponse) return limitedResponse;
 
+      let responseSelector: string;
       try {
         const issued = await dependencies.emailDelivery.issueForDelivery({
           purpose: "SIGN_IN",
           email: body.email,
           now,
         });
+        responseSelector = issued.challenge.selector;
         try {
           dependencies.defer(async () => {
             await issued.deliver();
@@ -252,14 +255,16 @@ export function createAuthenticationHttpHandlers(
           error instanceof AuthenticationEmailDeliveryError &&
           error.code !== "CONFIGURATION_ERROR"
         ) {
-          return genericChallengeResponse();
+          return genericChallengeResponse(
+            generateAuthenticationChallengeSelector()
+          );
         }
         return authenticationJsonResponse(
           { error: "AUTHENTICATION_UNAVAILABLE" },
           503
         );
       }
-      return genericChallengeResponse();
+      return genericChallengeResponse(responseSelector);
     } catch (error) {
       return (
         httpErrorResponse(error) ??

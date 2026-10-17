@@ -28,6 +28,13 @@ function post(path:string,body:unknown,headers:Record<string,string>={}) {
 
 async function json(response:Response){return response.json() as Promise<Record<string,unknown>>;}
 
+function assertPublicChallengeBody(body:Record<string,unknown>) {
+  assert.deepEqual(Object.keys(body).sort(),["ok","selector"]);
+  assert.equal(body.ok,true);
+  assert.match(String(body.selector),/^[A-Za-z0-9_-]{22}$/);
+  return body.selector as string;
+}
+
 async function fixture(run:(context:Awaited<ReturnType<typeof makeFixture>>)=>Promise<void>){
   const context=await makeFixture();
   try {await run(context);} finally {await context.db.$disconnect();context.temp.cleanup();}
@@ -63,13 +70,15 @@ async function makeFixture(){
 async function requestOtp(context:Awaited<ReturnType<typeof makeFixture>>,email="active@example.test"){
   const response=await context.handlers.requestChallenge(post("/api/auth/challenges",{email}));
   assert.equal(response.status,202);
+  const selector=assertPublicChallengeBody(await json(response));
   const task=context.deferred.shift();
   assert.ok(task);
   await task();
   const message=context.messages.at(-1)!;
   const otp=message.text.match(/[A-Z2-9]{4}-[A-Z2-9]{4}/)![0];
   const challenge=await context.db.authenticationChallenge.findFirstOrThrow({where:{normalizedEmail:email.toLowerCase(),status:"ACTIVE"}});
-  return {otp,selector:challenge.selector,challenge};
+  assert.equal(selector,challenge.selector);
+  return {otp,selector,challenge};
 }
 
 test("challenge request is generic and defers provider work after durable issuance",()=>fixture(async context=>{
@@ -80,8 +89,19 @@ test("challenge request is generic and defers provider work after durable issuan
   const disabled=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"disabled@example.test"}));
   assert.equal(known.status,202);assert.equal(unknown.status,202);assert.equal(disabled.status,202);
   const knownBody=await json(known);
-  assert.deepEqual(knownBody,await json(unknown));
-  assert.deepEqual(knownBody,await json(disabled));
+  const unknownBody=await json(unknown);
+  const disabledBody=await json(disabled);
+  const knownSelector=assertPublicChallengeBody(knownBody);
+  const unknownSelector=assertPublicChallengeBody(unknownBody);
+  const disabledSelector=assertPublicChallengeBody(disabledBody);
+  assert.equal(JSON.stringify(knownBody).length,JSON.stringify(unknownBody).length);
+  assert.equal(JSON.stringify(knownBody).length,JSON.stringify(disabledBody).length);
+  assert.notEqual(knownSelector,unknownSelector);
+  assert.notEqual(knownSelector,disabledSelector);
+  assert.notEqual(unknownSelector,disabledSelector);
+  assert.equal((await context.db.authenticationChallenge.findUnique({where:{selector:knownSelector}}))?.userId,"active");
+  assert.equal(await context.db.authenticationChallenge.findUnique({where:{selector:unknownSelector}}),null);
+  assert.equal(await context.db.authenticationChallenge.findUnique({where:{selector:disabledSelector}}),null);
   assert.equal(await context.db.authenticationChallenge.count(),1);
   assert.equal(await context.db.session.count(),0);
   assert.equal(context.deferred.length,1);
@@ -94,20 +114,47 @@ test("synchronous deferred-scheduling failure keeps the account-sensitive respon
   const known=await failing.requestChallenge(post("/api/auth/challenges",{email:"active@example.test"}));
   const unknown=await failing.requestChallenge(post("/api/auth/challenges",{email:"unknown@example.test"}));
   assert.equal(known.status,202);assert.equal(unknown.status,202);
-  assert.deepEqual(await json(known),await json(unknown));
+  const knownBody=await json(known);
+  const unknownBody=await json(unknown);
+  assertPublicChallengeBody(knownBody);
+  assertPublicChallengeBody(unknownBody);
+  assert.equal(JSON.stringify(knownBody).length,JSON.stringify(unknownBody).length);
   assert.equal(await context.db.authenticationChallenge.count(),1);
   assert.equal(context.messages.length,0);
+}));
+
+test("decoy selectors cannot authenticate or create persistent authority",()=>fixture(async context=>{
+  const real=await requestOtp(context);
+  const unknownResponse=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"unknown@example.test"}));
+  const disabledResponse=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"disabled@example.test"}));
+  const unknownSelector=assertPublicChallengeBody(await json(unknownResponse));
+  const disabledSelector=assertPublicChallengeBody(await json(disabledResponse));
+
+  for (const selector of [unknownSelector,disabledSelector]) {
+    const verification=await context.handlers.verifyChallenge(post("/api/auth/challenges/verify",{selector,otp:real.otp}));
+    assert.equal(verification.status,401);
+    assert.deepEqual(await json(verification),{error:"INVALID_OR_EXPIRED_CHALLENGE"});
+  }
+
+  assert.equal(await context.db.authenticationChallenge.count(),1);
+  assert.equal(await context.db.session.count(),0);
+  assert.equal(await context.db.user.count(),3);
+  assert.equal(await context.db.userEmail.count(),3);
 }));
 
 test("public challenge route cannot select account establishment and rate limiting fails boundedly",()=>fixture(async context=>{
   const purpose=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"active@example.test",purpose:"ACCOUNT_ESTABLISHMENT"}));
   assert.equal(purpose.status,400);
+  assert.deepEqual(await json(purpose),{error:"INVALID_REQUEST"});
   context.setRate({kind:"DENIED"});
   const denied=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"active@example.test"}));
   assert.equal(denied.status,429);
+  assert.deepEqual(await json(denied),{error:"RATE_LIMITED"});
   assert.equal(await context.db.authenticationChallenge.count(),0);
   context.setRate({kind:"UNAVAILABLE"});
-  assert.equal((await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"active@example.test"}))).status,503);
+  const unavailable=await context.handlers.requestChallenge(post("/api/auth/challenges",{email:"active@example.test"}));
+  assert.equal(unavailable.status,503);
+  assert.deepEqual(await json(unavailable),{error:"AUTHENTICATION_UNAVAILABLE"});
 }));
 
 test("verification atomically consumes proof, establishes verifier-only session, cookie, and CSRF",()=>fixture(async context=>{
