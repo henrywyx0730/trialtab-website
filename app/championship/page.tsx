@@ -1,6 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+
+import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 
 type Tournament = {
   id: string;
@@ -30,6 +33,7 @@ type Ballot = {
   defenseTotal: number | null;
   winnerTeamId: string | null;
   margin: number | null;
+  revisionNumber: number;
   scores: Score[];
 };
 
@@ -56,6 +60,8 @@ type ScoreInput = {
 type BallotForm = {
   ballotId: string | null;
   judgeName: string;
+  revisionNumber: number;
+  correctionReason: string;
   scores: ScoreInput[];
 };
 
@@ -206,6 +212,8 @@ function formFromBallot(ballot: Ballot | undefined, format?: string): BallotForm
   return {
     ballotId: ballot?.id || null,
     judgeName: ballot?.judgeName || "",
+    revisionNumber: ballot?.revisionNumber ?? 0,
+    correctionReason: "",
     scores: buildScoreInputs(format).map((score) => ({
       ...score,
       value: scoreMap.get(score.key) || "",
@@ -293,6 +301,7 @@ export default function ChampionshipPage() {
 
   useEffect(() => {
     if (!selectedTournamentId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setTeams([]);
       setPairing(null);
       setProsecutionId("");
@@ -302,6 +311,8 @@ export default function ChampionshipPage() {
     }
 
     loadChampionship(selectedTournamentId);
+    // loadChampionship is scoped to this client component and reads current state.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTournamentId]);
 
   async function loadChampionship(tournamentId: string) {
@@ -371,6 +382,14 @@ export default function ChampionshipPage() {
     );
   }
 
+  function updateCorrectionReason(index: number, correctionReason: string) {
+    setBallotForms((current) =>
+      current.map((form, formIndex) =>
+        formIndex === index ? { ...form, correctionReason } : form
+      )
+    );
+  }
+
   function resetDraft(index: number) {
     setBallotForms((current) =>
       current.map((form, formIndex) =>
@@ -390,7 +409,7 @@ export default function ChampionshipPage() {
       return;
     }
 
-    const res = await fetch("/api/championship", {
+    const res = await authenticatedMutationFetch("/api/championship", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
@@ -430,9 +449,16 @@ export default function ChampionshipPage() {
       return;
     }
 
+    if (form.ballotId && !form.correctionReason.trim()) {
+      setMessage(
+        `Enter a correction reason for championship ballot ${index + 1}.`
+      );
+      return;
+    }
+
     setMessage("");
 
-    const res = await fetch("/api/championship", {
+    const res = await authenticatedMutationFetch("/api/championship", {
       method: "PUT",
       headers: {
         "Content-Type": "application/json",
@@ -440,6 +466,8 @@ export default function ChampionshipPage() {
       body: JSON.stringify({
         pairingId: pairing.id,
         ballotId: form.ballotId,
+        expectedRevisionNumber: form.revisionNumber,
+        reason: form.ballotId ? form.correctionReason : undefined,
         judgeName: form.judgeName,
         scores: form.scores.map((score) => ({
           side: score.side,
@@ -455,7 +483,11 @@ export default function ChampionshipPage() {
       syncChampionshipState(data);
       setMessage(`Saved championship ballot ${index + 1}.`);
     } else {
-      setMessage(data.error || "Failed to save championship ballot.");
+      setMessage(
+        data.error === "CONCURRENT_MODIFICATION"
+          ? "This championship ballot changed after it loaded. Reload before correcting it."
+          : data.error || "Failed to save championship ballot."
+      );
     }
   }
 
@@ -474,9 +506,14 @@ export default function ChampionshipPage() {
 
     if (!confirmed) return;
 
-    const res = await fetch(`/api/championship?ballotId=${form.ballotId}`, {
+    const res = await authenticatedMutationFetch(
+      `/api/championship?ballotId=${form.ballotId}`,
+      {
       method: "DELETE",
-    });
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      }
+    );
     const data = await res.json();
 
     if (res.ok) {
@@ -491,9 +528,9 @@ export default function ChampionshipPage() {
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
             Championship Round
           </h1>
@@ -683,6 +720,22 @@ export default function ChampionshipPage() {
                     placeholder="Judge name on paper ballot"
                   />
                 </div>
+
+                {form.ballotId && (
+                  <div className="mt-5">
+                    <label className="block text-sm font-medium text-black">
+                      Correction reason
+                    </label>
+                    <textarea
+                      className="mt-2 min-h-24 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                      value={form.correctionReason}
+                      onChange={(event) =>
+                        updateCorrectionReason(index, event.target.value)
+                      }
+                      placeholder="Required for the permanent revision history"
+                    />
+                  </div>
+                )}
 
                 <div className="mt-6 grid gap-6 lg:grid-cols-2">
                   {(["P", "D"] as const).map((side) => (

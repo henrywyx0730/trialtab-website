@@ -19,6 +19,13 @@ export async function PATCH(request: Request) {
   return handleBallotUpdate(request);
 }
 
+export async function PUT(request: Request) {
+  const { handleBallotReopen } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleBallotReopen(request);
+}
+
 export async function DELETE(request: Request) {
   const { handleBallotDeletion } = await import(
     "@/lib/authorization/critical-admin-mutations.server"

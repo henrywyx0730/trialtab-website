@@ -315,9 +315,13 @@ test("ADMIN reads are tournament-scoped and return only current UI fields", () =
       "defenseTotal",
       "id",
       "judgeName",
+      "lifecycleStatus",
       "margin",
       "pairingId",
       "prosecutionTotal",
+      "provenance",
+      "revisionNumber",
+      "submitted",
       "winnerTeamId",
     ]);
 
@@ -327,7 +331,11 @@ test("ADMIN reads are tournament-scoped and return only current UI fields", () =
     const ballotDetail = (await json(ballotDetailResponse)) as Record<string, unknown>;
     assert.equal(ballotDetailResponse.status, 200);
     assert.equal("generalComments" in ballotDetail, false);
-    assert.equal("submitted" in ballotDetail, false);
+    assert.equal(ballotDetail.submitted, true);
+    assert.equal(ballotDetail.lifecycleStatus, "SUBMITTED");
+    assert.equal(ballotDetail.provenance, "ADMIN_PAPER");
+    assert.equal(ballotDetail.revisionNumber, 0);
+    assert.deepEqual(ballotDetail.revisionHistory, []);
     assert.equal(
       "comment" in (ballotDetail.scores as Array<Record<string, unknown>>)[0],
       false
@@ -377,8 +385,12 @@ test("ADMIN reads are tournament-scoped and return only current UI fields", () =
         "defenseTotal",
         "id",
         "judgeName",
+        "lifecycleStatus",
         "prosecutionTotal",
+        "provenance",
+        "revisionNumber",
         "scores",
+        "submitted",
         "winnerTeamId",
       ]
     );

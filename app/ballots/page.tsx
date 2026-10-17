@@ -1,6 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+
+import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 
 type Tournament = {
   id: string;
@@ -88,6 +91,10 @@ type EditableBallot = {
   id: string;
   pairingId: string;
   judgeName: string;
+  provenance: "HISTORICAL_UNATTRIBUTED" | "ADMIN_PAPER" | "JUDGE_ONLINE";
+  lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED";
+  submitted: boolean;
+  revisionNumber: number;
   pairing: {
     tournamentId: string;
   };
@@ -462,6 +469,7 @@ export default function BallotsPage() {
   const [editBallotId, setEditBallotId] = useState("");
   const [editBallot, setEditBallot] = useState<EditableBallot | null>(null);
   const [editApplied, setEditApplied] = useState(false);
+  const [correctionReason, setCorrectionReason] = useState("");
   const [message, setMessage] = useState("");
 
   const selectedTournament = useMemo(
@@ -493,6 +501,7 @@ export default function BallotsPage() {
     const params = new URLSearchParams(window.location.search);
     const ballotId = params.get("editBallotId") || "";
 
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setEditBallotId(ballotId);
   }, []);
 
@@ -520,6 +529,7 @@ export default function BallotsPage() {
 
   useEffect(() => {
     if (!selectedPairing) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setJudgeSelection("");
       setJudgeName("");
       return;
@@ -610,6 +620,7 @@ export default function BallotsPage() {
 
   useEffect(() => {
     if (!selectedTournamentId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPairings([]);
       setSelectedPairingId("");
       return;
@@ -634,6 +645,7 @@ export default function BallotsPage() {
 
   useEffect(() => {
     if (editBallot && selectedPairingId === editBallot.pairingId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setScores(buildScoresForEdit(selectedTournament?.format, editBallot));
       setAwards(buildAwardsForEdit(editBallot));
       setEditApplied(true);
@@ -788,7 +800,7 @@ export default function BallotsPage() {
 
     setMessage("");
 
-    const res = await fetch("/api/pairings", {
+    const res = await authenticatedMutationFetch("/api/pairings", {
       method: "PATCH",
       headers: {
         "Content-Type": "application/json",
@@ -834,13 +846,20 @@ export default function BallotsPage() {
       return;
     }
 
-    const res = await fetch("/api/ballots", {
+    if (editBallotId && !correctionReason.trim()) {
+      setMessage("Enter a reason for this audited ballot correction.");
+      return;
+    }
+
+    const res = await authenticatedMutationFetch("/api/ballots", {
       method: editBallotId ? "PATCH" : "POST",
       headers: {
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
         ballotId: editBallotId || undefined,
+        expectedRevisionNumber: editBallot?.revisionNumber,
+        reason: editBallotId ? correctionReason : undefined,
         pairingId: selectedPairingId,
         judgeName,
         scores: scores.map((score) => ({
@@ -874,9 +893,11 @@ export default function BallotsPage() {
                 judgeName: data.judgeName,
                 scores: data.scores,
                 awardNominations: data.awardNominations,
+                revisionNumber: data.revisionNumber,
               }
             : current
         );
+        setCorrectionReason("");
       } else {
         setMessage(
           `Ballot submitted. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
@@ -892,7 +913,11 @@ export default function BallotsPage() {
         setAwards(buildAwardInputs());
       }
     } else {
-      setMessage(data.error || "Something went wrong");
+      setMessage(
+        data.error === "CONCURRENT_MODIFICATION"
+          ? "This ballot changed after you opened it. Reload before correcting it."
+          : data.error || "Something went wrong"
+      );
     }
   }
 
@@ -900,9 +925,9 @@ export default function BallotsPage() {
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">Ballot Entry</h1>
           <p className="mt-2 text-black">
             {editBallotId
@@ -921,6 +946,26 @@ export default function BallotsPage() {
           <section className="rounded-2xl border border-neutral-300 bg-white p-4 text-sm text-black">
             Editing an existing ballot.
             {!editApplied && " Loading saved scores and awards..."}
+          </section>
+        )}
+
+        {editBallotId && (
+          <section className="rounded-2xl border border-neutral-300 bg-white p-4">
+            <label className="block text-sm font-medium text-black">
+              Correction reason
+            </label>
+            <textarea
+              className="mt-2 min-h-24 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              value={correctionReason}
+              onChange={(event) => setCorrectionReason(event.target.value)}
+              placeholder="Required for the permanent revision history"
+            />
+            {editBallot?.lifecycleStatus === "REOPENED" && (
+              <p className="mt-2 text-sm text-black">
+                This ballot is reopened for its assigned Judge and cannot be
+                corrected through the ADMIN paper-entry form.
+              </p>
+            )}
           </section>
         )}
 
@@ -1262,7 +1307,10 @@ export default function BallotsPage() {
                 · Margin {Math.abs(prosecutionTotal - defenseTotal)}
               </div>
 
-              <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
+              <button
+                disabled={editBallot?.lifecycleStatus === "REOPENED"}
+                className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+              >
                 {editBallotId ? "Update Ballot" : "Save Paper Ballot"}
               </button>
             </div>

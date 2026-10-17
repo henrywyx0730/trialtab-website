@@ -25,6 +25,13 @@ type BallotContentInput = Readonly<{
   generalComments?: string | null;
 }>;
 
+type JudgeBallotContentInput = Readonly<{
+  scores: readonly BallotScoreInput[];
+  awardNominations: readonly BallotAwardInput[];
+  generalComments?: string | null;
+  judgeName?: string;
+}>;
+
 type ExpectedRevision = Readonly<{ expectedRevisionNumber: number }>;
 
 export type BallotLifecycleErrorCode =
@@ -408,6 +415,24 @@ async function replaceContent(
 function createTransactionOperations(database: Prisma.TransactionClient) {
   const policy = createAuthorizationPolicyService({ database });
 
+  async function loadAuthorizedJudgeName(input: {
+    judgeId: string;
+    tournamentId: string;
+  }) {
+    const judge = await database.judge.findUnique({
+      where: { id: input.judgeId },
+      select: { name: true, tournamentId: true },
+    });
+    if (
+      !judge ||
+      judge.tournamentId !== input.tournamentId ||
+      !judge.name.trim()
+    ) {
+      reject("FORBIDDEN");
+    }
+    return judge.name.trim();
+  }
+
   async function requireAdminForBallot(userId: string, ballotId: string) {
     try {
       await policy.requireResourceTournamentAdmin({
@@ -456,7 +481,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
   async function createJudgeDraft(input: {
     userId: string;
     pairingId: string;
-  } & BallotContentInput) {
+  } & JudgeBallotContentInput) {
     let authority;
     try {
       authority = await policy.requireJudgeAssignmentForPairing({
@@ -477,13 +502,14 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
       },
     });
     if (!pairing) reject("BALLOT_NOT_FOUND");
+    const judgeName = await loadAuthorizedJudgeName(authority);
     const scores = normalizeScores(input.scores, pairing.tournament.format, false);
     const awards = normalizeAwards(input.awardNominations);
     const created = await database.ballot.create({
       data: {
         pairingId: input.pairingId,
         judgeAssignmentId: authority.assignmentId,
-        judgeName: requireJudgeName(input.judgeName),
+        judgeName,
         provenance: "JUDGE_ONLINE",
         lifecycleStatus: "DRAFT",
         submitted: false,
@@ -515,10 +541,11 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
   async function saveJudgeBallot(input: {
     userId: string;
     ballotId: string;
-  } & ExpectedRevision & BallotContentInput) {
+  } & ExpectedRevision & JudgeBallotContentInput) {
     const ballot = await loadBallot(database, requireIdentifier(input.ballotId));
-    await requireJudgeOwnership(input.userId, ballot);
+    const authority = await requireJudgeOwnership(input.userId, ballot);
     if (ballot.lifecycleStatus === "SUBMITTED") reject("INVALID_TRANSITION");
+    const judgeName = await loadAuthorizedJudgeName(authority);
     const revisionNumber = await requireRevision(
       database,
       ballot.id,
@@ -527,7 +554,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     const updated = await replaceContent(
       database,
       ballot,
-      input,
+      { ...input, judgeName },
       ballot.lifecycleStatus,
       false
     );
@@ -548,10 +575,11 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
   async function submitJudgeBallot(input: {
     userId: string;
     ballotId: string;
-  } & ExpectedRevision & BallotContentInput) {
+  } & ExpectedRevision & JudgeBallotContentInput) {
     const ballot = await loadBallot(database, requireIdentifier(input.ballotId));
     const authority = await requireJudgeOwnership(input.userId, ballot);
     if (ballot.lifecycleStatus === "SUBMITTED") reject("INVALID_TRANSITION");
+    const judgeName = await loadAuthorizedJudgeName(authority);
     const revisionNumber = await requireRevision(
       database,
       ballot.id,
@@ -560,7 +588,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     const updated = await replaceContent(
       database,
       ballot,
-      input,
+      { ...input, judgeName },
       "SUBMITTED",
       true
     );
@@ -578,6 +606,48 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
       value: snapshot(updated),
     });
     return { ballot: updated, revision };
+  }
+
+  async function getJudgeBallotForPairing(input: {
+    userId: string;
+    pairingId: string;
+  }) {
+    let authority;
+    try {
+      authority = await policy.requireJudgeAssignmentForPairing({
+        userId: requireIdentifier(input.userId),
+        pairingId: requireIdentifier(input.pairingId),
+      });
+    } catch (error) {
+      if (error instanceof AuthorizationError) translateAuthorizationError(error);
+      throw error;
+    }
+    const ballots = await database.ballot.findMany({
+      where: {
+        pairingId: authority.pairingId,
+        judgeAssignmentId: authority.assignmentId,
+      },
+      take: 2,
+      include: ballotStateInclude,
+    });
+    if (ballots.length > 1) reject("SERVICE_UNAVAILABLE");
+    const ballot = ballots[0] ?? null;
+    if (!ballot) return { ballot: null, revisionNumber: 0 };
+    if (
+      ballot.provenance !== "JUDGE_ONLINE" ||
+      ballot.pairingId !== authority.pairingId ||
+      ballot.judgeAssignmentId !== authority.assignmentId ||
+      ballot.pairing.tournamentId !== authority.tournamentId
+    ) {
+      reject("BALLOT_NOT_FOUND");
+    }
+    const latest = await database.ballotRevision.findFirst({
+      where: { ballotId: ballot.id },
+      orderBy: { revisionNumber: "desc" },
+      select: { revisionNumber: true },
+    });
+    if (!latest) reject("SERVICE_UNAVAILABLE");
+    return { ballot, revisionNumber: latest.revisionNumber };
   }
 
   async function createAdminPaperBallot(input: {
@@ -747,6 +817,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
   }
 
   return {
+    getJudgeBallotForPairing,
     createJudgeDraft,
     saveJudgeBallot,
     submitJudgeBallot,
@@ -779,6 +850,9 @@ export function createBallotLifecycleService(input: { database: PrismaClient }) 
   };
 
   return {
+    getJudgeBallotForPairing: (
+      value: Parameters<ReturnType<typeof createTransactionOperations>["getJudgeBallotForPairing"]>[0]
+    ) => run((service) => service.getJudgeBallotForPairing(value)),
     createJudgeDraft: (
       value: Parameters<ReturnType<typeof createTransactionOperations>["createJudgeDraft"]>[0]
     ) => run((service) => service.createJudgeDraft(value)),

@@ -20,6 +20,7 @@ export const handlePairingUpdate = handlers.updatePairing;
 export const handlePairingDeletion = handlers.deletePairing;
 export const handleBallotCreation = handlers.createBallot;
 export const handleBallotUpdate = handlers.updateBallot;
+export const handleBallotReopen = handlers.reopenBallot;
 export const handleBallotDeletion = handlers.deleteBallot;
 export const handleChampionshipSave = handlers.saveChampionship;
 export const handleChampionshipBallotSave = handlers.saveChampionshipBallot;

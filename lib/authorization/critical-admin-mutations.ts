@@ -175,7 +175,14 @@ async function loadChampionship(
       include: {
         ballots: {
           where: { submitted: true, lifecycleStatus: "SUBMITTED" },
-          include: { scores: true },
+          include: {
+            scores: true,
+            revisions: {
+              select: { revisionNumber: true },
+              orderBy: { revisionNumber: "desc" },
+              take: 1,
+            },
+          },
           orderBy: { createdAt: "asc" },
         },
       },
@@ -183,7 +190,15 @@ async function loadChampionship(
   ]);
   return {
     teams: teams.sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber)),
-    pairing,
+    pairing: pairing
+      ? {
+          ...pairing,
+          ballots: pairing.ballots.map(({ revisions, ...ballot }) => ({
+            ...ballot,
+            revisionNumber: revisions[0]?.revisionNumber ?? 0,
+          })),
+        }
+      : null,
   };
 }
 
@@ -423,7 +438,10 @@ export function createCriticalAdminMutationHandlers(
         scores: input.scores as BallotScoreInput[],
         awardNominations: (input.awardNominations ?? []) as BallotAwardInput[],
       });
-      return response(result.ballot, 200);
+      return response(
+        { ...result.ballot, revisionNumber: result.revision.revisionNumber },
+        200
+      );
     });
   }
 
@@ -442,7 +460,27 @@ export function createCriticalAdminMutationHandlers(
         scores: input.scores as BallotScoreInput[],
         awardNominations: (input.awardNominations ?? []) as BallotAwardInput[],
       });
-      return response(result.ballot, 200);
+      return response(
+        { ...result.ballot, revisionNumber: result.revision.revisionNumber },
+        200
+      );
+    });
+  }
+
+  async function reopenBallot(request: Request) {
+    return run(async () => {
+      const actor = await authenticated(request);
+      const input = await body(request);
+      const result = await ballotLifecycle.reopenSubmittedBallotAsAdmin({
+        userId: actor.userId,
+        ballotId: requiredString(input.ballotId),
+        expectedRevisionNumber: Number(input.expectedRevisionNumber),
+        reason: String(input.reason ?? ""),
+      });
+      return response(
+        { ...result.ballot, revisionNumber: result.revision.revisionNumber },
+        200
+      );
     });
   }
 
@@ -591,6 +629,7 @@ export function createCriticalAdminMutationHandlers(
     deletePairing,
     createBallot,
     updateBallot,
+    reopenBallot,
     deleteBallot,
     saveChampionship,
     saveChampionshipBallot,

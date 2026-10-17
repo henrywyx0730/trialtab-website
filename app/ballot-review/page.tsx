@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
+
 type Tournament = {
   id: string;
   name: string;
@@ -37,7 +39,10 @@ type Ballot = {
   defenseTotal: number | null;
   winnerTeamId: string | null;
   margin: number | null;
-  createdAt: string;
+  provenance: "HISTORICAL_UNATTRIBUTED" | "ADMIN_PAPER" | "JUDGE_ONLINE";
+  lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED";
+  submitted: boolean;
+  revisionNumber: number;
 };
 
 export default function BallotReviewPage() {
@@ -85,6 +90,7 @@ export default function BallotReviewPage() {
 
   useEffect(() => {
     if (!selectedTournamentId) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPairings([]);
       setBallots([]);
       return;
@@ -94,7 +100,9 @@ export default function BallotReviewPage() {
       const pairingsRes = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
       const pairingsData = await pairingsRes.json();
 
-      const ballotsRes = await fetch("/api/ballots");
+      const ballotsRes = await fetch(
+        `/api/ballots?tournamentId=${selectedTournamentId}`
+      );
       const ballotsData = await ballotsRes.json();
 
       setPairings(pairingsData);
@@ -113,8 +121,10 @@ export default function BallotReviewPage() {
 
     setMessage("");
 
-    const res = await fetch(`/api/ballots?id=${ballotId}`, {
+    const res = await authenticatedMutationFetch(`/api/ballots?id=${ballotId}`, {
       method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({}),
     });
 
     const data = await res.json();
@@ -124,6 +134,50 @@ export default function BallotReviewPage() {
       setMessage("Ballot deleted.");
     } else {
       setMessage(data.error || "Failed to delete ballot.");
+    }
+  }
+
+  async function reopenBallot(ballot: Ballot) {
+    const reason = window.prompt(
+      "Reason for reopening this Judge ballot (saved in revision history):"
+    );
+    if (reason === null) return;
+    if (!reason.trim()) {
+      setMessage("A reopening reason is required.");
+      return;
+    }
+
+    setMessage("");
+    const res = await authenticatedMutationFetch("/api/ballots", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        ballotId: ballot.id,
+        expectedRevisionNumber: ballot.revisionNumber,
+        reason,
+      }),
+    });
+    const data = await res.json();
+    if (res.ok) {
+      setBallots((current) =>
+        current.map((item) =>
+          item.id === ballot.id
+            ? {
+                ...item,
+                lifecycleStatus: "REOPENED",
+                submitted: false,
+                revisionNumber: data.revisionNumber,
+              }
+            : item
+        )
+      );
+      setMessage("Ballot reopened for its assigned Judge.");
+    } else {
+      setMessage(
+        data.error === "CONCURRENT_MODIFICATION"
+          ? "This ballot changed after the list loaded. Reload before reopening it."
+          : data.error || "Failed to reopen ballot."
+      );
     }
   }
 
@@ -145,9 +199,9 @@ export default function BallotReviewPage() {
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
             Ballot Review
           </h1>
@@ -211,6 +265,9 @@ export default function BallotReviewPage() {
                       Winner: {getWinnerLabel(ballot, pairing)} · Margin{" "}
                       {ballot.margin ?? 0}
                     </p>
+                    <p className="mt-2 text-sm text-black">
+                      Status: {ballot.lifecycleStatus}
+                    </p>
                     {pairing &&
                       (pairing.prosecutionAllLossPenalty ||
                         pairing.defenseAllLossPenalty) && (
@@ -243,6 +300,15 @@ export default function BallotReviewPage() {
                     >
                       Edit
                     </Link>
+                    {ballot.provenance === "JUDGE_ONLINE" &&
+                      ballot.lifecycleStatus === "SUBMITTED" && (
+                        <button
+                          onClick={() => reopenBallot(ballot)}
+                          className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                        >
+                          Reopen for Judge
+                        </button>
+                      )}
                     <button
                       onClick={() => deleteBallot(ballot.id)}
                       className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"

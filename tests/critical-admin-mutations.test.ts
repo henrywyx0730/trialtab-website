@@ -595,6 +595,138 @@ test("invalid ADMIN correction leaves existing ballot children unchanged", () =>
     assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })).judgeName, "Judge A");
   }));
 
+test("ADMIN reopening is reasoned, revision-checked, and scoped to one online Ballot", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judge.create({
+      data: {
+        id: "operational-judge-a",
+        tournamentId: "tournament-a",
+        name: "Operational Judge A",
+        accessCode: "legacy-operational-a",
+      },
+    });
+    await database.judgeAssignment.create({
+      data: {
+        id: "online-assignment-a",
+        pairingId: "pairing-a",
+        judgeId: "operational-judge-a",
+        status: "submitted",
+      },
+    });
+    await database.ballot.create({
+      data: {
+        id: "online-ballot-a",
+        pairingId: "pairing-a",
+        judgeAssignmentId: "online-assignment-a",
+        judgeName: "Operational Judge A",
+        provenance: "JUDGE_ONLINE",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+      },
+    });
+    await database.ballotRevision.create({
+      data: {
+        id: "online-revision-a",
+        ballotId: "online-ballot-a",
+        revisionNumber: 1,
+        actorUserId: "judge-a",
+        actorRole: "JUDGE",
+        action: "SUBMITTED",
+        lifecycleStatus: "SUBMITTED",
+        snapshotJson: JSON.stringify({
+          ballot: { id: "online-ballot-a" },
+          scores: [],
+          awardNominations: [],
+        }),
+      },
+    });
+
+    const missingReason = await handlers.reopenBallot(
+      request({
+        method: "PUT",
+        path: "/api/ballots",
+        userId: "admin-a",
+        body: {
+          ballotId: "online-ballot-a",
+          expectedRevisionNumber: 1,
+          reason: " ",
+        },
+      })
+    );
+    assert.equal(missingReason.status, 400);
+
+    const stale = await handlers.reopenBallot(
+      request({
+        method: "PUT",
+        path: "/api/ballots",
+        userId: "admin-a",
+        body: {
+          ballotId: "online-ballot-a",
+          expectedRevisionNumber: 0,
+          reason: "Judge requested a correction",
+        },
+      })
+    );
+    assert.equal(stale.status, 409);
+
+    const foreign = await handlers.reopenBallot(
+      request({
+        method: "PUT",
+        path: "/api/ballots",
+        userId: "admin-b",
+        body: {
+          ballotId: "online-ballot-a",
+          expectedRevisionNumber: 1,
+          reason: "Foreign tournament attempt",
+        },
+      })
+    );
+    assert.equal(foreign.status, 404);
+
+    const reopened = await handlers.reopenBallot(
+      request({
+        method: "PUT",
+        path: "/api/ballots",
+        userId: "admin-a",
+        body: {
+          ballotId: "online-ballot-a",
+          expectedRevisionNumber: 1,
+          reason: "Judge requested a correction",
+        },
+      })
+    );
+    assert.equal(reopened.status, 200);
+    assert.equal((await body(reopened)).lifecycleStatus, "REOPENED");
+    assert.equal(
+      (
+        await database.ballot.findUniqueOrThrow({
+          where: { id: "online-ballot-a" },
+        })
+      ).submitted,
+      false
+    );
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "online-assignment-a" },
+        })
+      ).status,
+      "assigned"
+    );
+    assert.equal(
+      await database.ballotRevision.count({
+        where: { ballotId: "online-ballot-a" },
+      }),
+      2
+    );
+    assert.equal(
+      (
+        await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })
+      ).lifecycleStatus,
+      "SUBMITTED"
+    );
+  }));
+
 test("durable Ballot revisions prevent destructive ADMIN deletion", () =>
   fixture(async ({ database, handlers, request }) => {
     const beforeScores = await database.score.findMany({
@@ -774,6 +906,8 @@ test("production routes delegate mutations while reads remain separate and debug
     assert.match(source, /export async function GET|export const GET/);
     assert.doesNotMatch(source, /localStorage|activeTournamentId|numtAccount|accessCode/);
   }
+  const ballotRoute = readFileSync("app/api/ballots/route.ts", "utf8");
+  assert.match(ballotRoute, /export async function PUT/);
   const resetModule = await import("../app/api/dev/reset-simulation/route");
   const response = await resetModule.DELETE();
   assert.equal(response.status, 404);
@@ -886,6 +1020,13 @@ test("production mutation route exports enforce the shared authentication bounda
           pairingId: "missing",
           judgeName: "Denied",
           scores: [],
+        })
+      ),
+      ballotRoute.PUT(
+        unauthenticatedRequest("/api/ballots", "PUT", {
+          ballotId: "missing",
+          expectedRevisionNumber: 0,
+          reason: "Denied",
         })
       ),
       championshipRoute.PUT(

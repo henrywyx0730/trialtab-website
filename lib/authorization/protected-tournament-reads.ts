@@ -406,6 +406,9 @@ export function createProtectedTournamentReadHandlers(options: {
             id: true,
             pairingId: true,
             judgeName: true,
+            provenance: true,
+            lifecycleStatus: true,
+            submitted: true,
             pairing: { select: { tournamentId: true } },
             scores: {
               select: {
@@ -423,10 +426,26 @@ export function createProtectedTournamentReadHandlers(options: {
                 studentName: true,
               },
             },
+            revisions: {
+              select: {
+                revisionNumber: true,
+                actorRole: true,
+                action: true,
+                lifecycleStatus: true,
+                reason: true,
+                createdAt: true,
+              },
+              orderBy: { revisionNumber: "desc" },
+            },
           },
         });
         if (!ballot) throw new ProtectedReadRequestError(404, "NOT_FOUND");
-        return privateJson(ballot);
+        const { revisions, ...projected } = ballot;
+        return privateJson({
+          ...projected,
+          revisionNumber: revisions[0]?.revisionNumber ?? 0,
+          revisionHistory: revisions,
+        });
       }
 
       if (pairingId) {
@@ -449,10 +468,23 @@ export function createProtectedTournamentReadHandlers(options: {
           defenseTotal: true,
           winnerTeamId: true,
           margin: true,
+          provenance: true,
+          lifecycleStatus: true,
+          submitted: true,
+          revisions: {
+            select: { revisionNumber: true },
+            orderBy: { revisionNumber: "desc" },
+            take: 1,
+          },
         },
         orderBy: { createdAt: "desc" },
       });
-      return privateJson(ballots);
+      return privateJson(
+        ballots.map(({ revisions, ...ballot }) => ({
+          ...ballot,
+          revisionNumber: revisions[0]?.revisionNumber ?? 0,
+        }))
+      );
     });
   }
 
@@ -704,6 +736,14 @@ export function createProtectedTournamentReadHandlers(options: {
                 prosecutionTotal: true,
                 defenseTotal: true,
                 winnerTeamId: true,
+                provenance: true,
+                lifecycleStatus: true,
+                submitted: true,
+                revisions: {
+                  select: { revisionNumber: true },
+                  orderBy: { revisionNumber: "desc" },
+                  take: 1,
+                },
                 scores: {
                   select: {
                     side: true,
@@ -720,7 +760,15 @@ export function createProtectedTournamentReadHandlers(options: {
       ]);
       return privateJson({
         teams: teams.sort((a, b) => compareTeamNumbers(a.teamNumber, b.teamNumber)),
-        pairing,
+        pairing: pairing
+          ? {
+              ...pairing,
+              ballots: pairing.ballots.map(({ revisions, ...ballot }) => ({
+                ...ballot,
+                revisionNumber: revisions[0]?.revisionNumber ?? 0,
+              })),
+            }
+          : null,
       });
     });
   }
