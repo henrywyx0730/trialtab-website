@@ -70,7 +70,7 @@ test("fresh migrations enforce one JudgeAssignment per Judge and Pairing", () =>
     assert.equal(deployCommittedMigrations(repositoryRoot, temporary).status, 0);
     assert.equal(
       readdirSync(migrationsRoot).filter((entry) => /^\d/.test(entry)).length,
-      18
+      19
     );
     database.exec(`
       INSERT INTO "Tournament" (id, name, rounds, format)

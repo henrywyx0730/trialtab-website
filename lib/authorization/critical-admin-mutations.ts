@@ -529,6 +529,8 @@ export function createCriticalAdminMutationHandlers(
             winnerTeamId: facts.winnerTeamId,
             margin: facts.margin,
             generalComments: null,
+            provenance: "ADMIN_PAPER",
+            lifecycleStatus: "SUBMITTED",
             submitted: true,
             scores: { createMany: { data: scoreCreates(scores, true) } },
             awardNominations:
@@ -581,6 +583,7 @@ export function createCriticalAdminMutationHandlers(
             defenseTotal: facts.defenseTotal,
             winnerTeamId: facts.winnerTeamId,
             margin: facts.margin,
+            lifecycleStatus: "SUBMITTED",
             submitted: true,
             scores: { createMany: { data: scoreCreates(scores, true) } },
             awardNominations:
@@ -730,6 +733,7 @@ export function createCriticalAdminMutationHandlers(
               defenseTotal: facts.defenseTotal,
               winnerTeamId: facts.winnerTeamId,
               margin: facts.margin,
+              lifecycleStatus: "SUBMITTED",
               submitted: true,
               scores: { createMany: { data: scoreCreates(scores, false) } },
             },
@@ -743,6 +747,8 @@ export function createCriticalAdminMutationHandlers(
               defenseTotal: facts.defenseTotal,
               winnerTeamId: facts.winnerTeamId,
               margin: facts.margin,
+              provenance: "ADMIN_PAPER",
+              lifecycleStatus: "SUBMITTED",
               submitted: true,
               scores: { createMany: { data: scoreCreates(scores, false) } },
             },

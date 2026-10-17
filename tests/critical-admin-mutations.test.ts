@@ -511,6 +511,10 @@ test("ADMIN ballot mutations preserve scoring and atomically replace child rows"
     assert.equal(stored.prosecutionTotal, 41);
     assert.equal(stored.defenseTotal, 37);
     assert.equal(stored.winnerTeamId, "team-a1");
+    assert.equal(stored.provenance, "ADMIN_PAPER");
+    assert.equal(stored.lifecycleStatus, "SUBMITTED");
+    assert.equal(stored.submitted, true);
+    assert.equal(stored.judgeAssignmentId, null);
     assert.equal(stored.awardNominations[0].points, 5);
 
     const updated = await handlers.updateBallot(
@@ -519,6 +523,8 @@ test("ADMIN ballot mutations preserve scoring and atomically replace child rows"
     assert.equal(updated.status, 200);
     const corrected = await database.ballot.findUniqueOrThrow({ where: { id: created.id }, include: { scores: true, awardNominations: true } });
     assert.equal(corrected.winnerTeamId, "team-a2");
+    assert.equal(corrected.provenance, "ADMIN_PAPER");
+    assert.equal(corrected.lifecycleStatus, "SUBMITTED");
     assert.equal(corrected.scores.length, 2);
     assert.equal(corrected.awardNominations.length, 0);
     assert.equal((await handlers.deleteBallot(request({ method: "DELETE", path: `/api/ballots?id=${created.id}`, userId: "admin-a" }))).status, 200);
@@ -536,6 +542,51 @@ test("ballot child replacement rolls back when the write fails", () =>
     assert.equal((await database.ballot.findUniqueOrThrow({ where: { id: "ballot-a" } })).judgeName, "Judge A");
   }));
 
+test("durable Ballot revisions prevent destructive ADMIN deletion", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const beforeScores = await database.score.findMany({
+      where: { ballotId: "ballot-a" },
+    });
+    await database.ballotRevision.create({
+      data: {
+        id: "revision-ballot-a",
+        ballotId: "ballot-a",
+        revisionNumber: 1,
+        actorUserId: "admin-a",
+        actorRole: "ADMIN",
+        action: "CORRECTED",
+        lifecycleStatus: "SUBMITTED",
+        reason: "Preserve the corrected paper scoring record",
+        snapshotJson: JSON.stringify({
+          ballot: { judgeName: "Judge A" },
+          scores: beforeScores,
+          awardNominations: [],
+        }),
+      },
+    });
+
+    const response = await handlers.deleteBallot(
+      request({
+        method: "DELETE",
+        path: "/api/ballots?id=ballot-a",
+        userId: "admin-a",
+      })
+    );
+
+    assert.equal(response.status, 503);
+    assert.equal(await database.ballot.count({ where: { id: "ballot-a" } }), 1);
+    assert.deepEqual(
+      await database.score.findMany({ where: { ballotId: "ballot-a" } }),
+      beforeScores
+    );
+    assert.equal(
+      await database.ballotRevision.count({
+        where: { id: "revision-ballot-a" },
+      }),
+      1
+    );
+  }));
+
 test("ADMIN championship mutations remain scoped and return current championship state", () =>
   fixture(async ({ database, handlers, request }) => {
     const configured = await handlers.saveChampionship(
@@ -547,6 +598,8 @@ test("ADMIN championship mutations remain scoped and return current championship
     );
     assert.equal(saved.status, 200);
     const newBallot = await database.ballot.findFirstOrThrow({ where: { pairingId: "championship-a", judgeName: "New Final Judge" } });
+    assert.equal(newBallot.provenance, "ADMIN_PAPER");
+    assert.equal(newBallot.lifecycleStatus, "SUBMITTED");
     assert.equal((await handlers.deleteChampionshipBallot(request({ method: "DELETE", path: `/api/championship?ballotId=${newBallot.id}`, userId: "admin-a" }))).status, 200);
     assert.equal(await database.ballot.count({ where: { id: newBallot.id } }), 0);
   }));

@@ -85,8 +85,9 @@ function insertBallot(
   database
     .prepare(
       `INSERT INTO Ballot (
-        id, pairingId, judgeName, prosecutionTotal, defenseTotal, submitted
-      ) VALUES (?, ?, 'Judge', ?, ?, true)`
+        id, pairingId, judgeName, prosecutionTotal, defenseTotal,
+        lifecycleStatus, submitted
+      ) VALUES (?, ?, 'Judge', ?, ?, 'SUBMITTED', true)`
     )
     .run(
       values.id,

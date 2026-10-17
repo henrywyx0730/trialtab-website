@@ -237,6 +237,7 @@ async function makeFixture() {
       judgeName: "Another Judge",
       prosecutionTotal: 50,
       defenseTotal: 45,
+      lifecycleStatus: "SUBMITTED",
       submitted: true,
     },
   });

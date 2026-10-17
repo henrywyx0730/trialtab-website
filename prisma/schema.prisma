@@ -80,6 +80,35 @@ enum InvitationDeliveryProviderEventOutcome {
   CONFLICT
 }
 
+enum JudgeAssignmentPosition {
+  PRESIDING
+  SCORING
+}
+
+enum BallotProvenance {
+  HISTORICAL_UNATTRIBUTED
+  ADMIN_PAPER
+  JUDGE_ONLINE
+}
+
+enum BallotLifecycleStatus {
+  DRAFT
+  SUBMITTED
+  REOPENED
+}
+
+enum BallotRevisionActorRole {
+  ADMIN
+  JUDGE
+}
+
+enum BallotRevisionAction {
+  DRAFT_SAVED
+  SUBMITTED
+  REOPENED
+  CORRECTED
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -111,6 +140,7 @@ model User {
   authenticationChallenges AuthenticationChallenge[]
   sessions Session[]
   resultingAdminBootstrapGrants AdminBootstrapGrant[]
+  ballotRevisions BallotRevision[]
 }
 
 model Session {
@@ -314,9 +344,10 @@ model Pairing {
 }
 
 model Ballot {
-  id        String @id @default(cuid())
-  pairingId String
-  judgeName String
+  id                String  @id @default(cuid())
+  pairingId         String
+  judgeAssignmentId String?
+  judgeName         String
 
   prosecutionTotal Int?
   defenseTotal     Int?
@@ -324,12 +355,38 @@ model Ballot {
   margin           Int?
   generalComments  String?
 
-  submitted Boolean  @default(false)
-  createdAt  DateTime @default(now())
+  provenance      BallotProvenance      @default(ADMIN_PAPER)
+  lifecycleStatus BallotLifecycleStatus @default(DRAFT)
+  submitted       Boolean               @default(false)
+  createdAt       DateTime              @default(now())
 
-  pairing          Pairing @relation(fields: [pairingId], references: [id])
+  pairing          Pairing          @relation(fields: [pairingId], references: [id])
+  judgeAssignment  JudgeAssignment? @relation(fields: [judgeAssignmentId, pairingId], references: [id, pairingId], onDelete: Restrict, onUpdate: Cascade)
   scores           Score[]
   awardNominations AwardNomination[]
+  revisions        BallotRevision[]
+
+  @@unique([judgeAssignmentId, pairingId])
+}
+
+model BallotRevision {
+  id              String                  @id @default(cuid())
+  ballotId        String
+  revisionNumber  Int
+  actorUserId     String
+  actorRole       BallotRevisionActorRole
+  action          BallotRevisionAction
+  lifecycleStatus BallotLifecycleStatus
+  reason          String?
+  snapshotVersion Int                     @default(1)
+  snapshotJson    String
+  createdAt       DateTime                @default(now())
+
+  ballot Ballot @relation(fields: [ballotId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor  User   @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([ballotId, revisionNumber])
+  @@index([actorUserId, createdAt, id])
 }
 
 model Score {
@@ -401,16 +458,19 @@ model RoundRoleAssignment {
 }
 
 model JudgeAssignment {
-  id        String   @id @default(cuid())
+  id        String                   @id @default(cuid())
   pairingId String
   judgeId   String
-  status    String   @default("assigned") // assigned, submitted
-  createdAt DateTime @default(now())
+  position  JudgeAssignmentPosition?
+  status    String                   @default("assigned") // assigned, submitted
+  createdAt DateTime                 @default(now())
 
   pairing Pairing @relation(fields: [pairingId], references: [id])
   judge   Judge   @relation(fields: [judgeId], references: [id])
+  ballot  Ballot?
 
   @@unique([judgeId, pairingId])
+  @@unique([id, pairingId])
 }
 
 model AwardNomination {

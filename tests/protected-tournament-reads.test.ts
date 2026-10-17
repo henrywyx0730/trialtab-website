@@ -103,10 +103,10 @@ async function makeFixture() {
   });
   await database.ballot.createMany({
     data: [
-      { id: "ballot-a", pairingId: "pairing-a", judgeName: "Judge A", prosecutionTotal: 50, defenseTotal: 45, winnerTeamId: "team-a1", margin: 5, submitted: true, generalComments: "private comment a" },
-      { id: "ballot-b", pairingId: "pairing-b", judgeName: "Judge B", prosecutionTotal: 48, defenseTotal: 49, winnerTeamId: "team-b2", margin: 1, submitted: true, generalComments: "private comment b" },
-      { id: "ballot-c", pairingId: "pairing-c", judgeName: "Judge C", prosecutionTotal: 47, defenseTotal: 46, winnerTeamId: "team-c1", margin: 1, submitted: true, generalComments: "private comment c" },
-      { id: "championship-ballot-a", pairingId: "championship-a", judgeName: "Final Judge A", prosecutionTotal: 51, defenseTotal: 50, winnerTeamId: "team-a1", margin: 1, submitted: true },
+      { id: "ballot-a", pairingId: "pairing-a", judgeName: "Judge A", prosecutionTotal: 50, defenseTotal: 45, winnerTeamId: "team-a1", margin: 5, lifecycleStatus: "SUBMITTED", submitted: true, generalComments: "private comment a" },
+      { id: "ballot-b", pairingId: "pairing-b", judgeName: "Judge B", prosecutionTotal: 48, defenseTotal: 49, winnerTeamId: "team-b2", margin: 1, lifecycleStatus: "SUBMITTED", submitted: true, generalComments: "private comment b" },
+      { id: "ballot-c", pairingId: "pairing-c", judgeName: "Judge C", prosecutionTotal: 47, defenseTotal: 46, winnerTeamId: "team-c1", margin: 1, lifecycleStatus: "SUBMITTED", submitted: true, generalComments: "private comment c" },
+      { id: "championship-ballot-a", pairingId: "championship-a", judgeName: "Final Judge A", prosecutionTotal: 51, defenseTotal: 50, winnerTeamId: "team-a1", margin: 1, lifecycleStatus: "SUBMITTED", submitted: true },
     ],
   });
   await database.score.createMany({
