@@ -1,5 +1,23 @@
 This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
 
+## Browser smoke tests
+
+Run the isolated Chromium suite with:
+
+```bash
+npm run test:e2e
+```
+
+The runner uses Node 24.21.0, creates a disposable SQLite database in the
+operating system temporary directory, deploys committed migrations, starts a
+dedicated local Webpack development server on `127.0.0.1:3417`, and removes the
+database after the run. It refuses repository-local databases and never uses
+`dev.db`, live email delivery, or a public test-login route.
+
+Playwright reports, traces, screenshots, and saved browser authentication state
+are ignored by Git. Install Chromium once with `npx playwright install chromium`
+when preparing a new development machine.
+
 ## Getting Started
 
 First, run the development server:
