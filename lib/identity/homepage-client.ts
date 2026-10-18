@@ -1,0 +1,98 @@
+import { restoreAuthenticationContext } from "./authentication-entry-client";
+import type { BrowserFetch } from "./authenticated-fetch";
+
+export type HomepageTournament = Readonly<{
+  id: string;
+  name: string;
+  rounds: number;
+  format: string;
+  rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
+}>;
+
+export type HomepageLoadResult =
+  | Readonly<{ kind: "ANONYMOUS" }>
+  | Readonly<{
+      kind: "AUTHENTICATED";
+      userId: string;
+      tournaments: readonly HomepageTournament[];
+    }>
+  | Readonly<{ kind: "FORBIDDEN" }>
+  | Readonly<{ kind: "UNAVAILABLE" }>;
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseTournament(value: unknown): HomepageTournament | null {
+  if (
+    !isObject(value) ||
+    typeof value.id !== "string" ||
+    value.id.length === 0 ||
+    typeof value.name !== "string" ||
+    value.name.length === 0 ||
+    !Number.isSafeInteger(value.rounds) ||
+    (value.rounds as number) < 0 ||
+    typeof value.format !== "string" ||
+    value.format.length === 0 ||
+    (value.rankingFormulaVersion !== "legacy_v1" &&
+      value.rankingFormulaVersion !== "opponent_adjusted_v2")
+  ) {
+    return null;
+  }
+
+  return {
+    id: value.id,
+    name: value.name,
+    rounds: value.rounds as number,
+    format: value.format,
+    rankingFormulaVersion: value.rankingFormulaVersion,
+  };
+}
+
+async function readJson(response: Response) {
+  try {
+    return (await response.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+export async function loadHomepage(
+  fetchImplementation: BrowserFetch = fetch
+): Promise<HomepageLoadResult> {
+  const authentication = await restoreAuthenticationContext(fetchImplementation);
+  if (authentication.kind === "ANONYMOUS") return { kind: "ANONYMOUS" };
+  if (authentication.kind !== "AUTHENTICATED") {
+    return { kind: "UNAVAILABLE" };
+  }
+
+  try {
+    const response = await fetchImplementation("/api/tournaments", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (response.status === 401) return { kind: "ANONYMOUS" };
+    if (response.status === 403) return { kind: "FORBIDDEN" };
+    if (!response.ok) return { kind: "UNAVAILABLE" };
+
+    const value = await readJson(response);
+    if (!Array.isArray(value)) return { kind: "UNAVAILABLE" };
+
+    const tournaments: HomepageTournament[] = [];
+    for (const item of value) {
+      const tournament = parseTournament(item);
+      if (!tournament) return { kind: "UNAVAILABLE" };
+      tournaments.push(tournament);
+    }
+
+    return {
+      kind: "AUTHENTICATED",
+      userId: authentication.context.user.id,
+      tournaments,
+    };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
