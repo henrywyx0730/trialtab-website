@@ -3,14 +3,32 @@ type AuthenticationContextResponse = Readonly<{
   csrfToken?: string;
 }>;
 
-export async function authenticatedMutationFetch(
+export type BrowserFetch = (
   input: RequestInfo | URL,
-  init: RequestInit
+  init?: RequestInit
+) => Promise<Response>;
+
+export function fetchAuthenticationContext(
+  fetchImplementation?: BrowserFetch
 ) {
-  const contextResponse = await fetch("/api/auth/me", {
+  if (!fetchImplementation) {
+    return fetch("/api/auth/me", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+  }
+  return fetchImplementation("/api/auth/me", {
     cache: "no-store",
     credentials: "same-origin",
   });
+}
+
+export async function authenticatedMutationFetch(
+  input: RequestInfo | URL,
+  init: RequestInit,
+  fetchImplementation?: BrowserFetch
+) {
+  const contextResponse = await fetchAuthenticationContext(fetchImplementation);
   if (!contextResponse.ok) return contextResponse;
 
   const context = (await contextResponse.json()) as AuthenticationContextResponse;
@@ -23,7 +41,7 @@ export async function authenticatedMutationFetch(
 
   const headers = new Headers(init.headers);
   headers.set("x-numt-csrf", context.csrfToken);
-  return fetch(input, {
+  return (fetchImplementation ?? fetch)(input, {
     ...init,
     credentials: "same-origin",
     headers,
