@@ -166,7 +166,7 @@ export default function TeamsPage() {
           </a>
           <h1 className="mt-6 text-3xl font-semibold text-black">Teams</h1>
           <p className="mt-2 text-black">
-            Add team numbers for the selected NUMT tournament.
+            Add team numbers for the selected tournament.
           </p>
           {activeTournamentId === selectedTournamentId &&
             activeTournamentName && (

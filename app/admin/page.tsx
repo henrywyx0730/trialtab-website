@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import TrialTabBrand from "@/components/trialtab-brand";
 
 type Account = {
   role: string;
@@ -27,15 +28,15 @@ export default function AdminPage() {
   }, []);
 
   return (
-    <main className="min-h-screen bg-white p-10 text-black">
+    <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-10">
       <div className="mx-auto max-w-6xl space-y-8">
-        <div>
-          <a href="/" className="text-sm text-black hover:underline">← Home</a>
+        <header className="border-b-2 border-black pb-6">
+          <TrialTabBrand context="Admin Portal" />
           <h1 className="mt-6 text-4xl font-semibold">Admin Portal</h1>
           <p className="mt-2 text-black">
             {account?.name ? `Logged in as ${account.name}.` : "Tournament management dashboard."}
           </p>
-        </div>
+        </header>
 
         <section className="grid gap-4 md:grid-cols-3">
           {adminLinks.map((link) => (

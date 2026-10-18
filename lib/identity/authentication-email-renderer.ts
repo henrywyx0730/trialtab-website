@@ -12,21 +12,21 @@ type RenderInput = {
 function copyForPurpose(purpose: AuthenticationChallengePurpose) {
   if (purpose === "SIGN_IN") {
     return {
-      subject: "Your NUMT sign-in code",
-      action: "sign in to NUMT",
+      subject: "Your TrialTab sign-in code",
+      action: "sign in to TrialTab",
     };
   }
   if (purpose === "ACCOUNT_ESTABLISHMENT") {
     return {
-      subject: "Your NUMT verification code",
-      action: "verify your email for NUMT account setup",
+      subject: "Your TrialTab verification code",
+      action: "verify your email for TrialTab account setup",
     };
   }
   if (purpose === "ADMIN_BOOTSTRAP") {
     return {
-      subject: "Your NUMT administrator setup code",
+      subject: "Your TrialTab administrator setup code",
       action:
-        "complete the one-time administrator setup initiated by a trusted NUMT operator",
+        "complete the one-time administrator setup initiated by a trusted TrialTab operator",
     };
   }
   throw new Error("Authentication email purpose is invalid.");

@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import TrialTabBrand from "@/components/trialtab-brand";
 import {
   canonicalizeActivationIdForEntry,
   claimActivationForAuthenticatedUser,
@@ -98,7 +99,7 @@ export default function ActivatePage() {
       );
     } else {
       setMessage(
-        "NUMT could not check this invitation. Check your connection and try again."
+        "TrialTab could not check this invitation. Check your connection and try again."
       );
     }
   }, []);
@@ -180,8 +181,8 @@ export default function ActivatePage() {
     setFlowStep("SUCCESS");
     setMessage(
       result.kind === "AUTHENTICATED"
-        ? "Your invitation is activated and your NUMT session is ready."
-        : "Your invitation was activated, but NUMT could not refresh your session. Sign in again to continue."
+        ? "Your invitation is activated and your TrialTab session is ready."
+        : "Your invitation was activated, but TrialTab could not refresh your session. Sign in again to continue."
     );
   }
 
@@ -208,7 +209,7 @@ export default function ActivatePage() {
     } else if (result.kind === "RATE_LIMITED") {
       setMessage("Please wait before trying to activate this invitation again.");
     } else {
-      setMessage("NUMT could not activate this invitation. Try again.");
+      setMessage("TrialTab could not activate this invitation. Try again.");
     }
   }
 
@@ -216,7 +217,7 @@ export default function ActivatePage() {
     event?.preventDefault();
     const email = accountEmail.trim();
     if (!email) {
-      setMessage("Enter the email address you want to use for your NUMT account.");
+      setMessage("Enter the email address you want to use for your TrialTab account.");
       return;
     }
     setRequestState("REQUESTING_CODE");
@@ -226,7 +227,7 @@ export default function ActivatePage() {
     if (result.kind === "RATE_LIMITED") {
       setMessage("Please wait before requesting another code.");
     } else if (result.kind === "UNAVAILABLE") {
-      setMessage("NUMT could not send a code. Check your connection and try again.");
+      setMessage("TrialTab could not send a code. Check your connection and try again.");
     } else {
       setAccountEmail(email);
       setEstablishmentSelector(result.selector);
@@ -268,7 +269,7 @@ export default function ActivatePage() {
     } else if (result.kind === "RATE_LIMITED") {
       setMessage("Too many attempts. Please wait before trying again.");
     } else {
-      setMessage("NUMT could not complete activation. Check your connection and retry.");
+      setMessage("TrialTab could not complete activation. Check your connection and retry.");
     }
   }
 
@@ -276,7 +277,7 @@ export default function ActivatePage() {
     event?.preventDefault();
     const email = signInEmail.trim();
     if (!email) {
-      setMessage("Enter the email address connected to your NUMT account.");
+      setMessage("Enter the email address connected to your TrialTab account.");
       return;
     }
     setRequestState("REQUESTING_CODE");
@@ -286,14 +287,14 @@ export default function ActivatePage() {
     if (result.kind === "RATE_LIMITED") {
       setMessage("Please wait before requesting another code.");
     } else if (result.kind === "UNAVAILABLE") {
-      setMessage("NUMT could not send a sign-in code. Try again.");
+      setMessage("TrialTab could not send a sign-in code. Try again.");
     } else {
       setSignInEmail(email);
       setSignInSelector(result.selector);
       setSignInOtp("");
       setFlowStep("SIGN_IN_OTP");
       setMessage(
-        "If this email can sign in to NUMT, a new code has been sent."
+        "If this email can sign in to TrialTab, a new code has been sent."
       );
     }
   }
@@ -328,7 +329,7 @@ export default function ActivatePage() {
           ? "That code is incorrect or expired. Try again or request a new code."
           : result.kind === "RATE_LIMITED"
             ? "Too many attempts. Please wait before trying again."
-            : "NUMT could not complete sign-in. Check your connection and retry."
+            : "TrialTab could not complete sign-in. Check your connection and retry."
       );
     }
   }
@@ -340,12 +341,10 @@ export default function ActivatePage() {
     <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-12">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-6xl flex-col">
         <header className="flex items-center justify-between border-b-2 border-black py-4">
+          <TrialTabBrand context="Invitation activation" />
           <Link href="/" className="text-sm font-semibold hover:underline">
-            Back to NUMT
+            Home
           </Link>
-          <p className="text-sm font-bold uppercase tracking-[0.18em]">
-            NUMT Tabulator
-          </p>
         </header>
 
         <section className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(380px,480px)] lg:gap-16 lg:py-16">
@@ -354,11 +353,11 @@ export default function ActivatePage() {
               Tournament invitation
             </p>
             <h1 className="mt-4 text-4xl font-semibold leading-tight sm:text-5xl">
-              Activate your NUMT access
+              Activate your tournament access
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-neutral-700 sm:text-lg">
               Confirm the invitation, then use a verified email to create or sign in
-              to your global NUMT account.
+              to your global TrialTab account.
             </p>
             <div className="mt-9 border-y border-neutral-300 py-4 text-sm leading-6 text-neutral-700">
               Your account email does not need to match the address that received the
@@ -453,7 +452,7 @@ export default function ActivatePage() {
                 <h2 className="mt-3 text-2xl font-semibold">
                   {sessionState === "AUTHENTICATED"
                     ? "Claim with your signed-in account"
-                    : "Connect a NUMT account"}
+                    : "Connect a TrialTab account"}
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   {sessionState === "AUTHENTICATED"
@@ -480,7 +479,7 @@ export default function ActivatePage() {
                       disabled={sessionState === "CHECKING"}
                       className={primaryButtonClass}
                     >
-                      Create a NUMT account
+                      Create a TrialTab account
                     </button>
                     <button
                       type="button"
@@ -690,7 +689,7 @@ export default function ActivatePage() {
                 <h2 className="mt-3 text-2xl font-semibold">Your invitation is active</h2>
                 <p className="mt-4 text-sm leading-6 text-neutral-700">{message}</p>
                 <Link href="/" className={`mt-6 block text-center ${primaryButtonClass}`}>
-                  Return to NUMT
+                  Return to TrialTab
                 </Link>
               </div>
             ) : null}

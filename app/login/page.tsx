@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import TrialTabBrand from "@/components/trialtab-brand";
 import {
   logoutAuthenticatedUser,
   requestSignInCode,
@@ -43,7 +44,7 @@ export default function LoginPage() {
 
       setPageState("UNAVAILABLE");
       setMessage(
-        "NUMT could not check your session. Try again when your connection is available."
+        "TrialTab could not check your session. Try again when your connection is available."
       );
       return result.kind;
     },
@@ -69,7 +70,7 @@ export default function LoginPage() {
     event?.preventDefault();
     const requestedEmail = email.trim();
     if (!requestedEmail) {
-      setMessage("Enter the email address connected to your NUMT account.");
+      setMessage("Enter the email address connected to your TrialTab account.");
       return;
     }
 
@@ -84,7 +85,7 @@ export default function LoginPage() {
     }
     if (result.kind === "UNAVAILABLE") {
       setMessage(
-        "NUMT could not send a sign-in code. Check your connection and try again."
+        "TrialTab could not send a sign-in code. Check your connection and try again."
       );
       return;
     }
@@ -94,7 +95,7 @@ export default function LoginPage() {
     setOtp("");
     setEntryStep("OTP");
     setMessage(
-      "If this email can sign in to NUMT, a new code has been sent. Check your inbox."
+      "If this email can sign in to TrialTab, a new code has been sent. Check your inbox."
     );
   }
 
@@ -125,7 +126,7 @@ export default function LoginPage() {
     if (result.kind === "UNAVAILABLE") {
       setRequestState("IDLE");
       setMessage(
-        "NUMT could not complete sign-in. Check your connection and try again."
+        "TrialTab could not complete sign-in. Check your connection and try again."
       );
       return;
     }
@@ -147,7 +148,7 @@ export default function LoginPage() {
     setRequestState("IDLE");
 
     if (result.kind === "UNAVAILABLE") {
-      setMessage("NUMT could not sign you out. Check your connection and try again.");
+      setMessage("TrialTab could not sign you out. Check your connection and try again.");
       return;
     }
 
@@ -173,12 +174,10 @@ export default function LoginPage() {
     <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-12">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-6xl flex-col">
         <header className="flex items-center justify-between border-b-2 border-black py-4">
+          <TrialTabBrand context="Secure access" />
           <Link href="/" className="text-sm font-semibold hover:underline">
-            Back to NUMT
+            Home
           </Link>
-          <p className="text-sm font-bold uppercase tracking-[0.18em]">
-            NUMT Tabulator
-          </p>
         </header>
 
         <section className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)] lg:gap-16 lg:py-16">
@@ -187,7 +186,7 @@ export default function LoginPage() {
               Secure account access
             </p>
             <h1 className="mt-4 text-4xl font-semibold leading-tight sm:text-5xl">
-              Sign in to NUMT
+              Sign in to TrialTab
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-neutral-700 sm:text-lg">
               Use the temporary code sent to your verified email. Your tournament
@@ -251,10 +250,10 @@ export default function LoginPage() {
                   Signed in
                 </p>
                 <h2 className="mt-3 text-2xl font-semibold">
-                  Your NUMT session is active
+                  Your TrialTab session is active
                 </h2>
                 <p className="mt-4 text-sm leading-6 text-neutral-700">
-                  You are authenticated as a global NUMT user. Tournament roles and
+                  You are authenticated as a global TrialTab user. Tournament roles and
                   permissions are checked by the server when you access each workflow.
                 </p>
                 <dl className="mt-6 border-y border-neutral-300 py-4 text-sm">
@@ -296,7 +295,7 @@ export default function LoginPage() {
                   Request a sign-in code
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  Enter the verified email address connected to your NUMT account.
+                  Enter the verified email address connected to your TrialTab account.
                 </p>
                 <label htmlFor="email" className="mt-6 block text-sm font-semibold">
                   Email address
@@ -404,7 +403,7 @@ export default function LoginPage() {
         </section>
 
         <footer className="border-t border-neutral-300 py-4 text-xs leading-5 text-neutral-600">
-          Sign-in confirms your global NUMT account only. Tournament access is always
+          Sign-in confirms your global TrialTab account only. Tournament access is always
           determined from current server records.
         </footer>
       </div>

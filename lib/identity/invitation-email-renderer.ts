@@ -66,7 +66,7 @@ export function renderActivationInvitation(
       ? `Team: ${input.identity.teamDisplay}\n`
       : "";
   const text = [
-    "NUMT invitation",
+    "TrialTab invitation",
     "",
     `Tournament: ${input.identity.tournamentName}`,
     `For: ${input.identity.personName}`,
@@ -93,14 +93,14 @@ export function renderActivationInvitation(
 <html lang="en">
   <body style="margin:0;padding:24px;background:#ffffff;color:#000000;font-family:Arial,sans-serif;line-height:1.5">
     <main style="max-width:640px;margin:0 auto">
-      <h1 style="font-size:24px;margin:0 0 24px">NUMT invitation</h1>
+      <h1 style="font-size:24px;margin:0 0 24px">TrialTab invitation</h1>
       <p><strong>Tournament:</strong> ${tournamentName}</p>
       <p><strong>For:</strong> ${personName}</p>
       <p><strong>Role:</strong> ${role}</p>
       ${teamHtml}
       <p>This invitation is intended for you. Use the temporary Activation ID below to claim your tournament identity.</p>
       <p><strong>Activation ID:</strong><br><code>${escapeHtml(input.activationId)}</code></p>
-      <p><a href="${escapeHtml(activationUrl)}">Open NUMT activation</a></p>
+      <p><a href="${escapeHtml(activationUrl)}">Open invitation in TrialTab</a></p>
       <p><strong>Expires:</strong> ${escapeHtml(expiration)}</p>
       <p>Do not forward or share this invitation.</p>
       <p>If this invitation is not intended for you, do not use it and contact the tournament administrator.</p>
@@ -109,7 +109,7 @@ export function renderActivationInvitation(
 </html>`;
 
   return {
-    subject: `NUMT invitation: ${headerLine(input.identity.tournamentName)}`,
+    subject: `TrialTab invitation: ${headerLine(input.identity.tournamentName)}`,
     text,
     html,
   };

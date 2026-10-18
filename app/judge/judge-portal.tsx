@@ -9,6 +9,7 @@ import {
   type FormEvent,
 } from "react";
 
+import TrialTabBrand from "@/components/trialtab-brand";
 import {
   buildAwardFields,
   buildScoreFields,
@@ -483,7 +484,7 @@ export default function JudgePortal() {
     return (
       <main className="flex min-h-screen items-center justify-center bg-white p-6 text-black">
         <section className="w-full max-w-md border border-black p-6">
-          <p className="text-xs font-bold uppercase tracking-[0.18em]">TrialTab</p>
+          <TrialTabBrand context="Judge Portal" />
           <h1 className="mt-3 text-3xl font-semibold">Judge Portal</h1>
           <p className="mt-3 text-sm leading-6">
             {message ||
@@ -518,10 +519,7 @@ export default function JudgePortal() {
     <main className="min-h-screen bg-white text-black">
       <header className="border-b border-black px-4 py-4 sm:px-6">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold uppercase tracking-[0.18em]">TrialTab</p>
-            <h1 className="text-2xl font-semibold">Judge Portal</h1>
-          </div>
+          <TrialTabBrand context="Judge Portal" />
           <nav
             className="flex items-center gap-4 text-sm font-medium"
             aria-label="Judge navigation"

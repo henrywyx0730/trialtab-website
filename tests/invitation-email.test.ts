@@ -89,7 +89,7 @@ test("participant and judge invitation rendering is complete and HTML-safe", () 
   });
 
   for (const message of [participant, judge]) {
-    assert.match(message.subject, /NUMT invitation/);
+    assert.match(message.subject, /TrialTab invitation/);
     assert.match(message.text, new RegExp(activationId));
     assert.match(message.html, new RegExp(activationId));
     assert.match(message.text, /temporary/i);
@@ -102,8 +102,10 @@ test("participant and judge invitation rendering is complete and HTML-safe", () 
   }
 
   assert.match(participant.text, /Participant/);
+  assert.match(participant.text, /TrialTab invitation/);
   assert.match(participant.text, /Team 5 - Objection Overruled/);
   assert.match(judge.text, /Judge/);
+  assert.match(judge.subject, /NUMT Summer/);
   assert.doesNotMatch(judge.text, /Team /);
   assert.match(participant.html, /NUMT &lt;Summer&gt;/);
   assert.match(participant.html, /Alice &amp; Bob/);
@@ -127,7 +129,7 @@ test("Resend mapping uses one idempotent request and bounded provider results", 
   });
   const message = {
     recipientEmail: "alice@example.test",
-    subject: "NUMT invitation",
+    subject: "TrialTab invitation",
     text: "Plain text",
     html: "<p>HTML</p>",
     idempotencyKey: "delivery-attempt-1",
@@ -143,7 +145,7 @@ test("Resend mapping uses one idempotent request and bounded provider results", 
     {
       from: "NUMT <noreply@example.test>",
       to: ["alice@example.test"],
-      subject: "NUMT invitation",
+      subject: "TrialTab invitation",
       text: "Plain text",
       html: "<p>HTML</p>",
       tags: [

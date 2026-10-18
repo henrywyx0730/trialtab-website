@@ -35,11 +35,12 @@ test("authentication OTP renderer is purpose-specific, secret-minimal, and link-
     expiresAt,
   });
 
-  assert.equal(signIn.subject, "Your NUMT sign-in code");
-  assert.equal(establishment.subject, "Your NUMT verification code");
-  assert.equal(bootstrap.subject, "Your NUMT administrator setup code");
+  assert.equal(signIn.subject, "Your TrialTab sign-in code");
+  assert.equal(establishment.subject, "Your TrialTab verification code");
+  assert.equal(bootstrap.subject, "Your TrialTab administrator setup code");
   for (const message of [signIn, establishment]) {
-    assert.match(message.text, /NUMT/);
+    assert.match(message.text, /TrialTab/);
+    assert.doesNotMatch(message.text + message.html, /NUMT/);
     assert.match(message.text, new RegExp(otp));
     assert.match(message.html, new RegExp(otp));
     assert.match(message.text, /10 minutes/i);
@@ -55,7 +56,7 @@ test("authentication OTP renderer is purpose-specific, secret-minimal, and link-
   assert.match(establishment.text, /verify.*email/i);
   assert.doesNotMatch(establishment.text, /your existing account|account already exists/i);
   assert.match(bootstrap.text, /one-time administrator setup/i);
-  assert.match(bootstrap.text, /trusted NUMT operator/i);
+  assert.match(bootstrap.text, /trusted TrialTab operator/i);
   assert.doesNotMatch(
     bootstrap.text + bootstrap.html,
     /bootstrap selector|tournament id|user id|session|Activation ID|membership.*granted|administrator.*granted/i
@@ -131,7 +132,7 @@ test("Resend authentication adapter maps exact fields with isolated idempotency 
     recipientEmail: "person@example.test",
     purpose: "SIGN_IN" as const,
     challengeId: "challenge-1",
-    subject: "Your NUMT sign-in code",
+    subject: "Your TrialTab sign-in code",
     text: `Code ${otp}`,
     html: `<p>Code ${otp}</p>`,
     idempotencyKey: "numt-auth-otp:challenge-1",

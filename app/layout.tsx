@@ -4,11 +4,19 @@ import { GeistSans } from "geist/font/sans";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "NUMT Tabulator",
-  description: "Paper ballot tabulation system for NUMT tournament operations.",
-  icons: {
-    icon: "/icon.png",
-    apple: "/apple-icon.png",
+  title: "TrialTab",
+  description: "Mock Trial Tournament Management & Tabulation",
+  applicationName: "TrialTab",
+  openGraph: {
+    title: "TrialTab",
+    description: "Mock Trial Tournament Management & Tabulation",
+    siteName: "TrialTab",
+    type: "website",
+  },
+  twitter: {
+    card: "summary",
+    title: "TrialTab",
+    description: "Mock Trial Tournament Management & Tabulation",
   },
 };
 

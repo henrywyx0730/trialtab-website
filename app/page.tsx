@@ -1,8 +1,10 @@
 "use client";
 
+import Image from "next/image";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
+import TrialTabBrand from "@/components/trialtab-brand";
 import {
   loadHomepage,
   type HomepageLoadResult,
@@ -36,9 +38,7 @@ export default function Home() {
     <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-12">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-6xl flex-col">
         <header className="flex items-center justify-between border-b-2 border-black py-4">
-          <Link href="/" className="text-sm font-bold uppercase tracking-[0.18em]">
-            TrialTab
-          </Link>
+          <TrialTabBrand />
           <nav aria-label="Account" className="flex items-center gap-5 text-sm font-semibold">
             {pageState.kind === "ANONYMOUS" ? (
               <Link href="/activate" className="hover:underline">
@@ -66,13 +66,14 @@ export default function Home() {
               <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
                 Tournament operations
               </p>
-              <h1 className="mt-4 text-5xl font-semibold leading-none tracking-tight sm:text-6xl lg:text-7xl">
-                TrialTab
-              </h1>
-              <p className="mt-6 max-w-2xl text-lg leading-8 text-neutral-700">
-                A focused workspace for tournament administration, assigned Judge
-                Ballots, and reliable tab-room operations.
-              </p>
+              <Image
+                src="/branding/trialtab-lockup-vertical-white.png"
+                alt="TrialTab - Mock Trial Tournament Management & Tabulation"
+                width={619}
+                height={620}
+                priority
+                className="mt-4 h-auto w-full max-w-[20rem] sm:max-w-[23rem]"
+              />
               <div className="mt-9 flex flex-col gap-3 sm:flex-row">
                 <Link
                   href="/login"
