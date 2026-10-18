@@ -67,6 +67,14 @@ async function json(response: Response) {
   return response.json() as Promise<Record<string, unknown>>;
 }
 
+function selectorFromResponse(body: Record<string, unknown>) {
+  assert.deepEqual(Object.keys(body), ["ok", "selector"]);
+  assert.equal(body.ok, true);
+  assert.equal(typeof body.selector, "string");
+  assert.match(body.selector as string, /^[A-Za-z0-9_-]{22}$/);
+  return body.selector as string;
+}
+
 async function makeFixture() {
   const temporary = createDisposableTestDatabase("numt-activation-http-");
   deployCommittedMigrations(process.cwd(), temporary);
@@ -255,8 +263,19 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
       })
     );
     assert.equal(valid.status, 202);
-    assert.deepEqual(await json(valid), { ok: true });
+    assert.equal(valid.headers.get("cache-control"), "private, no-store");
+    const validBody = await json(valid);
+    const realSelector = selectorFromResponse(validBody);
     assert.equal(await fixture.database.authenticationChallenge.count(), 1);
+    assert.equal(
+      (
+        await fixture.database.authenticationChallenge.findFirstOrThrow({
+          where: { purpose: "ACCOUNT_ESTABLISHMENT", status: "ACTIVE" },
+          select: { selector: true },
+        })
+      ).selector,
+      realSelector
+    );
     assert.equal(fixture.messages.length, 0);
     assert.equal(fixture.deferred.length, 1);
     await fixture.deferred.shift()?.();
@@ -274,6 +293,26 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
         isPrimary: true,
       },
     });
+    await fixture.database.user.create({
+      data: { id: "disabled", status: "DISABLED", disabledAt: now },
+    });
+    await fixture.database.userEmail.create({
+      data: {
+        id: "disabled-email",
+        userId: "disabled",
+        displayEmail: "disabled@example.test",
+        normalizedEmail: "disabled@example.test",
+        verifiedAt: now,
+        isPrimary: true,
+      },
+    });
+    const countsBeforeDecoys = {
+      users: await fixture.database.user.count(),
+      emails: await fixture.database.userEmail.count(),
+      challenges: await fixture.database.authenticationChallenge.count(),
+      sessions: await fixture.database.session.count(),
+      memberships: await fixture.database.tournamentMembership.count(),
+    };
     const existing = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
@@ -286,33 +325,90 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
         email: "unused@example.test",
       })
     );
+    const disabled = await fixture.handlers.requestAccountEstablishmentChallenge(
+      post("/api/activate/account-establishment/challenges", {
+        activationId: fixture.issued.activationId,
+        email: "disabled@example.test",
+      })
+    );
     assert.equal(existing.status, 202);
     assert.equal(invalid.status, 202);
-    assert.deepEqual(await json(existing), await json(invalid));
-    assert.equal(await fixture.database.authenticationChallenge.count(), 1);
+    assert.equal(disabled.status, 202);
+    const existingBody = await json(existing);
+    const invalidBody = await json(invalid);
+    const disabledBody = await json(disabled);
+    const existingSelector = selectorFromResponse(existingBody);
+    const invalidSelector = selectorFromResponse(invalidBody);
+    const disabledSelector = selectorFromResponse(disabledBody);
+    assert.equal(
+      JSON.stringify(existingBody).length,
+      JSON.stringify(validBody).length
+    );
+    assert.equal(
+      JSON.stringify(invalidBody).length,
+      JSON.stringify(validBody).length
+    );
+    assert.equal(
+      JSON.stringify(disabledBody).length,
+      JSON.stringify(validBody).length
+    );
+    assert.equal(existing.headers.get("cache-control"), "private, no-store");
+    assert.equal(invalid.headers.get("cache-control"), "private, no-store");
+    assert.equal(disabled.headers.get("cache-control"), "private, no-store");
+    assert.notEqual(existingSelector, realSelector);
+    assert.notEqual(invalidSelector, realSelector);
+    assert.notEqual(disabledSelector, realSelector);
+    assert.notEqual(existingSelector, invalidSelector);
+    assert.notEqual(invalidSelector, disabledSelector);
+    assert.deepEqual(
+      {
+        users: await fixture.database.user.count(),
+        emails: await fixture.database.userEmail.count(),
+        challenges: await fixture.database.authenticationChallenge.count(),
+        sessions: await fixture.database.session.count(),
+        memberships: await fixture.database.tournamentMembership.count(),
+      },
+      countsBeforeDecoys
+    );
     assert.equal(fixture.deferred.length, 0);
+    const rejectedDecoy = await fixture.handlers.completeAccountEstablishment(
+      post("/api/activate/account-establishment/complete", {
+        activationId: fixture.issued.activationId,
+        selector: existingSelector,
+        otp: "2345-6789",
+      })
+    );
+    assert.equal(rejectedDecoy.status, 401);
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(
+      (
+        await fixture.database.activationCredential.findUniqueOrThrow({
+          where: { id: fixture.issued.credential.id },
+          select: { status: true },
+        })
+      ).status,
+      "ACTIVE"
+    );
     assert.ok(fixture.rateKeys.every((keys) => keys.every((key) => !key.includes("Person@") && !key.includes(fixture.issued.activationId))));
   }));
 
 test("account completion atomically establishes the claim then writes the cookie", () =>
   withFixture(async (fixture) => {
-    await fixture.handlers.requestAccountEstablishmentChallenge(
+    const challengeResponse = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
         email: "person@example.test",
       })
     );
+    const selector = selectorFromResponse(await json(challengeResponse));
     await fixture.deferred.shift()?.();
     const message = fixture.messages[0];
     const otp = message.text.match(/[A-Z2-9]{4}-[A-Z2-9]{4}/)?.[0];
     assert.ok(otp);
-    const challenge = await fixture.database.authenticationChallenge.findFirstOrThrow({
-      where: { purpose: "ACCOUNT_ESTABLISHMENT", status: "ACTIVE" },
-    });
     const response = await fixture.handlers.completeAccountEstablishment(
       post("/api/activate/account-establishment/complete", {
         activationId: fixture.issued.activationId,
-        selector: challenge.selector,
+        selector,
         otp,
       })
     );
@@ -387,11 +483,33 @@ test("authenticated claim requires exact-session CSRF and rotates the session", 
 test("rate-limit denial and unavailability fail closed before activation lookup", () =>
   withFixture(async (fixture) => {
     fixture.setRate({ kind: "DENIED" });
+    const challengeDenied =
+      await fixture.handlers.requestAccountEstablishmentChallenge(
+        post("/api/activate/account-establishment/challenges", {
+          activationId: fixture.issued.activationId,
+          email: "person@example.test",
+        })
+      );
+    assert.equal(challengeDenied.status, 429);
+    assert.deepEqual(await json(challengeDenied), { error: "RATE_LIMITED" });
+    assert.equal(await fixture.database.authenticationChallenge.count(), 0);
     const denied = await fixture.handlers.preview(
       post("/api/activate/preview", { activationId: fixture.issued.activationId })
     );
     assert.equal(denied.status, 429);
     fixture.setRate({ kind: "UNAVAILABLE" });
+    const challengeUnavailable =
+      await fixture.handlers.requestAccountEstablishmentChallenge(
+        post("/api/activate/account-establishment/challenges", {
+          activationId: fixture.issued.activationId,
+          email: "person@example.test",
+        })
+      );
+    assert.equal(challengeUnavailable.status, 503);
+    assert.deepEqual(await json(challengeUnavailable), {
+      error: "SERVICE_UNAVAILABLE",
+    });
+    assert.equal(await fixture.database.authenticationChallenge.count(), 0);
     const unavailable = await fixture.handlers.preview(
       post("/api/activate/preview", { activationId: fixture.issued.activationId })
     );
@@ -402,27 +520,48 @@ test("rate-limit denial and unavailability fail closed before activation lookup"
       })).status,
       "ACTIVE"
     );
+
+    fixture.setRate({ kind: "ALLOWED" });
+    const malformed = await fixture.handlers.requestAccountEstablishmentChallenge(
+      post("/api/activate/account-establishment/challenges", {
+        activationId: fixture.issued.activationId,
+      })
+    );
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await json(malformed), { error: "INVALID_REQUEST" });
+    const crossOrigin =
+      await fixture.handlers.requestAccountEstablishmentChallenge(
+        post(
+          "/api/activate/account-establishment/challenges",
+          {
+            activationId: fixture.issued.activationId,
+            email: "person@example.test",
+          },
+          { origin: "https://attacker.example", "sec-fetch-site": "cross-site" }
+        )
+      );
+    assert.equal(crossOrigin.status, 403);
+    assert.deepEqual(await json(crossOrigin), { error: "REQUEST_REJECTED" });
+    assert.equal(await fixture.database.authenticationChallenge.count(), 0);
   }));
 
 test("a post-commit cookie failure revokes the newly created session", () =>
   withFixture(async (fixture) => {
-    await fixture.handlers.requestAccountEstablishmentChallenge(
+    const challengeResponse = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
         email: "cookie-failure@example.test",
       })
     );
+    const selector = selectorFromResponse(await json(challengeResponse));
     await fixture.deferred.shift()?.();
     const otp = fixture.messages[0].text.match(/[A-Z2-9]{4}-[A-Z2-9]{4}/)?.[0];
     assert.ok(otp);
-    const challenge = await fixture.database.authenticationChallenge.findFirstOrThrow({
-      where: { purpose: "ACCOUNT_ESTABLISHMENT", status: "ACTIVE" },
-    });
     fixture.setCookieFailure(true);
     const response = await fixture.handlers.completeAccountEstablishment(
       post("/api/activate/account-establishment/complete", {
         activationId: fixture.issued.activationId,
-        selector: challenge.selector,
+        selector,
         otp,
       })
     );

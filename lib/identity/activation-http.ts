@@ -2,6 +2,9 @@ import {
   ActivationClaimError,
   type createActivationClaimService,
 } from "./activation-claim";
+import {
+  generateAuthenticationChallengeSelector,
+} from "./authentication-challenge";
 import { computeActivationVerifier } from "./activation-credential";
 import type { createAuthenticationEmailDeliveryService } from "./authentication-email-delivery";
 import { AuthenticationEmailDeliveryError } from "./authentication-email-delivery";
@@ -110,8 +113,8 @@ function unavailableResponse() {
   return authenticationJsonResponse({ error: "SERVICE_UNAVAILABLE" }, 503);
 }
 
-function genericChallengeResponse() {
-  return authenticationJsonResponse({ ok: true }, 202);
+function genericChallengeResponse(selector: string) {
+  return authenticationJsonResponse({ ok: true, selector }, 202);
 }
 
 function activationRateLimitValue(activationId: string) {
@@ -305,12 +308,15 @@ export function createActivationHttpHandlers(dependencies: Dependencies) {
       const limitedResponse = rateLimitResponse(limited.kind);
       if (limitedResponse) return limitedResponse;
 
+      const decoySelector = generateAuthenticationChallengeSelector();
       const prepared = await dependencies.claims.prepareAccountEstablishment({
         activationId: body.activationId,
         email: body.email,
         now,
       });
-      if (prepared.kind !== "ELIGIBLE") return genericChallengeResponse();
+      if (prepared.kind !== "ELIGIBLE") {
+        return genericChallengeResponse(decoySelector);
+      }
 
       try {
         const issued = await dependencies.emailDelivery.issueForDelivery({
@@ -325,19 +331,21 @@ export function createActivationHttpHandlers(dependencies: Dependencies) {
         } catch {
           // The durable challenge remains replaceable by a later request.
         }
+        return genericChallengeResponse(issued.challenge.selector);
       } catch (error) {
         if (
           error instanceof AuthenticationEmailDeliveryError &&
           error.code !== "CONFIGURATION_ERROR"
         ) {
-          return genericChallengeResponse();
+          return genericChallengeResponse(decoySelector);
         }
         return unavailableResponse();
       }
-      return genericChallengeResponse();
     } catch (error) {
       if (error instanceof ActivationClaimError) {
-        return error.code === "STORE_FAILED" ? unavailableResponse() : genericChallengeResponse();
+        return error.code === "STORE_FAILED"
+          ? unavailableResponse()
+          : genericChallengeResponse(generateAuthenticationChallengeSelector());
       }
       return httpErrorResponse(error) ?? unavailableResponse();
     }
