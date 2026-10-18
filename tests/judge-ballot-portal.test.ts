@@ -1,0 +1,341 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import {
+  buildAwardFields,
+  buildScoreFields,
+  calculateBallotPreview,
+  createJudgeBallotContent,
+  loadAssignedJudgePairings,
+  loadJudgeBallot,
+  loadJudgeTournaments,
+  saveJudgeBallot,
+  submitJudgeBallot,
+} from "../lib/ballots/judge-ballot-portal";
+
+type FetchCall = {
+  input: RequestInfo | URL;
+  init: RequestInit | undefined;
+};
+
+function json(body: unknown, status = 200) {
+  return Response.json(body, { status });
+}
+
+function queuedFetch(...responses: Array<Response | Error>) {
+  const calls: FetchCall[] = [];
+  const implementation = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    calls.push({ input, init });
+    const next = responses.shift();
+    if (!next) throw new Error("Unexpected fetch call");
+    if (next instanceof Error) throw next;
+    return next;
+  }) as typeof fetch;
+  return { calls, implementation };
+}
+
+function completeFields(format: "4v4" | "6v6", value = 8) {
+  return buildScoreFields(format).map((field) => ({
+    ...field,
+    value: String(value),
+  }));
+}
+
+const pairing = {
+  id: "pairing-a",
+  tournamentId: "tournament-a",
+  roundNumber: 2,
+  room: "Courtroom 301",
+  isChampionship: false,
+  prosecutionTeam: { id: "team-p", teamNumber: "101", name: "P Team" },
+  defenseTeam: { id: "team-d", teamNumber: "202", name: "D Team" },
+};
+
+test("official score fields preserve 4v4 and 6v6 scoring structures", () => {
+  const four = buildScoreFields("4v4");
+  const six = buildScoreFields("6v6");
+
+  assert.equal(four.length, 20);
+  assert.equal(six.length, 28);
+  assert.deepEqual(
+    four.filter((field) => field.category === "opening").map((field) => field.side),
+    ["P", "D"]
+  );
+  assert.equal(
+    four.filter(
+      (field) =>
+        field.side === "D" && field.category === "cross_exam" && field.slot === 2
+    ).length,
+    1
+  );
+  assert.equal(
+    six.filter((field) => field.slot === 3).length,
+    8
+  );
+});
+
+test("draft restoration retains saved scores and award nominations", () => {
+  const scores = buildScoreFields("4v4", [
+    { side: "P", category: "opening", slot: null, value: 9, comment: null },
+    { side: "D", category: "cross_exam", slot: 2, value: 7, comment: null },
+  ]);
+  const awards = buildAwardFields([
+    {
+      category: "attorney",
+      side: "P",
+      rank: 1,
+      studentName: "Alex Advocate",
+    },
+  ]);
+
+  assert.equal(
+    scores.find((field) => field.key === "P:opening:none")?.value,
+    "9"
+  );
+  assert.equal(
+    scores.find((field) => field.key === "D:cross_exam:2")?.value,
+    "7"
+  );
+  assert.deepEqual(awards[0], {
+    key: "attorney:1",
+    category: "attorney",
+    rank: 1,
+    side: "P",
+    studentName: "Alex Advocate",
+  });
+});
+
+test("live calculations report winners, differential, and exact ties", () => {
+  const prosecutionWin = completeFields("4v4", 7).map((field) =>
+    field.side === "P" ? { ...field, value: "8" } : field
+  );
+  assert.deepEqual(calculateBallotPreview(prosecutionWin), {
+    complete: true,
+    prosecutionTotal: 80,
+    defenseTotal: 70,
+    differential: 10,
+    winner: "P",
+    prosecutionBallotWins: 1,
+    defenseBallotWins: 0,
+  });
+
+  assert.deepEqual(calculateBallotPreview(completeFields("4v4", 8)), {
+    complete: true,
+    prosecutionTotal: 80,
+    defenseTotal: 80,
+    differential: 0,
+    winner: "TIE",
+    prosecutionBallotWins: 0.5,
+    defenseBallotWins: 0.5,
+  });
+  assert.equal(calculateBallotPreview(buildScoreFields("4v4")).complete, false);
+});
+
+test("submission payload requires every official score and preserves awards", () => {
+  const incomplete = createJudgeBallotContent({
+    scoreFields: buildScoreFields("4v4"),
+    awardFields: buildAwardFields(),
+    generalComments: "",
+    requireComplete: true,
+  });
+  assert.equal(incomplete.kind, "INCOMPLETE");
+
+  const awards = buildAwardFields().map((award) =>
+    award.key === "witness:2"
+      ? { ...award, side: "D" as const, studentName: "Wendy Witness" }
+      : award
+  );
+  const complete = createJudgeBallotContent({
+    scoreFields: completeFields("4v4"),
+    awardFields: awards,
+    generalComments: "  Deliberated carefully.  ",
+    requireComplete: true,
+  });
+  assert.equal(complete.kind, "READY");
+  if (complete.kind !== "READY") return;
+  assert.equal(complete.content.scores.length, 20);
+  assert.deepEqual(complete.content.awardNominations, [
+    {
+      category: "witness",
+      side: "D",
+      rank: 2,
+      studentName: "Wendy Witness",
+    },
+  ]);
+  assert.equal(complete.content.generalComments, "Deliberated carefully.");
+});
+
+test("assigned pairing and own-ballot reads use only scoped production endpoints", async () => {
+  const tournamentFetch = queuedFetch(
+    json([
+      {
+        id: "tournament-a",
+        name: "Tournament A",
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "legacy_v1",
+      },
+    ])
+  );
+  assert.deepEqual(await loadJudgeTournaments(tournamentFetch.implementation), {
+    kind: "OK",
+    tournaments: [
+      {
+        id: "tournament-a",
+        name: "Tournament A",
+        rounds: 4,
+        format: "4v4",
+      },
+    ],
+  });
+  assert.equal(tournamentFetch.calls[0].input, "/api/tournaments");
+
+  const pairingFetch = queuedFetch(json([pairing]));
+  assert.deepEqual(
+    await loadAssignedJudgePairings("tournament-a", pairingFetch.implementation),
+    { kind: "OK", pairings: [pairing] }
+  );
+  assert.equal(
+    pairingFetch.calls[0].input,
+    "/api/judge/pairings?tournamentId=tournament-a"
+  );
+  assert.equal(pairingFetch.calls[0].init?.credentials, "same-origin");
+  assert.equal(pairingFetch.calls[0].init?.cache, "no-store");
+
+  const ballotFetch = queuedFetch(json({ ballot: null }));
+  assert.deepEqual(
+    await loadJudgeBallot("pairing-a", ballotFetch.implementation),
+    { kind: "OK", ballot: null }
+  );
+  assert.equal(
+    ballotFetch.calls[0].input,
+    "/api/judge/ballots?pairingId=pairing-a"
+  );
+});
+
+test("draft saves and submissions reuse live CSRF and expected revisions", async () => {
+  const ballot = {
+    id: "ballot-a",
+    pairingId: "pairing-a",
+    judgeName: "Judge A",
+    prosecutionTotal: null,
+    defenseTotal: null,
+    winnerTeamId: null,
+    margin: null,
+    generalComments: null,
+    provenance: "JUDGE_ONLINE",
+    lifecycleStatus: "DRAFT",
+    submitted: false,
+    scores: [],
+    awardNominations: [],
+  };
+  const content = {
+    scores: [],
+    awardNominations: [],
+    generalComments: null,
+  };
+  const saveFetch = queuedFetch(
+    json({ authenticated: true, user: { id: "user-a" }, csrfToken: "csrf-a" }),
+    json({ ballot, revisionNumber: 4 })
+  );
+  assert.deepEqual(
+    await saveJudgeBallot(
+      {
+        pairingId: "pairing-a",
+        ballotId: "ballot-a",
+        expectedRevisionNumber: 3,
+        content,
+      },
+      saveFetch.implementation
+    ),
+    { kind: "OK", ballot, revisionNumber: 4 }
+  );
+  assert.equal(saveFetch.calls[1].input, "/api/judge/ballots");
+  assert.equal(saveFetch.calls[1].init?.method, "PATCH");
+  assert.equal(
+    new Headers(saveFetch.calls[1].init?.headers).get("x-numt-csrf"),
+    "csrf-a"
+  );
+  assert.deepEqual(JSON.parse(String(saveFetch.calls[1].init?.body)), {
+    action: "SAVE",
+    ballotId: "ballot-a",
+    expectedRevisionNumber: 3,
+    ...content,
+  });
+
+  const submitFetch = queuedFetch(
+    json({ authenticated: true, user: { id: "user-a" }, csrfToken: "csrf-b" }),
+    json({ ballot: { ...ballot, lifecycleStatus: "SUBMITTED", submitted: true }, revisionNumber: 5 })
+  );
+  const submitted = await submitJudgeBallot(
+    {
+      ballotId: "ballot-a",
+      expectedRevisionNumber: 4,
+      content,
+    },
+    submitFetch.implementation
+  );
+  assert.equal(submitted.kind, "OK");
+  assert.equal(
+    JSON.parse(String(submitFetch.calls[1].init?.body)).expectedRevisionNumber,
+    4
+  );
+});
+
+test("conflicts, expired sessions, and failed saves remain bounded", async () => {
+  const input = {
+    pairingId: "pairing-a",
+    ballotId: "ballot-a",
+    expectedRevisionNumber: 2,
+    content: { scores: [], awardNominations: [], generalComments: null },
+  };
+  assert.deepEqual(
+    await saveJudgeBallot(
+      input,
+      queuedFetch(
+        json({ authenticated: true, user: { id: "user-a" }, csrfToken: "csrf" }),
+        json({ error: "CONCURRENT_MODIFICATION" }, 409)
+      ).implementation
+    ),
+    { kind: "CONFLICT" }
+  );
+  assert.deepEqual(
+    await saveJudgeBallot(
+      input,
+      queuedFetch(json({ authenticated: false }, 401)).implementation
+    ),
+    { kind: "AUTHENTICATION_REQUIRED" }
+  );
+  assert.deepEqual(
+    await saveJudgeBallot(
+      input,
+      queuedFetch(new Error("offline")).implementation
+    ),
+    { kind: "UNAVAILABLE" }
+  );
+});
+
+test("Judge portal restores modern sessions and contains no legacy or browser-stored authority", () => {
+  const source = [
+    readFileSync("app/judge/page.tsx", "utf8"),
+    readFileSync("app/judge/judge-portal.tsx", "utf8"),
+  ].join("\n");
+  assert.match(source, /restoreAuthenticationContext/);
+  assert.match(source, /loadAssignedJudgePairings/);
+  assert.match(source, /loadJudgeBallot/);
+  assert.match(source, /saveJudgeBallot/);
+  assert.match(source, /submitJudgeBallot/);
+  assert.match(source, /beforeunload/);
+  assert.match(source, /expectedRevisionNumber/);
+  assert.match(source, /SubmissionConfirmation/);
+  assert.match(source, /lifecycleStatus === "SUBMITTED"/);
+  assert.match(source, /lifecycleStatus === "REOPENED"/);
+  assert.doesNotMatch(
+    source,
+    /localStorage|sessionStorage|numtAccount|accessCode|\/api\/login|judgeId|identityId|console\.(log|error)/
+  );
+});

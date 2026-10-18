@@ -1,0 +1,588 @@
+import {
+  authenticatedMutationFetch,
+  type BrowserFetch,
+} from "@/lib/identity/authenticated-fetch";
+
+export type TournamentOption = Readonly<{
+  id: string;
+  name: string;
+  rounds: number;
+  format: "4v4" | "6v6";
+}>;
+
+export type TeamSummary = Readonly<{
+  id: string;
+  teamNumber: string;
+  name: string | null;
+}>;
+
+export type JudgePairing = Readonly<{
+  id: string;
+  tournamentId: string;
+  roundNumber: number;
+  room: string | null;
+  isChampionship: boolean;
+  prosecutionTeam: TeamSummary;
+  defenseTeam: TeamSummary;
+}>;
+
+export type SavedBallotScore = Readonly<{
+  side: "P" | "D";
+  category: string;
+  slot: number | null;
+  value: number;
+  comment: string | null;
+}>;
+
+export type SavedAwardNomination = Readonly<{
+  category: "attorney" | "witness";
+  side: "P" | "D";
+  rank: number;
+  studentName: string;
+}>;
+
+export type JudgeBallot = Readonly<{
+  id: string;
+  pairingId: string;
+  judgeName: string;
+  prosecutionTotal: number | null;
+  defenseTotal: number | null;
+  winnerTeamId: string | null;
+  margin: number | null;
+  generalComments: string | null;
+  provenance: "JUDGE_ONLINE";
+  lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED";
+  submitted: boolean;
+  scores: readonly SavedBallotScore[];
+  awardNominations: readonly SavedAwardNomination[];
+}>;
+
+export type ScoreField = Readonly<{
+  key: string;
+  side: "P" | "D";
+  category: string;
+  slot: number | null;
+  label: string;
+  value: string;
+}>;
+
+export type AwardField = Readonly<{
+  key: string;
+  category: "attorney" | "witness";
+  rank: number;
+  side: "" | "P" | "D";
+  studentName: string;
+}>;
+
+export type JudgeBallotContent = Readonly<{
+  scores: readonly Readonly<{
+    side: "P" | "D";
+    category: string;
+    slot: number | null;
+    value: number;
+  }>[];
+  awardNominations: readonly SavedAwardNomination[];
+  generalComments: string | null;
+}>;
+
+type RequestFailure =
+  | Readonly<{ kind: "AUTHENTICATION_REQUIRED" }>
+  | Readonly<{ kind: "FORBIDDEN" }>
+  | Readonly<{ kind: "CONFLICT" }>
+  | Readonly<{ kind: "INVALID" }>
+  | Readonly<{ kind: "UNAVAILABLE" }>;
+
+export type TournamentResult =
+  | Readonly<{ kind: "OK"; tournaments: readonly TournamentOption[] }>
+  | RequestFailure;
+export type PairingResult =
+  | Readonly<{ kind: "OK"; pairings: readonly JudgePairing[] }>
+  | RequestFailure;
+export type BallotResult =
+  | Readonly<{
+      kind: "OK";
+      ballot: JudgeBallot | null;
+      revisionNumber?: number;
+    }>
+  | RequestFailure;
+export type BallotMutationResult =
+  | Readonly<{
+      kind: "OK";
+      ballot: JudgeBallot;
+      revisionNumber: number;
+    }>
+  | RequestFailure;
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+async function readJson(response: Response) {
+  try {
+    return (await response.json()) as unknown;
+  } catch {
+    return null;
+  }
+}
+
+function failureForStatus(status: number): RequestFailure {
+  if (status === 401) return { kind: "AUTHENTICATION_REQUIRED" };
+  if (status === 403 || status === 404) return { kind: "FORBIDDEN" };
+  if (status === 409) return { kind: "CONFLICT" };
+  if (status === 400 || status === 413 || status === 422) {
+    return { kind: "INVALID" };
+  }
+  return { kind: "UNAVAILABLE" };
+}
+
+function stringValue(value: unknown): value is string {
+  return typeof value === "string";
+}
+
+function nullableString(value: unknown): value is string | null {
+  return value === null || stringValue(value);
+}
+
+function nullableNumber(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isFinite(value));
+}
+
+function parseTeam(value: unknown): TeamSummary | null {
+  if (
+    !isObject(value) ||
+    !stringValue(value.id) ||
+    !stringValue(value.teamNumber) ||
+    !nullableString(value.name)
+  ) {
+    return null;
+  }
+  return { id: value.id, teamNumber: value.teamNumber, name: value.name };
+}
+
+function parseTournament(value: unknown): TournamentOption | null {
+  if (
+    !isObject(value) ||
+    !stringValue(value.id) ||
+    !stringValue(value.name) ||
+    !Number.isSafeInteger(value.rounds) ||
+    (value.format !== "4v4" && value.format !== "6v6")
+  ) {
+    return null;
+  }
+  return {
+    id: value.id,
+    name: value.name,
+    rounds: value.rounds as number,
+    format: value.format,
+  };
+}
+
+function parsePairing(value: unknown): JudgePairing | null {
+  if (
+    !isObject(value) ||
+    !stringValue(value.id) ||
+    !stringValue(value.tournamentId) ||
+    !Number.isSafeInteger(value.roundNumber) ||
+    !nullableString(value.room) ||
+    typeof value.isChampionship !== "boolean"
+  ) {
+    return null;
+  }
+  const prosecutionTeam = parseTeam(value.prosecutionTeam);
+  const defenseTeam = parseTeam(value.defenseTeam);
+  if (!prosecutionTeam || !defenseTeam) return null;
+  return {
+    id: value.id,
+    tournamentId: value.tournamentId,
+    roundNumber: value.roundNumber as number,
+    room: value.room,
+    isChampionship: value.isChampionship,
+    prosecutionTeam,
+    defenseTeam,
+  };
+}
+
+function parseScore(value: unknown): SavedBallotScore | null {
+  if (
+    !isObject(value) ||
+    (value.side !== "P" && value.side !== "D") ||
+    !stringValue(value.category) ||
+    (value.slot !== null && !Number.isSafeInteger(value.slot)) ||
+    !Number.isSafeInteger(value.value) ||
+    !nullableString(value.comment)
+  ) {
+    return null;
+  }
+  return {
+    side: value.side,
+    category: value.category,
+    slot: value.slot as number | null,
+    value: value.value as number,
+    comment: value.comment,
+  };
+}
+
+function parseAward(value: unknown): SavedAwardNomination | null {
+  if (
+    !isObject(value) ||
+    (value.category !== "attorney" && value.category !== "witness") ||
+    (value.side !== "P" && value.side !== "D") ||
+    !Number.isSafeInteger(value.rank) ||
+    !stringValue(value.studentName)
+  ) {
+    return null;
+  }
+  return {
+    category: value.category,
+    side: value.side,
+    rank: value.rank as number,
+    studentName: value.studentName,
+  };
+}
+
+function parseBallot(value: unknown): JudgeBallot | null {
+  if (
+    !isObject(value) ||
+    !stringValue(value.id) ||
+    !stringValue(value.pairingId) ||
+    !stringValue(value.judgeName) ||
+    !nullableNumber(value.prosecutionTotal) ||
+    !nullableNumber(value.defenseTotal) ||
+    !nullableString(value.winnerTeamId) ||
+    !nullableNumber(value.margin) ||
+    !nullableString(value.generalComments) ||
+    value.provenance !== "JUDGE_ONLINE" ||
+    !["DRAFT", "SUBMITTED", "REOPENED"].includes(
+      String(value.lifecycleStatus)
+    ) ||
+    typeof value.submitted !== "boolean" ||
+    !Array.isArray(value.scores) ||
+    !Array.isArray(value.awardNominations)
+  ) {
+    return null;
+  }
+  const scores = value.scores.map(parseScore);
+  const awardNominations = value.awardNominations.map(parseAward);
+  if (scores.some((score) => !score) || awardNominations.some((award) => !award)) {
+    return null;
+  }
+  return {
+    id: value.id,
+    pairingId: value.pairingId,
+    judgeName: value.judgeName,
+    prosecutionTotal: value.prosecutionTotal,
+    defenseTotal: value.defenseTotal,
+    winnerTeamId: value.winnerTeamId,
+    margin: value.margin,
+    generalComments: value.generalComments,
+    provenance: value.provenance,
+    lifecycleStatus: value.lifecycleStatus as JudgeBallot["lifecycleStatus"],
+    submitted: value.submitted,
+    scores: scores as SavedBallotScore[],
+    awardNominations: awardNominations as SavedAwardNomination[],
+  };
+}
+
+async function readBallotResponse(response: Response): Promise<BallotMutationResult> {
+  if (!response.ok) return failureForStatus(response.status);
+  const value = await readJson(response);
+  if (!isObject(value) || !Number.isSafeInteger(value.revisionNumber)) {
+    return { kind: "UNAVAILABLE" };
+  }
+  const ballot = parseBallot(value.ballot);
+  if (!ballot) return { kind: "UNAVAILABLE" };
+  return {
+    kind: "OK",
+    ballot,
+    revisionNumber: value.revisionNumber as number,
+  };
+}
+
+function getWitnessCount(format: "4v4" | "6v6") {
+  return format === "4v4" ? 2 : 3;
+}
+
+function fieldKey(side: "P" | "D", category: string, slot: number | null) {
+  return `${side}:${category}:${slot ?? "none"}`;
+}
+
+export function buildScoreFields(
+  format: "4v4" | "6v6",
+  savedScores: readonly SavedBallotScore[] = []
+): ScoreField[] {
+  const values = new Map(
+    savedScores.map((score) => [
+      fieldKey(score.side, score.category, score.slot),
+      String(score.value),
+    ])
+  );
+  const fields: Omit<ScoreField, "key" | "value">[] = [
+    { side: "P", category: "opening", slot: null, label: "Opening Statement" },
+    { side: "D", category: "opening", slot: null, label: "Opening Statement" },
+  ];
+  for (let slot = 1; slot <= getWitnessCount(format); slot += 1) {
+    for (const side of ["P", "D"] as const) {
+      fields.push(
+        { side, category: "direct_exam", slot, label: "Directing Attorney" },
+        { side, category: "witness_direct", slot, label: "Witness on Direct" },
+        { side, category: "witness_cross", slot, label: "Witness on Cross" },
+        { side, category: "cross_exam", slot, label: "Crossing Attorney" }
+      );
+    }
+  }
+  fields.push(
+    { side: "P", category: "closing", slot: null, label: "Closing Argument" },
+    { side: "D", category: "closing", slot: null, label: "Closing Argument" }
+  );
+  return fields.map((field) => {
+    const key = fieldKey(field.side, field.category, field.slot);
+    return { ...field, key, value: values.get(key) ?? "" };
+  });
+}
+
+export function buildAwardFields(
+  savedAwards: readonly SavedAwardNomination[] = []
+): AwardField[] {
+  const values = new Map(
+    savedAwards.map((award) => [
+      `${award.category}:${award.rank}`,
+      award,
+    ])
+  );
+  const fields: AwardField[] = [];
+  for (const category of ["attorney", "witness"] as const) {
+    for (let rank = 1; rank <= 4; rank += 1) {
+      const key = `${category}:${rank}`;
+      const saved = values.get(key);
+      fields.push({
+        key,
+        category,
+        rank,
+        side: saved?.side ?? "",
+        studentName: saved?.studentName ?? "",
+      });
+    }
+  }
+  return fields;
+}
+
+export function calculateBallotPreview(scoreFields: readonly ScoreField[]) {
+  const complete =
+    scoreFields.length > 0 &&
+    scoreFields.every((field) => {
+      const value = Number(field.value);
+      return (
+        field.value !== "" &&
+        Number.isSafeInteger(value) &&
+        value >= 0 &&
+        value <= 10
+      );
+    });
+  const total = (side: "P" | "D") =>
+    scoreFields
+      .filter((field) => field.side === side)
+      .reduce((sum, field) => {
+        const value = Number(field.value);
+        return sum + (Number.isInteger(value) && value >= 0 && value <= 10 ? value : 0);
+      }, 0);
+  const prosecutionTotal = total("P");
+  const defenseTotal = total("D");
+  const winner =
+    prosecutionTotal > defenseTotal
+      ? ("P" as const)
+      : defenseTotal > prosecutionTotal
+        ? ("D" as const)
+        : ("TIE" as const);
+  return {
+    complete,
+    prosecutionTotal,
+    defenseTotal,
+    differential: Math.abs(prosecutionTotal - defenseTotal),
+    winner,
+    prosecutionBallotWins: winner === "P" ? 1 : winner === "TIE" ? 0.5 : 0,
+    defenseBallotWins: winner === "D" ? 1 : winner === "TIE" ? 0.5 : 0,
+  };
+}
+
+export function createJudgeBallotContent(input: Readonly<{
+  scoreFields: readonly ScoreField[];
+  awardFields: readonly AwardField[];
+  generalComments: string;
+  requireComplete: boolean;
+}>):
+  | Readonly<{ kind: "READY"; content: JudgeBallotContent }>
+  | Readonly<{ kind: "INCOMPLETE" }> {
+  const scores: Array<JudgeBallotContent["scores"][number]> = [];
+  for (const field of input.scoreFields) {
+    if (field.value === "") {
+      if (input.requireComplete) return { kind: "INCOMPLETE" };
+      continue;
+    }
+    const value = Number(field.value);
+    if (!Number.isSafeInteger(value) || value < 0 || value > 10) {
+      return { kind: "INCOMPLETE" };
+    }
+    scores.push({
+      side: field.side,
+      category: field.category,
+      slot: field.slot,
+      value,
+    });
+  }
+  const awardNominations: SavedAwardNomination[] = [];
+  for (const award of input.awardFields) {
+    const studentName = award.studentName.trim();
+    if (!award.side && !studentName) continue;
+    if (!award.side || !studentName) return { kind: "INCOMPLETE" };
+    awardNominations.push({
+      category: award.category,
+      side: award.side,
+      rank: award.rank,
+      studentName,
+    });
+  }
+  return {
+    kind: "READY",
+    content: {
+      scores,
+      awardNominations,
+      generalComments: input.generalComments.trim() || null,
+    },
+  };
+}
+
+export async function loadJudgeTournaments(
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentResult> {
+  try {
+    const response = await fetchImplementation("/api/tournaments", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!response.ok) return failureForStatus(response.status);
+    const value = await readJson(response);
+    if (!Array.isArray(value)) return { kind: "UNAVAILABLE" };
+    const tournaments = value.map(parseTournament);
+    if (tournaments.some((tournament) => !tournament)) {
+      return { kind: "UNAVAILABLE" };
+    }
+    return { kind: "OK", tournaments: tournaments as TournamentOption[] };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function loadAssignedJudgePairings(
+  tournamentId: string,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<PairingResult> {
+  try {
+    const response = await fetchImplementation(
+      `/api/judge/pairings?tournamentId=${encodeURIComponent(tournamentId)}`,
+      { cache: "no-store", credentials: "same-origin" }
+    );
+    if (!response.ok) return failureForStatus(response.status);
+    const value = await readJson(response);
+    if (!Array.isArray(value)) return { kind: "UNAVAILABLE" };
+    const pairings = value.map(parsePairing);
+    if (pairings.some((pairing) => !pairing)) return { kind: "UNAVAILABLE" };
+    return { kind: "OK", pairings: pairings as JudgePairing[] };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function loadJudgeBallot(
+  pairingId: string,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<BallotResult> {
+  try {
+    const response = await fetchImplementation(
+      `/api/judge/ballots?pairingId=${encodeURIComponent(pairingId)}`,
+      { cache: "no-store", credentials: "same-origin" }
+    );
+    if (!response.ok) return failureForStatus(response.status);
+    const value = await readJson(response);
+    if (!isObject(value)) return { kind: "UNAVAILABLE" };
+    if (value.ballot === null && Object.keys(value).length === 1) {
+      return { kind: "OK", ballot: null };
+    }
+    const ballot = parseBallot(value.ballot);
+    if (!ballot || !Number.isSafeInteger(value.revisionNumber)) {
+      return { kind: "UNAVAILABLE" };
+    }
+    return {
+      kind: "OK",
+      ballot,
+      revisionNumber: value.revisionNumber as number,
+    };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function saveJudgeBallot(
+  input: Readonly<{
+    pairingId: string;
+    ballotId: string | null;
+    expectedRevisionNumber: number | null;
+    content: JudgeBallotContent;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<BallotMutationResult> {
+  try {
+    const existing = Boolean(input.ballotId);
+    const response = await authenticatedMutationFetch(
+      "/api/judge/ballots",
+      {
+        method: existing ? "PATCH" : "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          existing
+            ? {
+                action: "SAVE",
+                ballotId: input.ballotId,
+                expectedRevisionNumber: input.expectedRevisionNumber,
+                ...input.content,
+              }
+            : { pairingId: input.pairingId, ...input.content }
+        ),
+      },
+      fetchImplementation
+    );
+    return readBallotResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function submitJudgeBallot(
+  input: Readonly<{
+    ballotId: string;
+    expectedRevisionNumber: number;
+    content: JudgeBallotContent;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<BallotMutationResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/judge/ballots",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "SUBMIT",
+          ballotId: input.ballotId,
+          expectedRevisionNumber: input.expectedRevisionNumber,
+          ...input.content,
+        }),
+      },
+      fetchImplementation
+    );
+    return readBallotResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
