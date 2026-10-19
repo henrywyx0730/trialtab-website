@@ -1,6 +1,10 @@
 import { prisma } from "@/lib/prisma";
+import { legacyLoginDeploymentResponse } from "@/lib/identity/legacy-login-deployment";
 
 export async function POST(request: Request) {
+  const deploymentResponse = legacyLoginDeploymentResponse();
+  if (deploymentResponse) return deploymentResponse;
+
   try {
     const body = await request.json();
     const accessCode = String(body.accessCode || "").trim();

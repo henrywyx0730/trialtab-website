@@ -31,3 +31,38 @@ test("staging documentation keeps the app private behind cloudflared", () => {
   assert.match(guide, /no public Railway domain/i);
   assert.match(guide, /not operational/i);
 });
+
+test("staging declares shared Redis and authenticated Cloudflare ingress", () => {
+  const railway = readFileSync(".railway/railway.ts", "utf8");
+  const manifest = readFileSync(
+    "docs/deployment/staging-environment.md",
+    "utf8"
+  );
+  const guide = readFileSync("docs/deployment/staging.md", "utf8");
+
+  for (const variable of [
+    "NUMT_AUTH_REDIS_REST_URL",
+    "NUMT_AUTH_REDIS_REST_TOKEN",
+    "NUMT_AUTH_RATE_LIMIT_NAMESPACE",
+    "NUMT_AUTH_TRUSTED_PROXY_SECRET",
+  ]) {
+    assert.match(railway, new RegExp(`${variable}:\\s*preserve\\(\\)`));
+    assert.ok(manifest.includes(`\`${variable}\``));
+  }
+  assert.match(guide, /X-TrialTab-Proxy-Secret/i);
+  assert.match(guide, /Request Header Transform Rule/i);
+  assert.match(guide, /CF-Connecting-IP/i);
+  assert.match(guide, /Worker subrequests/i);
+  assert.match(guide, /private networking alone/i);
+});
+
+test("deployment disables the legacy access-code login before database access", () => {
+  const route = readFileSync("app/api/login/route.ts", "utf8");
+  const boundary = route.indexOf("legacyLoginDeploymentResponse");
+  const bodyRead = route.indexOf("request.json()");
+  const accountRead = route.indexOf("prisma.userAccount");
+
+  assert.ok(boundary >= 0);
+  assert.ok(boundary < bodyRead);
+  assert.ok(boundary < accountRead);
+});

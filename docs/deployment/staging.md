@@ -2,9 +2,35 @@
 
 ## Topology
 
-Staging uses one `trialtab-staging-app` Railway service and one persistent volume mounted at `/data`. The application has no public Railway domain. A future, separately managed `cloudflared` Railway service will connect to `http://trialtab-staging-app.railway.internal:3000` over Railway private networking and publish only `staging.trialtab.org` through a Cloudflare Tunnel.
+Staging uses one `trialtab-staging-app` Railway service and one persistent volume mounted at `/data`. The application has no public Railway domain. A separately managed `cloudflared` Railway service will connect to `http://trialtab-staging-app.railway.internal:3000` over Railway private networking and publish only `staging.trialtab.org` through a Cloudflare Tunnel.
 
-The tunnel, DNS record, Upstash rate limiter, Litestream replication, and R2 recovery store are not operational in this phase. Do not expose the application publicly until Phase 1D.3 establishes trusted proxy identity and shared fail-closed authentication rate limiting.
+The repository now contains the Upstash rate limiter and trusted-proxy verification boundary, but no tunnel, DNS record, Redis database, Transform Rule, Litestream replication, or R2 recovery store has been created. Do not expose the application until the ingress checklist below has been configured and tested. Backup and disaster recovery remain deferred to Phase 1D.5.
+
+## Authentication ingress boundary
+
+Railway private networking encrypts and isolates traffic by environment, but private networking alone does not authenticate the `cloudflared` service. Any sibling service in the same Railway project and environment can reach the application's private hostname and could forge `CF-Connecting-IP`.
+
+Staging authentication therefore requires all of these controls together:
+
+1. Keep every Railway public or custom domain disabled on `trialtab-staging-app`.
+2. Publish `staging.trialtab.org` only through the dedicated Cloudflare Tunnel and the `cloudflared` Railway service.
+3. Add a Cloudflare Request Header Transform Rule matching `staging.trialtab.org` that **sets** `X-TrialTab-Proxy-Secret` to the staging secret. Set overwrites a visitor-supplied value.
+4. Put the same 256-bit base64url value in the app-only `NUMT_AUTH_TRUSTED_PROXY_SECRET` environment variable. Do not give this variable to `cloudflared` or unrelated Railway services.
+5. Add a Cloudflare WAF rule that blocks Worker subrequests for this hostname (`cf.worker.upstream_zone ne ""`). Cloudflare documents that a same-zone Worker can alter the value later surfaced as `CF-Connecting-IP`; Worker routing for this hostname therefore requires a new security review.
+6. Keep Pseudo IPv4 disabled for this hostname so `CF-Connecting-IP` remains the canonical visitor IPv4 or IPv6 address.
+7. Verify with Cloudflare Trace that the Transform Rule applies, the Worker block runs, and the tunnel is the only origin path before enabling invited users.
+
+The application accepts `CF-Connecting-IP` only when the edge secret matches. It rejects missing, duplicated, malformed, bracketed, zone-qualified, or ambiguous address values and never falls back to `X-Forwarded-For`, `X-Real-IP`, `Host`, or a caller-supplied identifier. A direct private-network request without the edge secret therefore leaves authentication unavailable.
+
+## Shared rate limiting
+
+Authentication, activation, and ADMIN bootstrap operations send only the existing SHA-256-scoped keys to Upstash Redis. The adapter uses one short Lua `EVAL` operation to increment every applicable network, email, selector, credential, grant, or user counter atomically. Every counter in a decision is incremented before the decision is returned, including denied attempts.
+
+Limits use ten-minute windows anchored on the first request for each key. Email and credential issuance scopes are the narrowest (five attempts), selectors and sensitive completion scopes allow ten, and network scopes allow between ten and sixty depending on the operation. The exact policy is versioned in `lib/identity/upstash-authentication-rate-limit.ts`.
+
+Redis HTTP errors, authentication failures, malformed replies, timeouts, missing variables, and script errors all produce `UNAVAILABLE`; the application returns its existing generic `503` response. There is no local fallback and no timeout-based allow behavior. Staging and production must use separate Redis databases, tokens, and namespaces.
+
+`TRIALTAB_DEPLOYMENT_RUNTIME=1` also disables the legacy `/api/login` access-code route with a generic private `404` before request parsing or database access. The route remains available only for the current local legacy workflow until that workflow is retired in a later bounded phase.
 
 ## Startup sequence
 

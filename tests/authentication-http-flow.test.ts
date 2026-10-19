@@ -2,9 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 
-import { PrismaClient } from "../app/generated/prisma/client";
-import { createAuthenticationChallengeLifecycleService } from "../lib/identity/authentication-challenge-lifecycle";
-import { parseAuthenticationOtpKeyring } from "../lib/identity/authentication-challenge";
+import { PrismaClient, type Prisma } from "../app/generated/prisma/client";
+import {
+  createAuthenticationChallengeLifecycleService,
+  type VerifiedAuthenticationChallenge,
+} from "../lib/identity/authentication-challenge-lifecycle";
+import {
+  parseAuthenticationOtpKeyring,
+  type AuthenticationChallengePurpose,
+} from "../lib/identity/authentication-challenge";
 import { createAuthenticationEmailDeliveryService } from "../lib/identity/authentication-email-delivery";
 import type { AuthenticationEmailMessage } from "../lib/identity/authentication-email";
 import { createAuthenticationHttpHandlers, LOGOUT_ALL_RECENT_AUTHENTICATION_MS } from "../lib/identity/authentication-http";
@@ -205,7 +211,54 @@ test("verification applies request throttling before selector lookup and user th
 
   const issued=await requestOtp(context);
   context.setRateSequence({kind:"ALLOWED"},{kind:"DENIED"});
-  assert.equal((await context.handlers.verifyChallenge(post("/api/auth/challenges/verify",{selector:issued.selector,otp:issued.otp}))).status,429);
+  const userDenied=await context.handlers.verifyChallenge(post("/api/auth/challenges/verify",{selector:issued.selector,otp:issued.otp}));
+  assert.equal(userDenied.status,401);
+  assert.deepEqual(await json(userDenied),{error:"INVALID_OR_EXPIRED_CHALLENGE"});
+  assert.equal((await context.db.authenticationChallenge.findUniqueOrThrow({where:{id:issued.challenge.id}})).status,"ACTIVE");
+}));
+
+test("account-specific verification throttling cannot distinguish real and decoy selectors",()=>fixture(async context=>{
+  const issued=await requestOtp(context);
+  const consumedSelectors:string[]=[];
+  let sessionResolutions=0;
+  const handlers=createAuthenticationHttpHandlers({
+    ...context.dependencies,
+    challenges:{
+      ...context.challenges,
+      async consume<T>(input:{
+        selector:string;
+        otp:string;
+        expectedPurpose:AuthenticationChallengePurpose;
+        now?:Date;
+        onConsumed:(context:{transaction:Prisma.TransactionClient;challenge:VerifiedAuthenticationChallenge})=>Promise<T>;
+      }){
+        consumedSelectors.push(input.selector);
+        return context.challenges.consume(input);
+      },
+    },
+    sessionRequests:{
+      ...context.requestSessions,
+      async resolveAuthenticatedRequest(...args:Parameters<typeof context.requestSessions.resolveAuthenticatedRequest>){
+        sessionResolutions++;
+        return context.requestSessions.resolveAuthenticatedRequest(...args);
+      },
+    },
+  });
+
+  context.setRateSequence({kind:"ALLOWED"},{kind:"DENIED"});
+  const real=await handlers.verifyChallenge(post("/api/auth/challenges/verify",{selector:issued.selector,otp:"BBBB-BBBB"}));
+
+  context.setRateSequence({kind:"ALLOWED"},{kind:"ALLOWED"});
+  const decoy=await handlers.verifyChallenge(post("/api/auth/challenges/verify",{selector:"decoy-selector",otp:"BBBB-BBBB"}));
+
+  assert.equal(real.status,401);
+  assert.equal(decoy.status,real.status);
+  assert.deepEqual(await json(decoy),await json(real));
+  assert.equal(sessionResolutions,0);
+  assert.equal(consumedSelectors.length,2);
+  assert.ok(consumedSelectors.every(selector=>selector.length===23));
+  assert.ok(!consumedSelectors.includes(issued.selector));
+  assert.ok(!consumedSelectors.includes("decoy-selector"));
   assert.equal((await context.db.authenticationChallenge.findUniqueOrThrow({where:{id:issued.challenge.id}})).status,"ACTIVE");
 }));
 

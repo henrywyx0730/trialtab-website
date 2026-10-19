@@ -69,6 +69,7 @@ async function main() {
           NUMT_PUBLIC_APP_ORIGIN: baseURL,
           NUMT_AUTH_CSRF_HMAC_KEYS: `e2e:${csrfKey}`,
           NUMT_AUTH_CSRF_ACTIVE_KEY_VERSION: "e2e",
+          NUMT_AUTH_DEVELOPMENT_RATE_LIMIT_BYPASS: "true",
           TRIALTAB_E2E_BASE_URL: baseURL,
           TRIALTAB_E2E_STATE_PATH: statePath,
         },

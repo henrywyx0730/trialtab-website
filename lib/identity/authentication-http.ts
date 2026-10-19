@@ -160,6 +160,12 @@ function invalidChallengeResponse() {
   );
 }
 
+function nonPersistedChallengeSelector() {
+  // Persisted selectors are exactly 22 characters; this forces the same
+  // database-backed invalid-challenge path without risking a real lookup.
+  return `${generateAuthenticationChallengeSelector()}_`;
+}
+
 function isDeadSessionError(error: unknown) {
   return (
     error instanceof SessionSecurityError &&
@@ -322,33 +328,50 @@ export function createAuthenticationHttpHandlers(
         ],
         now
       );
-      const userLimitResponse = rateLimitResponse(userLimit.kind);
-      if (userLimitResponse) return userLimitResponse;
+      if (userLimit.kind === "UNAVAILABLE") {
+        return authenticationJsonResponse(
+          { error: "AUTHENTICATION_UNAVAILABLE" },
+          503
+        );
+      }
+
+      const mustRejectGenerically = userLimit.kind === "DENIED" || !pending;
+      const verificationSelector = mustRejectGenerically
+        ? nonPersistedChallengeSelector()
+        : body.selector;
 
       let presentedSessionId: string | null = null;
-      try {
-        const current = await dependencies.sessionRequests.resolveAuthenticatedRequest(
-          request,
-          now
-        );
-        presentedSessionId = current.session.id;
-      } catch (error) {
-        if (!isDeadSessionError(error)) {
-          return authenticationJsonResponse(
-            { error: "AUTHENTICATION_UNAVAILABLE" },
-            503
-          );
+      if (!mustRejectGenerically) {
+        try {
+          const current =
+            await dependencies.sessionRequests.resolveAuthenticatedRequest(
+              request,
+              now
+            );
+          presentedSessionId = current.session.id;
+        } catch (error) {
+          if (!isDeadSessionError(error)) {
+            return authenticationJsonResponse(
+              { error: "AUTHENTICATION_UNAVAILABLE" },
+              503
+            );
+          }
         }
       }
 
       let established: CreatedSession;
       try {
         const consumed = await dependencies.challenges.consume({
-          selector: body.selector,
+          selector: verificationSelector,
           otp: body.otp,
           expectedPurpose: "SIGN_IN",
           now,
           onConsumed: async ({ transaction, challenge }) => {
+            if (mustRejectGenerically) {
+              throw new AuthenticationChallengeError(
+                "INVALID_OR_EXPIRED_CHALLENGE"
+              );
+            }
             if (!challenge.userId) {
               throw new AuthenticationChallengeError("DATA_INTEGRITY_ERROR");
             }
