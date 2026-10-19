@@ -1,0 +1,15 @@
+.git
+.next
+node_modules
+dev.db
+dev.db-*
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+.env
+.env.*
+!.env.example
+test-results
+playwright-report
+playwright/.auth
