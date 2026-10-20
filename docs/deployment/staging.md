@@ -4,7 +4,7 @@
 
 Staging uses one `trialtab-staging-app` Railway service and one persistent volume mounted at `/data`. The application has no public Railway domain. A separately managed `cloudflared` Railway service will connect to `http://trialtab-staging-app.railway.internal:3000` over Railway private networking and publish only `staging.trialtab.org` through a Cloudflare Tunnel.
 
-The repository now contains the Upstash rate limiter and trusted-proxy verification boundary, but no tunnel, DNS record, Redis database, Transform Rule, Litestream replication, or R2 recovery store has been created. Do not expose the application until the ingress checklist below has been configured and tested. Backup and disaster recovery remain deferred to Phase 1D.5.
+The repository contains the Upstash rate limiter, trusted-proxy verification boundary, and Litestream recovery foundation, but no tunnel, DNS record, Redis database, Transform Rule, R2 bucket, or cloud recovery exercise has been created. Do not expose the application until the ingress checklist below and the backup runbook have been configured and tested.
 
 ## Authentication ingress boundary
 
@@ -42,20 +42,21 @@ Content Security Policy remains deferred until a nonce-compatible policy has bee
 
 The container entrypoint performs all database work at runtime, after Railway mounts the volume:
 
-1. Require an absolute `file:` database URL inside `/data`.
-2. Confirm the volume is present and writable.
-3. Acquire an exclusive sibling migration lock.
-4. Enable foreign keys, WAL, a 5-second busy timeout, and `synchronous=FULL`.
-5. Verify the filesystem enforces SQLite write locks.
-6. Apply committed Prisma migrations, verify migration status, and compare migration history with the schema.
-7. Run SQLite integrity and foreign-key checks.
-8. Release the migration lock and start the standalone Next.js server.
+1. Require an absolute `file:` database URL inside `/data` and an explicit `initialize` or `existing` mode.
+2. Refuse a missing database when the environment is established or its durable initialization marker remains.
+3. Confirm the volume is present and writable, then acquire an exclusive sibling migration lock.
+4. For an existing database, make and verify an online SQLite backup under `/data/backups/pre-migration`, then force an R2 snapshot. Either failure blocks migration.
+5. Enable foreign keys, WAL, a 5-second busy timeout, and `synchronous=FULL`.
+6. Verify the filesystem enforces SQLite write locks.
+7. Apply committed Prisma migrations, verify migration status, and compare migration history with the schema using a disposable copy that omits only Litestream's infrastructure lock table.
+8. Run SQLite integrity and foreign-key checks, write the durable initialization marker, and release the migration lock.
+9. Start Litestream as the container supervisor for the standalone Next.js server. Confirmed remote sync updates a timestamp-only health marker; a marker older than five minutes makes readiness fail.
 
 Migrations must not run during image build or Railway pre-deploy because the persistent volume is unavailable there. An existing migration lock fails closed and requires operator investigation; do not delete it until confirming that no startup process or migration is active.
 
 ## Deployment procedure
 
-1. Take and verify a pre-migration backup before deploying any release that adds migrations.
+1. Confirm the pre-deployment Railway volume snapshot and R2 replica are healthy. Startup independently enforces its own local and R2 pre-migration snapshots.
 2. Review the committed migration SQL and a disposable migration rehearsal.
 3. Deploy exactly one application replica.
 4. Wait for `/api/health/ready` to succeed before routing traffic.
@@ -65,6 +66,6 @@ Railway volumes prevent overlapping active deployments, so brief deployment down
 
 ## Backup and recovery boundary
 
-Phase 1D.5 must implement and test Litestream replication to a staging-only R2 bucket, retention, restore rehearsals, and pre-migration snapshots. Until that work is complete, backup and disaster recovery are not operational. A Railway volume alone is persistence, not a backup.
+Litestream runs in the same container as the only application instance because Railway services cannot share this SQLite volume. It replicates `/data/trialtab-staging.db` to the staging-only Cloudflare R2 location. Railway volume backups remain a secondary recovery layer. See [Backup and recovery runbook](./backup-recovery.md) before initialization, migration, rollback, or restoration.
 
-Rollback of application code is permitted only when its schema expectations remain compatible with the migrated database. If a migration or integrity check fails, keep the service unavailable, preserve the database and logs, and restore only through the tested Phase 1D.5 procedure.
+Repository tests exercise local file replication and non-overwriting restoration with disposable databases. Cloud backup and disaster recovery are not operational until actual R2 credentials, Railway volume snapshots, cloud restore latency, and Linux image execution have passed a staging rehearsal. Rollback of application code is permitted only when its schema expectations remain compatible with the migrated database.

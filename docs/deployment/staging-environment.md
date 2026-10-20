@@ -6,7 +6,19 @@ Configure these values in the Railway **staging** environment. Do not reuse them
 | --- | --- |
 | `DATABASE_URL` | `file:/data/trialtab-staging.db` |
 | `TRIALTAB_DEPLOYMENT_RUNTIME` | `1` |
+| `TRIALTAB_DATABASE_INITIALIZATION_MODE` | `initialize` only for the first empty-volume deployment; change to `existing` immediately after successful initialization |
 | `TRIALTAB_SQLITE_VOLUME_ROOT` | `/data` |
+| `TRIALTAB_BACKUP_ENVIRONMENT` | `staging` |
+| `TRIALTAB_LITESTREAM_BINARY` | `/usr/local/bin/litestream` |
+| `TRIALTAB_LITESTREAM_CONFIG` | `/etc/litestream.yml` |
+| `TRIALTAB_LITESTREAM_DATABASE_PATH` | `/data/trialtab-staging.db` |
+| `TRIALTAB_LITESTREAM_SOCKET_PATH` | `/data/.litestream.sock` |
+| `TRIALTAB_LITESTREAM_HEALTH_PATH` | `/data/.litestream-health.json` |
+| `TRIALTAB_LITESTREAM_R2_BUCKET` | Dedicated staging backup bucket; do not reuse production |
+| `TRIALTAB_LITESTREAM_R2_PREFIX` | `staging/trialtab-staging` |
+| `TRIALTAB_LITESTREAM_R2_ENDPOINT` | `https://<staging-account-id>.r2.cloudflarestorage.com` |
+| `TRIALTAB_LITESTREAM_R2_ACCESS_KEY_ID` | Staging-only R2 object read/write/delete credential |
+| `TRIALTAB_LITESTREAM_R2_SECRET_ACCESS_KEY` | Staging-only R2 secret credential |
 | `NUMT_PUBLIC_APP_ORIGIN` | `https://staging.trialtab.org` |
 | `NUMT_ACTIVATION_ENCRYPTION_KEYS` | Versioned activation encryption keyring |
 | `NUMT_ACTIVATION_ACTIVE_KEY_VERSION` | Active activation key version |
@@ -24,6 +36,8 @@ Configure these values in the Railway **staging** environment. Do not reuse them
 | `NUMT_RESEND_WEBHOOK_SECRET` | Staging webhook signing secret |
 
 Railway supplies `RAILWAY_VOLUME_MOUNT_PATH`. Startup requires it to equal `/data` when the service is running on Railway. Production-mode authentication remains unavailable unless all four Redis and trusted-proxy variables are valid. A missing, malformed, unavailable, or timed-out Redis boundary fails closed.
+
+The R2 bucket, prefix, and credentials are environment-specific. Production must use a separate bucket and credential set with a `production/` prefix. Litestream configuration validates this prefix boundary before startup. R2 credentials are server-only and must never be added to Cloudflare browser configuration or the `cloudflared` service.
 
 The trusted proxy secret must be exactly 32 random bytes encoded as 43 base64url characters without padding. Configure the same value in a Cloudflare Request Header Transform Rule that sets `X-TrialTab-Proxy-Secret` for `staging.trialtab.org`; never expose the value to browsers, logs, or client-side configuration. Use separate Redis databases, namespaces, tokens, and proxy secrets for staging and production.
 

@@ -43,6 +43,7 @@ function fixture() {
     directory,
     environment: {
       TRIALTAB_DEPLOYMENT_RUNTIME: "1",
+      TRIALTAB_DATABASE_INITIALIZATION_MODE: "initialize",
       TRIALTAB_SQLITE_VOLUME_ROOT: volumeRoot,
       DATABASE_URL: `file:${databasePath}`,
     },
@@ -80,6 +81,87 @@ test("deployment preparation configures SQLite, verifies locks, and runs migrati
       false
     );
     assert.deepEqual(inspectDeploymentDatabase(temporary.databasePath), result);
+  } finally {
+    temporary.cleanup();
+  }
+});
+
+test("deployment preparation refuses to create a missing database without explicit initialization", async () => {
+  const temporary = fixture();
+
+  try {
+    await assert.rejects(
+      prepareDeploymentDatabase({
+        environment: {
+          ...temporary.environment,
+          TRIALTAB_DATABASE_INITIALIZATION_MODE: "existing",
+        },
+        async runMigrations() {
+          assert.fail("migrations must not run for a missing existing database");
+        },
+      }),
+      /database is missing.*recovery/i
+    );
+    assert.equal(existsSync(temporary.databasePath), false);
+  } finally {
+    temporary.cleanup();
+  }
+});
+
+test("an initialized volume marker prevents silent empty database replacement", async () => {
+  const temporary = fixture();
+
+  try {
+    await prepareDeploymentDatabase({
+      environment: temporary.environment,
+      async runMigrations({ databasePath }) {
+        const database = new BetterSqlite3(databasePath);
+        database.exec("CREATE TABLE StartupProof (id TEXT PRIMARY KEY)");
+        database.close();
+      },
+    });
+    rmSync(temporary.databasePath);
+
+    await assert.rejects(
+      prepareDeploymentDatabase({
+        environment: temporary.environment,
+        async runMigrations() {
+          assert.fail("migrations must not recreate a protected database");
+        },
+      }),
+      /database is missing.*recovery/i
+    );
+    assert.equal(existsSync(temporary.databasePath), false);
+  } finally {
+    temporary.cleanup();
+  }
+});
+
+test("existing databases are protected before migrations and failures abort migration", async () => {
+  const temporary = fixture();
+  const database = new BetterSqlite3(temporary.databasePath);
+  database.exec("CREATE TABLE ExistingProof (id TEXT PRIMARY KEY)");
+  database.close();
+  const events: string[] = [];
+
+  try {
+    await assert.rejects(
+      prepareDeploymentDatabase({
+        environment: {
+          ...temporary.environment,
+          TRIALTAB_DATABASE_INITIALIZATION_MODE: "existing",
+        },
+        async protectExistingDatabase({ databasePath }) {
+          events.push(`backup:${databasePath}`);
+          throw new Error("controlled backup failure");
+        },
+        async runMigrations() {
+          events.push("migrate");
+        },
+      }),
+      /controlled backup failure/
+    );
+    assert.deepEqual(events, [`backup:${temporary.databasePath}`]);
   } finally {
     temporary.cleanup();
   }

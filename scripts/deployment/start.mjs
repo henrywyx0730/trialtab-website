@@ -1,9 +1,8 @@
-import { spawn } from "node:child_process";
 import { chownSync, existsSync } from "node:fs";
-import { resolve } from "node:path";
 
 import { resolveDatabaseConfiguration } from "../../lib/deployment/database-config.mjs";
 import { prepareDeploymentDatabase } from "./database-startup.mjs";
+import { startLitestreamSupervisor } from "./litestream-supervisor.mjs";
 
 const APPLICATION_UID = 1000;
 const APPLICATION_GID = 1000;
@@ -28,32 +27,29 @@ async function startServer() {
     transferSqliteOwnership(configuration);
   }
 
-  return spawn(process.execPath, [resolve("server.js")], {
-    env: process.env,
-    stdio: "inherit",
-    ...(typeof process.getuid === "function" && process.getuid() === 0
-      ? { uid: APPLICATION_UID, gid: APPLICATION_GID }
-      : {}),
-  });
+  return startLitestreamSupervisor();
 }
 
-let server;
+let supervisor;
+let shuttingDown = false;
 try {
-  server = await startServer();
+  supervisor = await startServer();
 } catch {
   console.error("TrialTab startup failed.");
   process.exit(1);
 }
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
-  process.on(signal, () => server.kill(signal));
+  process.on(signal, () => {
+    shuttingDown = true;
+    supervisor.kill(signal);
+  });
 }
 
-server.on("error", () => {
+supervisor.on("error", () => {
   console.error("TrialTab server failed to start.");
   process.exitCode = 1;
 });
-server.on("exit", (code, signal) => {
-  if (signal) process.kill(process.pid, signal);
-  else process.exit(code ?? 1);
+supervisor.on("exit", (code) => {
+  process.exit(shuttingDown ? 0 : code ?? 1);
 });

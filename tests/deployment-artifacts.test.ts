@@ -10,6 +10,13 @@ test("Docker image pins Node 24 and runs migrations only at container startup", 
   assert.match(dockerfile, /npm run build -- --webpack/);
   assert.match(dockerfile, /ENTRYPOINT \["node", "scripts\/deployment\/start\.mjs"\]/);
   assert.doesNotMatch(dockerfile, /RUN .*prisma migrate/);
+  assert.match(dockerfile, /LITESTREAM_VERSION=0\.5\.17/);
+  assert.match(
+    dockerfile,
+    /litestream-\$\{LITESTREAM_VERSION\}-linux-\$\{LITESTREAM_ARCH\}\.tar\.gz/
+  );
+  assert.match(dockerfile, /sha256sum -c/);
+  assert.match(dockerfile, /COPY litestream\.yml \/etc\/litestream\.yml/);
 });
 
 test("Railway staging topology is one app replica with one persistent volume", () => {
@@ -21,6 +28,25 @@ test("Railway staging topology is one app replica with one persistent volume", (
   assert.match(railway, /DATABASE_URL:\s*"file:\/data\/trialtab-staging\.db"/);
   assert.doesNotMatch(railway, /preDeploy/);
   assert.doesNotMatch(railway, /replicas:\s*[2-9]/);
+  assert.doesNotMatch(railway, /litestream.*service\(/i);
+});
+
+test("Railway staging declares isolated R2 replication configuration", () => {
+  const railway = readFileSync(".railway/railway.ts", "utf8");
+  const manifest = readFileSync("docs/deployment/staging-environment.md", "utf8");
+
+  for (const variable of [
+    "TRIALTAB_DATABASE_INITIALIZATION_MODE",
+    "TRIALTAB_BACKUP_ENVIRONMENT",
+    "TRIALTAB_LITESTREAM_R2_BUCKET",
+    "TRIALTAB_LITESTREAM_R2_PREFIX",
+    "TRIALTAB_LITESTREAM_R2_ENDPOINT",
+    "TRIALTAB_LITESTREAM_R2_ACCESS_KEY_ID",
+    "TRIALTAB_LITESTREAM_R2_SECRET_ACCESS_KEY",
+  ]) {
+    assert.ok(railway.includes(variable));
+    assert.ok(manifest.includes(`\`${variable}\``));
+  }
 });
 
 test("staging documentation keeps the app private behind cloudflared", () => {
@@ -73,10 +99,16 @@ test("deployment startup diagnostics do not print raw infrastructure errors", ()
     "scripts/deployment/database-startup.mjs",
     "utf8"
   );
+  const supervisor = readFileSync(
+    "scripts/deployment/litestream-supervisor.mjs",
+    "utf8"
+  );
 
   assert.match(startup, /TrialTab startup failed\./);
   assert.match(startup, /TrialTab server failed to start\./);
+  assert.match(startup, /shuttingDown/);
   assert.doesNotMatch(startup, /console\.error\([^\n]*,\s*error/);
   assert.match(databaseStartup, /stdio:\s*\["ignore", "pipe", "pipe"\]/);
   assert.doesNotMatch(databaseStartup, /stdio:\s*"inherit"/);
+  assert.match(supervisor, /unlinkSync\(configuration\.healthPath\)/);
 });
