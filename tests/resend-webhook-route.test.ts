@@ -45,6 +45,30 @@ function signedRequest(input: {
   });
 }
 
+function streamingRequest(body: string, headers: HeadersInit = {}) {
+  const encoded = new TextEncoder().encode(body);
+  const midpoint = Math.floor(encoded.byteLength / 2);
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(encoded.slice(0, midpoint));
+      controller.enqueue(encoded.slice(midpoint));
+      controller.close();
+    },
+  });
+  return new Request("http://localhost/api/webhooks/resend", {
+    method: "POST",
+    headers: {
+      "content-length": "1",
+      "svix-id": "svix-oversized",
+      "svix-timestamp": String(Math.floor(Date.now() / 1000)),
+      "svix-signature": "v1,not-processed",
+      ...headers,
+    },
+    body: stream,
+    duplex: "half",
+  } as RequestInit & { duplex: "half" });
+}
+
 function emailEvent(input?: {
   type?: string;
   emailId?: string;
@@ -106,6 +130,25 @@ test("valid signed raw Resend event is projected and accepted", async () => {
   });
 });
 
+test("bounded streaming preserves a leading UTF-8 BOM for exact signature input", async () => {
+  const body = `\uFEFF${JSON.stringify(emailEvent())}`;
+  let verifiedPayload = "";
+  const handler = createResendWebhookHandler({
+    verify(input) {
+      verifiedPayload = input.payload;
+      return emailEvent() as never;
+    },
+    async reconcile() {
+      return { duplicate: false, outcome: "APPLIED" };
+    },
+  });
+
+  const response = await handler(signedRequest({ body }));
+
+  assert.equal(response.status, 200);
+  assert.equal(verifiedPayload, body);
+});
+
 test("verified authentication OTP events bypass invitation reconciliation", async () => {
   let reconciliationCalls = 0;
   const handler = createResendWebhookHandler({
@@ -163,6 +206,45 @@ test("missing or invalid signatures and body tampering never reach reconciliatio
   assert.equal(reconciliationCalls, 0);
 });
 
+test("oversized streaming payloads fail before signature verification or reconciliation", async () => {
+  let verificationCalls = 0;
+  let reconciliationCalls = 0;
+  const handler = createResendWebhookHandler({
+    verify() {
+      verificationCalls += 1;
+      return emailEvent() as never;
+    },
+    async reconcile() {
+      reconciliationCalls += 1;
+      return { duplicate: false, outcome: "APPLIED" };
+    },
+  });
+
+  const response = await handler(streamingRequest("x".repeat(64 * 1024 + 1)));
+
+  assert.equal(response.status, 413);
+  assert.deepEqual(await response.json(), { error: "Webhook payload too large" });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
+  assert.equal(verificationCalls, 0);
+  assert.equal(reconciliationCalls, 0);
+});
+
+test("malformed signed payloads are bounded and webhook responses are never cached or CORS-enabled", async () => {
+  const handler = createResendWebhookHandler({
+    verify: createResendWebhookVerifier({ webhookSecret }),
+    async reconcile() {
+      assert.fail("malformed payload must not reconcile");
+    },
+  });
+  const response = await handler(signedRequest({ body: "not-json" }));
+
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "Invalid webhook" });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
+});
+
 test("Resend event projection maps only bounded delivery semantics", () => {
   const cases = [
     ["email.sent", "ACCEPTED"],
@@ -218,6 +300,8 @@ test("all verified webhook outcomes share a generic acknowledgment while databas
     });
     const response = await handler(signedRequest({ body }));
     assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.equal(response.headers.get("access-control-allow-origin"), null);
     responseBodies.push(await response.json());
   }
 
@@ -237,6 +321,8 @@ test("all verified webhook outcomes share a generic acknowledgment while databas
   const response = await failingHandler(signedRequest({ body }));
   assert.equal(response.status, 500);
   assert.deepEqual(await response.json(), { error: "Webhook processing failed" });
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("access-control-allow-origin"), null);
 });
 
 test("production route delegates only to the configured signed handler", () => {
@@ -256,7 +342,8 @@ test("production route delegates only to the configured signed handler", () => {
   assert.match(route, /handleConfiguredResendWebhook/);
   assert.doesNotMatch(route, /request\.json\(|JSON\.parse|webhookSecret|process\.env/);
   assert.match(serverBoundary, /import\s+["']server-only["']/);
-  assert.match(handlerBoundary, /request\.text\(\)/);
-  assert.doesNotMatch(handlerBoundary, /request\.json\(\)/);
+  assert.match(handlerBoundary, /request\.body\.getReader\(\)/);
+  assert.match(handlerBoundary, /RESEND_WEBHOOK_MAX_BODY_BYTES/);
+  assert.doesNotMatch(handlerBoundary, /request\.(?:json|text)\(\)/);
   assert.doesNotMatch(serverBoundary, /NEXT_PUBLIC/);
 });

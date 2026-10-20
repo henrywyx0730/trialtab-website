@@ -1,4 +1,3 @@
-import { prisma } from "@/lib/prisma";
 import { legacyLoginDeploymentResponse } from "@/lib/identity/legacy-login-deployment";
 
 export async function POST(request: Request) {
@@ -6,6 +5,7 @@ export async function POST(request: Request) {
   if (deploymentResponse) return deploymentResponse;
 
   try {
+    const { prisma } = await import("@/lib/prisma");
     const body = await request.json();
     const accessCode = String(body.accessCode || "").trim();
 
@@ -53,12 +53,10 @@ export async function POST(request: Request) {
       judgeId: account.judgeId,
       redirectTo,
     });
-  } catch (error) {
-    console.error(error);
-
+  } catch {
     return Response.json(
       { error: "Failed to log in" },
-      { status: 500 }
+      { status: 500, headers: { "Cache-Control": "private, no-store" } }
     );
   }
 }

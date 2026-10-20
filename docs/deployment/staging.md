@@ -32,6 +32,12 @@ Redis HTTP errors, authentication failures, malformed replies, timeouts, missing
 
 `TRIALTAB_DEPLOYMENT_RUNTIME=1` also disables the legacy `/api/login` access-code route with a generic private `404` before request parsing or database access. The route remains available only for the current local legacy workflow until that workflow is retired in a later bounded phase.
 
+## Browser security headers
+
+TrialTab sends `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, and a restrictive camera, microphone, geolocation, payment, and USB `Permissions-Policy` on every application response. API responses additionally receive `Cache-Control: private, no-store`, and application routes do not opt into credentialed cross-origin access.
+
+Content Security Policy remains deferred until a nonce-compatible policy has been exercised against the Next.js runtime, authentication pages, and Judge Portal. HSTS remains deferred until the Cloudflare custom hostname, tunnel-only origin path, HTTPS redirects, and subdomain policy have been verified in staging. Neither header should be enabled speculatively during initial infrastructure setup.
+
 ## Startup sequence
 
 The container entrypoint performs all database work at runtime, after Railway mounts the volume:

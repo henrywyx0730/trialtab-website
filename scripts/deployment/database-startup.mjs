@@ -85,11 +85,12 @@ function runPrisma(arguments_, environment) {
   const result = spawnSync(process.execPath, [PRISMA_CLI, ...arguments_], {
     cwd: REPOSITORY_ROOT,
     env: environment,
-    stdio: "inherit",
+    encoding: "utf8",
+    maxBuffer: 4 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
   });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`Prisma ${arguments_.join(" ")} failed.`);
+  if (result.error || result.status !== 0) {
+    throw new Error("Deployment database migration failed.");
   }
 }
 

@@ -20,27 +20,37 @@ function transferSqliteOwnership(configuration) {
   }
 }
 
-await prepareDeploymentDatabase();
+async function startServer() {
+  await prepareDeploymentDatabase();
 
-const configuration = resolveDatabaseConfiguration(process.env);
-if (typeof process.getuid === "function" && process.getuid() === 0) {
-  transferSqliteOwnership(configuration);
+  const configuration = resolveDatabaseConfiguration(process.env);
+  if (typeof process.getuid === "function" && process.getuid() === 0) {
+    transferSqliteOwnership(configuration);
+  }
+
+  return spawn(process.execPath, [resolve("server.js")], {
+    env: process.env,
+    stdio: "inherit",
+    ...(typeof process.getuid === "function" && process.getuid() === 0
+      ? { uid: APPLICATION_UID, gid: APPLICATION_GID }
+      : {}),
+  });
 }
 
-const server = spawn(process.execPath, [resolve("server.js")], {
-  env: process.env,
-  stdio: "inherit",
-  ...(typeof process.getuid === "function" && process.getuid() === 0
-    ? { uid: APPLICATION_UID, gid: APPLICATION_GID }
-    : {}),
-});
+let server;
+try {
+  server = await startServer();
+} catch {
+  console.error("TrialTab startup failed.");
+  process.exit(1);
+}
 
 for (const signal of ["SIGINT", "SIGTERM"]) {
   process.on(signal, () => server.kill(signal));
 }
 
-server.on("error", (error) => {
-  console.error("TrialTab server failed to start.", error);
+server.on("error", () => {
+  console.error("TrialTab server failed to start.");
   process.exitCode = 1;
 });
 server.on("exit", (code, signal) => {

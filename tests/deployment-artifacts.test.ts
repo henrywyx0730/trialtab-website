@@ -66,3 +66,17 @@ test("deployment disables the legacy access-code login before database access", 
   assert.ok(boundary < bodyRead);
   assert.ok(boundary < accountRead);
 });
+
+test("deployment startup diagnostics do not print raw infrastructure errors", () => {
+  const startup = readFileSync("scripts/deployment/start.mjs", "utf8");
+  const databaseStartup = readFileSync(
+    "scripts/deployment/database-startup.mjs",
+    "utf8"
+  );
+
+  assert.match(startup, /TrialTab startup failed\./);
+  assert.match(startup, /TrialTab server failed to start\./);
+  assert.doesNotMatch(startup, /console\.error\([^\n]*,\s*error/);
+  assert.match(databaseStartup, /stdio:\s*\["ignore", "pipe", "pipe"\]/);
+  assert.doesNotMatch(databaseStartup, /stdio:\s*"inherit"/);
+});
