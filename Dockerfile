@@ -42,20 +42,21 @@ ENV NODE_ENV=production \
     TRIALTAB_LITESTREAM_BINARY=/usr/local/bin/litestream \
     TRIALTAB_LITESTREAM_CONFIG=/etc/litestream.yml
 
-RUN groupadd --system --gid 1000 nodejs \
-    && useradd --system --uid 1000 --gid nodejs nextjs \
-    && mkdir -p /data \
-    && chown nextjs:nodejs /data
+# node:24.21.0-bookworm-slim already provides node:node as UID/GID 1000.
+# The entrypoint remains root for mounted-volume initialization, then starts
+# Litestream and Next.js as that existing unprivileged identity.
+RUN mkdir -p /data \
+    && chown node:node /data
 
-COPY --from=builder /app/.next/standalone ./
-COPY --from=builder /app/.next/static ./.next/static
-COPY --from=builder /app/public ./public
-COPY --from=builder /app/app/generated/prisma ./app/generated/prisma
-COPY --from=builder /app/prisma ./prisma
-COPY --from=builder /app/prisma.config.ts ./prisma.config.ts
-COPY --from=builder /app/scripts/deployment ./scripts/deployment
-COPY --from=builder /app/lib/deployment ./lib/deployment
-COPY --from=production-dependencies /app/node_modules ./node_modules
+COPY --chown=node:node --from=builder /app/.next/standalone ./
+COPY --chown=node:node --from=builder /app/.next/static ./.next/static
+COPY --chown=node:node --from=builder /app/public ./public
+COPY --chown=node:node --from=builder /app/app/generated/prisma ./app/generated/prisma
+COPY --chown=node:node --from=builder /app/prisma ./prisma
+COPY --chown=node:node --from=builder /app/prisma.config.ts ./prisma.config.ts
+COPY --chown=node:node --from=builder /app/scripts/deployment ./scripts/deployment
+COPY --chown=node:node --from=builder /app/lib/deployment ./lib/deployment
+COPY --chown=node:node --from=production-dependencies /app/node_modules ./node_modules
 COPY --from=litestream /usr/local/bin/litestream /usr/local/bin/litestream
 COPY litestream.yml /etc/litestream.yml
 

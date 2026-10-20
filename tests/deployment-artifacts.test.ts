@@ -19,6 +19,22 @@ test("Docker image pins Node 24 and runs migrations only at container startup", 
   assert.match(dockerfile, /COPY litestream\.yml \/etc\/litestream\.yml/);
 });
 
+test("Docker runner reuses the image node user while preserving root startup", () => {
+  const dockerfile = readFileSync("Dockerfile", "utf8");
+
+  assert.doesNotMatch(dockerfile, /groupadd|useradd/);
+  assert.match(dockerfile, /chown node:node \/data/);
+  assert.match(
+    dockerfile,
+    /COPY --chown=node:node --from=builder \/app\/\.next\/standalone/
+  );
+  assert.match(
+    dockerfile,
+    /COPY --chown=node:node --from=production-dependencies \/app\/node_modules/
+  );
+  assert.doesNotMatch(dockerfile, /^USER\s+/m);
+});
+
 test("manual Linux validation builds but never publishes the deployment image", () => {
   const workflow = readFileSync(
     ".github/workflows/linux-container-validation.yml",
