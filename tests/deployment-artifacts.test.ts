@@ -19,6 +19,41 @@ test("Docker image pins Node 24 and runs migrations only at container startup", 
   assert.match(dockerfile, /COPY litestream\.yml \/etc\/litestream\.yml/);
 });
 
+test("manual Linux validation builds but never publishes the deployment image", () => {
+  const workflow = readFileSync(
+    ".github/workflows/linux-container-validation.yml",
+    "utf8"
+  );
+
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /\n\s+push:/);
+  assert.match(workflow, /runs-on: ubuntu-24\.04/);
+  assert.match(workflow, /--platform linux\/amd64/);
+  assert.match(workflow, /--network none/);
+  assert.match(workflow, /--user 1000:1000/);
+  assert.match(workflow, /validate-container-artifacts\.mjs/);
+  assert.doesNotMatch(
+    workflow,
+    /\bdocker\s+push\b|docker\/login-action|docker\/build-push-action|ghcr\.io|docker\.io/i
+  );
+});
+
+test("offline container validation covers runtime and deployment artifacts", () => {
+  const validator = readFileSync(
+    "scripts/deployment/validate-container-artifacts.mjs",
+    "utf8"
+  );
+
+  assert.match(validator, /EXPECTED_NODE_VERSION = "24\.21\.0"/);
+  assert.match(validator, /EXPECTED_LITESTREAM_VERSION = "0\.5\.17"/);
+  assert.match(validator, /EXPECTED_MIGRATION_COUNT = 20/);
+  assert.match(validator, /server\.js/);
+  assert.match(validator, /app\/generated\/prisma\/client\.ts/);
+  assert.match(validator, /better-sqlite3/);
+  assert.match(validator, /@prisma\/adapter-better-sqlite3/);
+  assert.match(validator, /\/etc\/litestream\.yml/);
+});
+
 test("Railway staging topology is one app replica with one persistent volume", () => {
   const railway = readFileSync(".railway/railway.ts", "utf8");
 
@@ -56,6 +91,24 @@ test("staging documentation keeps the app private behind cloudflared", () => {
   assert.match(guide, /trialtab-staging-app\.railway\.internal:3000/);
   assert.match(guide, /no public Railway domain/i);
   assert.match(guide, /not operational/i);
+});
+
+test("staging preflight separates private browser access from signed webhooks", () => {
+  const preflight = readFileSync(
+    "docs/deployment/staging-preflight.md",
+    "utf8"
+  );
+
+  assert.match(preflight, /trialtab-staging-app\.railway\.internal:3000/);
+  assert.match(preflight, /Do not mount `\/data`/);
+  assert.match(preflight, /default-deny/);
+  assert.match(preflight, /\/api\/webhooks\/resend/);
+  assert.match(preflight, /narrowly scoped Bypass policy/);
+  assert.match(preflight, /X-TrialTab-Proxy-Secret/);
+  assert.match(preflight, /Pseudo IPv4 Off/);
+  assert.match(preflight, /Upstash permits normal authentication and fails closed/);
+  assert.match(preflight, /replacement-path restore/);
+  assert.match(preflight, /Secure `__Host-` Session cookies/);
 });
 
 test("staging declares shared Redis and authenticated Cloudflare ingress", () => {

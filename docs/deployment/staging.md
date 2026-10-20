@@ -6,6 +6,8 @@ Staging uses one `trialtab-staging-app` Railway service and one persistent volum
 
 The repository contains the Upstash rate limiter, trusted-proxy verification boundary, and Litestream recovery foundation, but no tunnel, DNS record, Redis database, Transform Rule, R2 bucket, or cloud recovery exercise has been created. Do not expose the application until the ingress checklist below and the backup runbook have been configured and tested.
 
+Use the operator-oriented [Private staging provisioning preflight](./staging-preflight.md) for the exact manual Railway, Cloudflare Access, Tunnel, Upstash, R2, Resend, initialization, and browser-smoke gates. The repository's manual Linux container workflow validates an image but does not deploy or publish it.
+
 ## Authentication ingress boundary
 
 Railway private networking encrypts and isolates traffic by environment, but private networking alone does not authenticate the `cloudflared` service. Any sibling service in the same Railway project and environment can reach the application's private hostname and could forge `CF-Connecting-IP`.
@@ -19,6 +21,8 @@ Staging authentication therefore requires all of these controls together:
 5. Add a Cloudflare WAF rule that blocks Worker subrequests for this hostname (`cf.worker.upstream_zone ne ""`). Cloudflare documents that a same-zone Worker can alter the value later surfaced as `CF-Connecting-IP`; Worker routing for this hostname therefore requires a new security review.
 6. Keep Pseudo IPv4 disabled for this hostname so `CF-Connecting-IP` remains the canonical visitor IPv4 or IPv6 address.
 7. Verify with Cloudflare Trace that the Transform Rule applies, the Worker block runs, and the tunnel is the only origin path before enabling invited users.
+
+Cloudflare Access should protect `staging.trialtab.org/*` with a default-deny, named-tester policy. The signed Resend callback needs one separate, more-specific Access application for `/api/webhooks/resend` with a narrowly scoped Bypass policy because Resend cannot present an Access identity. Do not bypass any other route. The webhook's strict body limit, Svix signature, replay protection, and durable deduplication remain mandatory.
 
 The application accepts `CF-Connecting-IP` only when the edge secret matches. It rejects missing, duplicated, malformed, bracketed, zone-qualified, or ambiguous address values and never falls back to `X-Forwarded-For`, `X-Real-IP`, `Host`, or a caller-supplied identifier. A direct private-network request without the edge secret therefore leaves authentication unavailable.
 

@@ -37,8 +37,12 @@ Configure these values in the Railway **staging** environment. Do not reuse them
 
 Railway supplies `RAILWAY_VOLUME_MOUNT_PATH`. Startup requires it to equal `/data` when the service is running on Railway. Production-mode authentication remains unavailable unless all four Redis and trusted-proxy variables are valid. A missing, malformed, unavailable, or timed-out Redis boundary fails closed.
 
+The separate `cloudflared` Railway service receives only its provider-issued staging `TUNNEL_TOKEN`. It does not receive any variable from this application manifest and must not mount `/data`. Route its exact public hostname to `http://trialtab-staging-app.railway.internal:3000`; keep the application service free of public Railway domains, custom domains, and TCP proxies.
+
 The R2 bucket, prefix, and credentials are environment-specific. Production must use a separate bucket and credential set with a `production/` prefix. Litestream configuration validates this prefix boundary before startup. R2 credentials are server-only and must never be added to Cloudflare browser configuration or the `cloudflared` service.
 
 The trusted proxy secret must be exactly 32 random bytes encoded as 43 base64url characters without padding. Configure the same value in a Cloudflare Request Header Transform Rule that sets `X-TrialTab-Proxy-Secret` for `staging.trialtab.org`; never expose the value to browsers, logs, or client-side configuration. Use separate Redis databases, namespaces, tokens, and proxy secrets for staging and production.
 
 Rotate keyrings by adding a new version, deploying it as active, retaining old versions while records still depend on them, and retiring old versions only after the corresponding retention window. Never copy staging secrets into production.
+
+See [Private staging provisioning preflight](./staging-preflight.md) before configuring resources. It separates manual provider actions from repository-enforced startup checks and lists every Phase 1D.6B exposure gate.
