@@ -22,14 +22,16 @@ after(async () => {
 
 test("the runtime client uses the pooled connection after direct migration deployment", async () => {
   const result = await database.$queryRaw<Array<{ database: string }>>`
-    SELECT current_database() AS database
+    SELECT current_database()::text AS database
   `;
   assert.match(result[0]?.database ?? "", /^trialtab_poc_/);
 
   const migrationCount = await database.$queryRaw<Array<{ count: bigint }>>`
-    SELECT count(*)::bigint AS count FROM "_prisma_migrations"
+    SELECT count(*)::bigint AS count
+    FROM "_prisma_migrations"
+    WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
   `;
-  assert.equal(Number(migrationCount[0]?.count), 1);
+  assert.equal(Number(migrationCount[0]?.count), 2);
 });
 
 test("partial unique indexes reject duplicate active or primary records", async () => {

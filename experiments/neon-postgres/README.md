@@ -39,6 +39,8 @@ The PoC migration also preserves the cross-column lifecycle checks for User,
 Session, AuthenticationChallenge, AdminBootstrapGrant, ActivationCredential,
 Ballot, and BallotRevision. Prisma cannot represent the custom checks or partial
 indexes in `schema.prisma`; the SQL migration remains authoritative for them.
+The follow-up PoC migration makes the complete `REOPENED_SAVED` snapshot check
+explicitly null-safe under PostgreSQL's three-valued CHECK semantics.
 
 ## Local checks
 

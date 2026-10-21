@@ -8,6 +8,10 @@ const migrationPath = new URL(
   "prisma/migrations/0001_critical_foundation/migration.sql",
   root
 );
+const snapshotRepairPath = new URL(
+  "prisma/migrations/0002_require_complete_reopened_snapshot/migration.sql",
+  root
+);
 
 function read(path: URL) {
   return readFileSync(path, "utf8");
@@ -118,10 +122,21 @@ test("all critical ownership and history foreign keys are restrictive", () => {
 });
 
 test("the PostgreSQL migration contains no SQLite-only migration primitives", () => {
-  const migration = read(migrationPath);
+  const migration = `${read(migrationPath)}\n${read(snapshotRepairPath)}`;
 
   assert.doesNotMatch(
     migration,
     /\bPRAGMA\b|\bGLOB\b|\btypeof\s*\(|\bjulianday\s*\(|\bjson_valid\s*\(|\bchar\s*\(/i
   );
+});
+
+test("missing REOPENED_SAVED snapshot keys cannot pass through SQL NULL", () => {
+  const migration = read(snapshotRepairPath);
+
+  assert.match(
+    migration,
+    /DROP CONSTRAINT IF EXISTS "BallotRevision_snapshotJson_check"/
+  );
+  assert.match(migration, /ADD CONSTRAINT "BallotRevision_snapshotJson_check"/);
+  assert.match(migration, /\) IS TRUE\s*\n\);/);
 });
