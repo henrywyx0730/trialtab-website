@@ -45,6 +45,7 @@ yarn-error.log*
 next-env.d.ts
 
 /app/generated/prisma
+/app/generated/prisma-postgresql
 
 # NUMT local database and temp scripts
 /dev.db

@@ -1,0 +1,502 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../../app/generated/prisma-postgresql"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum RankingFormulaVersion {
+  legacy_v1
+  opponent_adjusted_v2
+}
+
+enum TournamentMembershipRole {
+  ADMIN
+  JUDGE
+  PARTICIPANT
+}
+
+enum TournamentIdentityType {
+  PARTICIPANT
+  JUDGE
+}
+
+enum UserStatus {
+  ACTIVE
+  DISABLED
+}
+
+enum SessionRevokeReason {
+  LOGOUT
+  LOGOUT_ALL
+  ACCOUNT_DISABLED
+  SECURITY_ROTATION
+}
+
+enum AuthenticationChallengePurpose {
+  SIGN_IN
+  ACCOUNT_ESTABLISHMENT
+  ADMIN_BOOTSTRAP
+}
+
+enum AuthenticationChallengeStatus {
+  ACTIVE
+  CONSUMED
+  INVALIDATED
+  EXPIRED
+}
+
+enum AuthenticationChallengeInvalidationReason {
+  REPLACED
+  MAX_ATTEMPTS
+}
+
+enum AdminBootstrapGrantStatus {
+  ACTIVE
+  CONSUMED
+  EXPIRED
+}
+
+enum ActivationCredentialStatus {
+  ACTIVE
+  CONSUMED
+  REVOKED
+  EXPIRED
+}
+
+enum InvitationDeliveryStatus {
+  PENDING
+  ACCEPTED
+  DELIVERED
+  FAILED
+}
+
+enum InvitationDeliveryProviderEventOutcome {
+  APPLIED
+  IGNORED
+  UNMATCHED
+  CONFLICT
+}
+
+enum JudgeAssignmentPosition {
+  PRESIDING
+  SCORING
+}
+
+enum BallotProvenance {
+  HISTORICAL_UNATTRIBUTED
+  ADMIN_PAPER
+  JUDGE_ONLINE
+}
+
+enum BallotLifecycleStatus {
+  DRAFT
+  SUBMITTED
+  REOPENED
+}
+
+enum BallotRevisionActorRole {
+  ADMIN
+  JUDGE
+}
+
+enum BallotRevisionAction {
+  DRAFT_SAVED
+  SUBMITTED
+  REOPENED
+  REOPENED_SAVED
+  CORRECTED
+}
+
+model Tournament {
+  id                    String                @id @default(cuid())
+  name                  String
+  rounds                Int
+  format                String                // "6v6" or "4v4"
+  createdAt             DateTime              @default(now())
+  rankingFormulaVersion RankingFormulaVersion @default(opponent_adjusted_v2)
+
+  teams        Team[]
+  pairings     Pairing[]
+  judges       Judge[]
+  userAccounts UserAccount[]
+  memberships  TournamentMembership[]
+  identities   TournamentIdentity[]
+  adminBootstrapGrants AdminBootstrapGrant[]
+}
+
+model User {
+  id         String     @id @default(uuid())
+  // DISABLED is checked live by authentication challenge and session services.
+  status     UserStatus @default(ACTIVE)
+  disabledAt DateTime?
+  createdAt  DateTime   @default(now())
+  updatedAt  DateTime   @updatedAt
+
+  memberships TournamentMembership[]
+  claimedTournamentIdentities TournamentIdentity[]
+  emails UserEmail[]
+  authenticationChallenges AuthenticationChallenge[]
+  sessions Session[]
+  resultingAdminBootstrapGrants AdminBootstrapGrant[]
+  ballotRevisions BallotRevision[]
+}
+
+model Session {
+  id                String               @id @default(uuid())
+  userId            String
+  tokenVerifier     Bytes                @unique
+  createdAt         DateTime             @default(now())
+  lastSeenAt        DateTime
+  idleExpiresAt     DateTime
+  absoluteExpiresAt DateTime
+  revokedAt         DateTime?
+  revokeReason      SessionRevokeReason?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId], map: "Session_userId_idx")
+}
+
+model UserEmail {
+  id              String   @id @default(uuid())
+  userId          String
+  displayEmail    String
+  normalizedEmail String   @unique
+  verifiedAt      DateTime
+  isPrimary       Boolean  @default(false)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId], map: "UserEmail_userId_idx")
+}
+
+model AuthenticationChallenge {
+  id                 String                                    @id @default(uuid())
+  selector           String                                    @unique
+  purpose            AuthenticationChallengePurpose
+  normalizedEmail    String
+  userId             String?
+  verifier           Bytes
+  verifierKeyVersion String
+  failedAttempts     Int                                       @default(0)
+  status             AuthenticationChallengeStatus             @default(ACTIVE)
+  createdAt          DateTime                                  @default(now())
+  updatedAt          DateTime                                  @updatedAt
+  expiresAt          DateTime
+  consumedAt         DateTime?
+  invalidatedAt      DateTime?
+  invalidationReason AuthenticationChallengeInvalidationReason?
+
+  user User? @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([userId], map: "AuthenticationChallenge_userId_idx")
+  @@index([normalizedEmail, createdAt, id], map: "AuthenticationChallenge_email_history_idx")
+}
+
+model AdminBootstrapGrant {
+  id               String                    @id @default(uuid())
+  tournamentId     String
+  normalizedEmail  String
+  selectorVerifier Bytes                     @unique
+  status           AdminBootstrapGrantStatus @default(ACTIVE)
+  createdAt        DateTime                  @default(now())
+  updatedAt        DateTime                  @updatedAt
+  expiresAt        DateTime
+  consumedAt       DateTime?
+  resultingUserId  String?
+
+  tournament    Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  resultingUser User?      @relation(fields: [resultingUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([tournamentId, createdAt, id], map: "AdminBootstrapGrant_tournament_history_idx")
+  @@index([resultingUserId], map: "AdminBootstrapGrant_resultingUserId_idx")
+}
+
+model TournamentMembership {
+  id           String                   @id @default(uuid())
+  userId       String
+  tournamentId String
+  role         TournamentMembershipRole
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([userId, tournamentId])
+}
+
+model TournamentIdentity {
+  id              String                 @id @default(uuid())
+  tournamentId    String
+  type            TournamentIdentityType
+  claimedByUserId String?
+  judgeId         String?                @unique
+  teamMemberId    String?                @unique
+  contactEmail    String?
+  claimedAt       DateTime?
+  createdAt       DateTime               @default(now())
+  updatedAt       DateTime               @updatedAt
+
+  // A future identity-domain service validates that the target belongs to tournamentId.
+  tournament    Tournament  @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  claimedByUser User?       @relation(fields: [claimedByUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  judge         Judge?      @relation(fields: [judgeId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  teamMember    TeamMember? @relation(fields: [teamMemberId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  activationCredentials ActivationCredential[]
+
+  @@unique([claimedByUserId, tournamentId, type])
+}
+
+model ActivationCredential {
+  id                     String                     @id @default(uuid())
+  tournamentIdentityId   String
+  tokenFormatVersion     String                     @default("N1")
+  verifier               Bytes                      @unique
+  encryptedCiphertext    Bytes?
+  encryptionIv           Bytes?
+  authenticationTag      Bytes?
+  encryptionKeyVersion   String
+  status                 ActivationCredentialStatus @default(ACTIVE)
+  createdAt              DateTime                   @default(now())
+  updatedAt              DateTime                   @updatedAt
+  expiresAt              DateTime
+  consumedAt             DateTime?
+  revokedAt              DateTime?
+  expiredAt              DateTime?
+  revocationReason       String?
+
+  tournamentIdentity TournamentIdentity @relation(fields: [tournamentIdentityId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  deliveryAttempts   InvitationDeliveryAttempt[]
+
+  @@index([tournamentIdentityId])
+}
+
+model InvitationDeliveryAttempt {
+  id                     String                   @id @default(uuid())
+  activationCredentialId String
+  recipientEmail         String
+  status                 InvitationDeliveryStatus @default(PENDING)
+  createdAt              DateTime                 @default(now())
+  updatedAt              DateTime                 @updatedAt
+  acceptedAt             DateTime?
+  deliveredAt            DateTime?
+  failedAt               DateTime?
+  providerName           String?
+  providerMessageId      String?
+  failureCode            String?
+  failureMessage         String?
+
+  activationCredential ActivationCredential @relation(fields: [activationCredentialId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  providerEvents       InvitationDeliveryProviderEvent[]
+
+  @@index([activationCredentialId, createdAt, id], map: "InvitationDeliveryAttempt_credential_history_idx")
+}
+
+model InvitationDeliveryProviderEvent {
+  id                            String                                   @id @default(uuid())
+  providerName                  String
+  providerEventId               String
+  providerEventType             String
+  providerMessageId             String?
+  invitationDeliveryAttemptId   String?
+  receivedAt                    DateTime                                 @default(now())
+  processedAt                   DateTime
+  processingOutcome             InvitationDeliveryProviderEventOutcome
+
+  invitationDeliveryAttempt InvitationDeliveryAttempt? @relation(fields: [invitationDeliveryAttemptId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([providerName, providerEventId])
+  @@index([invitationDeliveryAttemptId, receivedAt, id], map: "InvitationDeliveryProviderEvent_attempt_history_idx")
+}
+
+model Team {
+  id           String @id @default(cuid())
+  tournamentId String
+  teamNumber   String
+  name         String?
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+  members    TeamMember[]
+}
+
+model Pairing {
+  id            String @id @default(cuid())
+  tournamentId  String
+  roundNumber   Int
+  prosecutionId String
+  defenseId     String
+  room          String?
+  prosecutionAllLossPenalty Boolean @default(false)
+  defenseAllLossPenalty     Boolean @default(false)
+  isChampionship             Boolean @default(false)
+  presidingJudgeName         String?
+  scoringJudgeNames          String?
+
+  tournament       Tournament @relation(fields: [tournamentId], references: [id])
+  ballots          Ballot[]
+  judgeAssignments JudgeAssignment[]
+  roleAssignments  RoundRoleAssignment[]
+}
+
+model Ballot {
+  id                String  @id @default(cuid())
+  pairingId         String
+  judgeAssignmentId String?
+  judgeName         String
+
+  prosecutionTotal Int?
+  defenseTotal     Int?
+  winnerTeamId     String?
+  margin           Int?
+  generalComments  String?
+
+  provenance      BallotProvenance      @default(ADMIN_PAPER)
+  lifecycleStatus BallotLifecycleStatus @default(DRAFT)
+  submitted       Boolean               @default(false)
+  createdAt       DateTime              @default(now())
+
+  pairing          Pairing          @relation(fields: [pairingId], references: [id])
+  judgeAssignment  JudgeAssignment? @relation(fields: [judgeAssignmentId, pairingId], references: [id, pairingId], onDelete: Restrict, onUpdate: Cascade)
+  scores           Score[]
+  awardNominations AwardNomination[]
+  revisions        BallotRevision[]
+
+  @@unique([judgeAssignmentId, pairingId])
+}
+
+model BallotRevision {
+  id              String                  @id @default(cuid())
+  ballotId        String
+  revisionNumber  Int
+  actorUserId     String
+  actorRole       BallotRevisionActorRole
+  action          BallotRevisionAction
+  lifecycleStatus BallotLifecycleStatus
+  reason          String?
+  snapshotVersion Int                     @default(1)
+  snapshotJson    String
+  createdAt       DateTime                @default(now())
+
+  ballot Ballot @relation(fields: [ballotId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor  User   @relation(fields: [actorUserId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([ballotId, revisionNumber])
+  @@index([actorUserId, createdAt, id])
+}
+
+model Score {
+  id       String @id @default(cuid())
+  ballotId String
+
+  side     String // "P" or "D"
+  category String // opening, direct_exam, witness_direct, witness_cross, cross_exam, closing
+  slot     Int?
+  value    Int
+  comment  String?
+
+  ballot Ballot @relation(fields: [ballotId], references: [id])
+}
+
+model Judge {
+  id            String   @id @default(cuid())
+  tournamentId  String
+  name          String
+  email         String?
+  accessCode    String
+  experience    String?
+  preferences   String?
+  notes         String?
+  canJudgeFinal Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  tournament  Tournament @relation(fields: [tournamentId], references: [id])
+  assignments JudgeAssignment[]
+  conflicts   JudgeConflict[]
+  tournamentIdentity TournamentIdentity?
+}
+
+model JudgeConflict {
+  id      String @id @default(cuid())
+  judgeId String
+  teamId  String?
+  note    String?
+
+  judge Judge @relation(fields: [judgeId], references: [id])
+}
+
+model TeamMember {
+  id             String   @id @default(cuid())
+  teamId         String
+  name           String
+  preferredRole  String? // "Attorney", "Witness", or "Both"
+  sidePreference String? // "P", "D", or "Either"
+  characterName  String?
+  notes          String?
+  createdAt      DateTime @default(now())
+
+  team            Team @relation(fields: [teamId], references: [id])
+  roleAssignments RoundRoleAssignment[]
+  tournamentIdentity TournamentIdentity?
+}
+
+model RoundRoleAssignment {
+  id          String @id @default(cuid())
+  pairingId   String
+  teamId      String
+  memberId    String
+  side        String // "P" or "D"
+  role        String // opening, closing, direct_attorney, witness, cross_attorney
+  witnessSlot Int?
+
+  pairing Pairing    @relation(fields: [pairingId], references: [id])
+  member  TeamMember @relation(fields: [memberId], references: [id])
+}
+
+model JudgeAssignment {
+  id        String                   @id @default(cuid())
+  pairingId String
+  judgeId   String
+  position  JudgeAssignmentPosition?
+  status    String                   @default("assigned") // assigned, submitted
+  createdAt DateTime                 @default(now())
+
+  pairing Pairing @relation(fields: [pairingId], references: [id])
+  judge   Judge   @relation(fields: [judgeId], references: [id])
+  ballot  Ballot?
+
+  @@unique([judgeId, pairingId])
+  @@unique([id, pairingId])
+}
+
+model AwardNomination {
+  id          String @id @default(cuid())
+  ballotId    String
+  teamId      String?
+  studentName String
+  category    String // attorney or witness
+  side        String // "P" or "D"
+  rank        Int
+  points      Int
+
+  ballot Ballot @relation(fields: [ballotId], references: [id])
+}
+
+model UserAccount {
+  id           String   @id @default(cuid())
+  tournamentId String
+  role         String   // "ADMIN", "JUDGE", or "TEAM"
+  name         String
+  email        String?
+  accessCode   String
+  teamId       String?
+  judgeId      String?
+  createdAt    DateTime @default(now())
+
+  tournament Tournament @relation(fields: [tournamentId], references: [id])
+}
