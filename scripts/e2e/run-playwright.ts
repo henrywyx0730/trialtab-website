@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { chmodSync, writeFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
@@ -6,11 +7,24 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "../../tests/database-test-utils";
-import { seedBrowserTestDatabase } from "../../tests/e2e/support/seed";
+import {
+  assertBrowserTestDatabaseReady,
+  cleanupBrowserTestDatabase,
+  createBrowserTestDatabaseClient,
+  resolveBrowserTestDatabaseConfiguration,
+  verifyBrowserTestDatabase,
+} from "../../tests/e2e/support/database";
+import {
+  createBrowserTestFixtureIds,
+  seedBrowserTestDatabase,
+} from "../../tests/e2e/support/seed";
+import type { BrowserTestState } from "../../tests/e2e/support/seed";
 
 const requiredNodeVersion = "v24.21.0";
 const baseURL = "http://127.0.0.1:3417";
 const csrfKey = Buffer.alloc(32, 41).toString("base64");
+const otpKey = Buffer.alloc(32, 43).toString("base64");
+const webhookSecret = `whsec_${Buffer.alloc(32, 42).toString("base64")}`;
 
 function assertOutsideRepository(path: string) {
   const root = resolve(process.cwd());
@@ -36,15 +50,44 @@ async function main() {
 
   const temporary = createDisposableTestDatabase("trialtab-e2e-");
   const statePath = resolve(temporary.directory, "browser-state.json");
+  let database: ReturnType<typeof createBrowserTestDatabaseClient> | undefined;
+  let state: BrowserTestState | undefined;
+  let cleanupScope:
+    | Pick<BrowserTestState, "database" | "fixtureIds">
+    | undefined;
 
   try {
     assertOutsideRepository(temporary.directory);
     assertOutsideRepository(temporary.databasePath);
     assertOutsideRepository(statePath);
 
-    deployCommittedMigrations(process.cwd(), temporary);
-    const state = await seedBrowserTestDatabase({
-      databaseUrl: temporary.databaseUrl,
+    const selectedBackend = process.env.TRIALTAB_E2E_DATABASE_BACKEND?.trim();
+    if (!selectedBackend || selectedBackend === "sqlite") {
+      deployCommittedMigrations(process.cwd(), temporary);
+    }
+    const configuration = resolveBrowserTestDatabaseConfiguration({
+      ...process.env,
+      DATABASE_URL:
+        !selectedBackend || selectedBackend === "sqlite"
+          ? temporary.databaseUrl
+          : process.env.DATABASE_URL,
+    });
+    database = createBrowserTestDatabaseClient(configuration);
+    await assertBrowserTestDatabaseReady({ configuration, database });
+
+    const fixtureId = `e2e-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}`;
+    cleanupScope = {
+      database: {
+        backend: configuration.backend,
+        databaseIdentity: configuration.databaseIdentity,
+      },
+      fixtureIds: createBrowserTestFixtureIds(fixtureId),
+    };
+    state = await seedBrowserTestDatabase({
+      database,
+      backend: configuration.backend,
+      databaseIdentity: configuration.databaseIdentity,
+      fixtureId,
       baseURL,
     });
     writeFileSync(statePath, JSON.stringify(state), {
@@ -52,6 +95,12 @@ async function main() {
       mode: 0o600,
     });
     chmodSync(statePath, 0o600);
+
+    const safeParentEnvironment = { ...process.env };
+    delete safeParentEnvironment.NEON_POC_DATABASE_URL;
+    delete safeParentEnvironment.NEON_POC_DIRECT_URL;
+    delete safeParentEnvironment.NEON_POC_CONFIRM_DISPOSABLE;
+    delete safeParentEnvironment.TRIALTAB_E2E_CONFIRM_REMOTE_WRITES;
 
     const result = spawnSync(
       process.execPath,
@@ -63,13 +112,16 @@ async function main() {
       {
         cwd: process.cwd(),
         env: {
-          ...process.env,
-          DATABASE_URL: temporary.databaseUrl,
+          ...safeParentEnvironment,
+          ...configuration.applicationEnvironment,
           NODE_ENV: "development",
           NUMT_PUBLIC_APP_ORIGIN: baseURL,
           NUMT_AUTH_CSRF_HMAC_KEYS: `e2e:${csrfKey}`,
           NUMT_AUTH_CSRF_ACTIVE_KEY_VERSION: "e2e",
+          NUMT_AUTH_OTP_HMAC_KEYS: `e2e:${otpKey}`,
+          NUMT_AUTH_OTP_ACTIVE_KEY_VERSION: "e2e",
           NUMT_AUTH_DEVELOPMENT_RATE_LIMIT_BYPASS: "true",
+          NUMT_RESEND_WEBHOOK_SECRET: webhookSecret,
           TRIALTAB_E2E_BASE_URL: baseURL,
           TRIALTAB_E2E_STATE_PATH: statePath,
         },
@@ -80,7 +132,14 @@ async function main() {
 
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
+    if (result.status === 0) {
+      await verifyBrowserTestDatabase({ database, state });
+    }
   } finally {
+    if (database && cleanupScope) {
+      await cleanupBrowserTestDatabase({ database, state: cleanupScope });
+    }
+    await database?.$disconnect();
     temporary.cleanup();
   }
 }

@@ -18,6 +18,17 @@ Playwright reports, traces, screenshots, and saved browser authentication state
 are ignored by Git. Install Chromium once with `npx playwright install chromium`
 when preparing a new development machine.
 
+The same suite can target the authorized disposable Neon schema database with
+`npm run test:e2e:postgresql`. The runner requires the guarded
+`NEON_POC_DATABASE_URL`, `NEON_POC_DIRECT_URL`, and
+`NEON_POC_CONFIRM_DISPOSABLE` variables plus an exact
+`TRIALTAB_E2E_CONFIRM_REMOTE_WRITES=trialtab_poc_schema_01` confirmation. It
+verifies the database name, completed baseline migration, and empty application
+tables before seeding. Test records use a unique run identifier and are removed
+by their recorded IDs after Chromium exits. Connection URLs are never written
+to the browser fixture-state file or forwarded to the application under the PoC
+variable names.
+
 ## Getting Started
 
 First, run the development server:

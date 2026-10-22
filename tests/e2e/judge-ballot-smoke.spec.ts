@@ -1,6 +1,4 @@
 import { readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
 
 import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 
@@ -11,7 +9,7 @@ type Standing = Readonly<{ teamId: string; rawWins: number }>;
 type BallotRow = Readonly<{
   id: string;
   lifecycleStatus: string;
-  submitted: number;
+  submitted: boolean;
   prosecutionTotal: number | null;
   defenseTotal: number | null;
   winnerTeamId: string | null;
@@ -22,27 +20,23 @@ type ScoreRow = Readonly<{
   slot: number | null;
   value: number;
 }>;
-type SqliteDatabase = {
-  close(): void;
-  prepare(sql: string): {
-    get(...params: unknown[]): unknown;
-    all(...params: unknown[]): unknown[];
-  };
-};
-
+type JudgeBallotResponse = Readonly<{
+  ballot: (BallotRow & { scores: ScoreRow[] }) | null;
+  revisionNumber?: number;
+}>;
+type AdminBallotResponse = Readonly<{
+  revisionHistory: ReadonlyArray<{
+    revisionNumber: number;
+    action: string;
+  }>;
+}>;
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
 if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
 
 const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
-if (state.databaseUrl !== process.env.DATABASE_URL) {
-  throw new Error("Browser tests must use the runner's disposable database.");
+if (state.database.backend !== process.env.TRIALTAB_DATABASE_BACKEND) {
+  throw new Error("Browser tests must use the runner's selected database.");
 }
-
-const require = createRequire(__filename);
-const BetterSqlite3 = require("better-sqlite3") as new (
-  path: string
-) => SqliteDatabase;
-const database = new BetterSqlite3(fileURLToPath(state.databaseUrl));
 
 let judgeABallotId = "";
 let judgeBBallotId = "";
@@ -132,6 +126,19 @@ async function browserGet(page: Page, path: string): Promise<ApiResult> {
   }, path);
 }
 
+async function browserRequestStatus(page: Page, path: string) {
+  return page.evaluate(async (requestPath) => {
+    const response = await fetch(requestPath, {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    return {
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+    };
+  }, path);
+}
+
 async function standingsFor(browser: Browser) {
   const context = await authenticatedContext(browser, state.users.admin.token);
   try {
@@ -149,6 +156,15 @@ async function standingsFor(browser: Browser) {
   }
 }
 
+async function ownBallot(page: Page, pairingId: string) {
+  const result = await browserGet(
+    page,
+    `/api/judge/ballots?pairingId=${encodeURIComponent(pairingId)}`
+  );
+  expect(result.status).toBe(200);
+  return result.body as JudgeBallotResponse;
+}
+
 function rawWins(standings: readonly Standing[], teamId: string) {
   const standing = standings.find((candidate) => candidate.teamId === teamId);
   if (!standing) throw new Error(`Missing standing for ${teamId}`);
@@ -156,45 +172,31 @@ function rawWins(standings: readonly Standing[], teamId: string) {
 }
 
 async function assertRevisionHistory(
+  browser: Browser,
   ballotId: string,
   expectedActions: readonly string[]
 ) {
-  const revisions = database
-    .prepare(
-      'SELECT "revisionNumber", "action", "snapshotJson" FROM "BallotRevision" WHERE "ballotId" = ? ORDER BY "revisionNumber" ASC'
-    )
-    .all(ballotId) as Array<{
-    revisionNumber: number;
-    action: string;
-    snapshotJson: string;
-  }>;
-  expect(revisions.map((revision) => revision.action)).toEqual(expectedActions);
-  expect(revisions.map((revision) => revision.revisionNumber)).toEqual(
-    expectedActions.map((_, index) => index + 1)
-  );
-  for (const revision of revisions) {
-    const snapshot = JSON.parse(revision.snapshotJson) as {
-      ballot?: unknown;
-      scores?: unknown[];
-      before?: { ballot?: unknown; scores?: unknown[] };
-      after?: { ballot?: unknown; scores?: unknown[] };
-    };
-    const durableSnapshots =
-      revision.action === "REOPENED"
-        ? [snapshot.before, snapshot.after]
-        : [snapshot];
-    for (const durableSnapshot of durableSnapshots) {
-      expect(durableSnapshot?.ballot).toBeTruthy();
-      expect(durableSnapshot?.scores).toHaveLength(20);
-    }
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    const result = await browserGet(
+      page,
+      `/api/ballots?id=${encodeURIComponent(ballotId)}`
+    );
+    expect(result.status).toBe(200);
+    const ballot = result.body as AdminBallotResponse;
+    const revisions = [...ballot.revisionHistory].reverse();
+    expect(revisions.map((revision) => revision.action)).toEqual(expectedActions);
+    expect(revisions.map((revision) => revision.revisionNumber)).toEqual(
+      expectedActions.map((_, index) => index + 1)
+    );
+  } finally {
+    await context.close();
   }
 }
 
 test.describe.configure({ mode: "serial" });
-
-test.afterAll(async () => {
-  database.close();
-});
 
 test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
   browser,
@@ -211,19 +213,14 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText("Draft saved.")).toBeVisible();
 
-    const draft = database
-      .prepare(
-        'SELECT "id", "lifecycleStatus", "submitted", "prosecutionTotal", "defenseTotal", "winnerTeamId" FROM "Ballot" WHERE "judgeAssignmentId" = ? AND "pairingId" = ?'
-      )
-      .get("e2e-assignment-judge-a", state.pairing.id) as BallotRow;
-    const draftScores = database
-      .prepare(
-        'SELECT "side", "category", "slot", "value" FROM "Score" WHERE "ballotId" = ? ORDER BY "id" ASC'
-      )
-      .all(draft.id) as ScoreRow[];
+    const draftResponse = await ownBallot(page, state.pairing.id);
+    const draft = draftResponse.ballot;
+    expect(draft).not.toBeNull();
+    if (!draft) throw new Error("Expected saved Judge Ballot.");
+    const draftScores = draft.scores;
     judgeABallotId = draft.id;
     expect(draft.lifecycleStatus).toBe("DRAFT");
-    expect(draft.submitted).toBe(0);
+    expect(draft.submitted).toBe(false);
     expect(draftScores).toHaveLength(20);
 
     const draftStandings = await standingsFor(browser);
@@ -251,15 +248,17 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
     expect(stale.body).toEqual({ error: "CONCURRENT_MODIFICATION" });
 
     await submitVisibleBallot(page);
-    const submitted = database
-      .prepare(
-        'SELECT "id", "lifecycleStatus", "submitted", "prosecutionTotal", "defenseTotal", "winnerTeamId" FROM "Ballot" WHERE "id" = ?'
-      )
-      .get(judgeABallotId) as BallotRow;
+    const submittedResponse = await ownBallot(page, state.pairing.id);
+    const submitted = submittedResponse.ballot;
+    expect(submitted).not.toBeNull();
+    if (!submitted) throw new Error("Expected submitted Judge Ballot.");
     expect(submitted.lifecycleStatus).toBe("SUBMITTED");
     expect(submitted.prosecutionTotal).toBe(81);
     expect(submitted.defenseTotal).toBe(80);
-    await assertRevisionHistory(judgeABallotId, ["DRAFT_SAVED", "SUBMITTED"]);
+    await assertRevisionHistory(browser, judgeABallotId, [
+      "DRAFT_SAVED",
+      "SUBMITTED",
+    ]);
   } finally {
     await context.close();
   }
@@ -279,21 +278,19 @@ test("scoring Judge owns a separate tied Ballot with equal ranking weight", asyn
     await expect(page.getByText("Draft saved.")).toBeVisible();
     await submitVisibleBallot(page);
 
-    const ballot = database
-      .prepare(
-        'SELECT "id", "lifecycleStatus", "submitted", "prosecutionTotal", "defenseTotal", "winnerTeamId" FROM "Ballot" WHERE "judgeAssignmentId" = ? AND "pairingId" = ?'
-      )
-      .get("e2e-assignment-judge-b", state.pairing.id) as BallotRow;
+    const ballotResponse = await ownBallot(page, state.pairing.id);
+    const ballot = ballotResponse.ballot;
+    expect(ballot).not.toBeNull();
+    if (!ballot) throw new Error("Expected submitted scoring Judge Ballot.");
     judgeBBallotId = ballot.id;
     expect(ballot.id).not.toBe(judgeABallotId);
     expect(ballot.prosecutionTotal).toBe(80);
     expect(ballot.defenseTotal).toBe(80);
     expect(ballot.winnerTeamId).toBeNull();
-    const ballotCount = database
-      .prepare('SELECT COUNT(*) AS "count" FROM "Ballot" WHERE "pairingId" = ?')
-      .get(state.pairing.id) as { count: number };
-    expect(ballotCount.count).toBe(2);
-    await assertRevisionHistory(judgeBBallotId, ["DRAFT_SAVED", "SUBMITTED"]);
+    await assertRevisionHistory(browser, judgeBBallotId, [
+      "DRAFT_SAVED",
+      "SUBMITTED",
+    ]);
 
     const standings = await standingsFor(browser);
     expect(rawWins(standings, state.teams.prosecution.id)).toBe(1.5);
@@ -332,16 +329,30 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
     await adminContext.close();
   }
 
-  const ballotById = database.prepare(
-    'SELECT "id", "lifecycleStatus", "submitted", "prosecutionTotal", "defenseTotal", "winnerTeamId" FROM "Ballot" WHERE "id" = ?'
+  const reopenedContext = await authenticatedContext(
+    browser,
+    state.users.judgeA.token
   );
-  const reopened = ballotById.get(judgeABallotId) as BallotRow;
-  const untouched = ballotById.get(judgeBBallotId) as BallotRow;
+  const untouchedContext = await authenticatedContext(
+    browser,
+    state.users.judgeB.token
+  );
+  const reopenedPage = await reopenedContext.newPage();
+  const untouchedPage = await untouchedContext.newPage();
+  await reopenedPage.goto("/judge");
+  await untouchedPage.goto("/judge");
+  const reopened = (await ownBallot(reopenedPage, state.pairing.id)).ballot;
+  const untouched = (await ownBallot(untouchedPage, state.pairing.id)).ballot;
+  expect(reopened).not.toBeNull();
+  expect(untouched).not.toBeNull();
+  if (!reopened || !untouched) throw new Error("Expected both Judge Ballots.");
   expect(reopened.lifecycleStatus).toBe("REOPENED");
-  expect(reopened.submitted).toBe(0);
+  expect(reopened.submitted).toBe(false);
   expect(untouched.lifecycleStatus).toBe("SUBMITTED");
   expect(untouched.prosecutionTotal).toBe(80);
   expect(untouched.defenseTotal).toBe(80);
+  await reopenedContext.close();
+  await untouchedContext.close();
 
   const reopenedStandings = await standingsFor(browser);
   expect(rawWins(reopenedStandings, state.teams.prosecution.id)).toBe(0.5);
@@ -360,22 +371,38 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
     await judgeContext.close();
   }
 
-  const resubmitted = ballotById.get(judgeABallotId) as BallotRow;
-  const stillUntouched = ballotById.get(judgeBBallotId) as BallotRow;
+  const finalAContext = await authenticatedContext(browser, state.users.judgeA.token);
+  const finalBContext = await authenticatedContext(browser, state.users.judgeB.token);
+  const finalAPage = await finalAContext.newPage();
+  const finalBPage = await finalBContext.newPage();
+  await finalAPage.goto("/judge");
+  await finalBPage.goto("/judge");
+  const resubmitted = (await ownBallot(finalAPage, state.pairing.id)).ballot;
+  const stillUntouched = (await ownBallot(finalBPage, state.pairing.id)).ballot;
+  expect(resubmitted).not.toBeNull();
+  expect(stillUntouched).not.toBeNull();
+  if (!resubmitted || !stillUntouched) {
+    throw new Error("Expected both final Judge Ballots.");
+  }
   expect(resubmitted.lifecycleStatus).toBe("SUBMITTED");
   expect(resubmitted.prosecutionTotal).toBe(82);
   expect(resubmitted.defenseTotal).toBe(80);
   expect(stillUntouched.lifecycleStatus).toBe("SUBMITTED");
   expect(stillUntouched.prosecutionTotal).toBe(80);
   expect(stillUntouched.defenseTotal).toBe(80);
-  await assertRevisionHistory(judgeABallotId, [
+  await finalAContext.close();
+  await finalBContext.close();
+  await assertRevisionHistory(browser, judgeABallotId, [
     "DRAFT_SAVED",
     "SUBMITTED",
     "REOPENED",
     "REOPENED_SAVED",
     "SUBMITTED",
   ]);
-  await assertRevisionHistory(judgeBBallotId, ["DRAFT_SAVED", "SUBMITTED"]);
+  await assertRevisionHistory(browser, judgeBBallotId, [
+    "DRAFT_SAVED",
+    "SUBMITTED",
+  ]);
 
   const finalStandings = await standingsFor(browser);
   expect(rawWins(finalStandings, state.teams.prosecution.id)).toBe(1.5);
@@ -411,6 +438,12 @@ test("sessions and relational ownership fail closed", async ({ browser }) => {
       `/api/judge/ballots?pairingId=${encodeURIComponent(state.unassignedPairing.id)}`
     );
     expect([403, 404]).toContain(unassigned.status);
+
+    const foreign = await browserGet(
+      page,
+      `/api/judge/ballots?pairingId=${encodeURIComponent(state.foreign.pairing.id)}`
+    );
+    expect([403, 404]).toContain(foreign.status);
   } finally {
     await judgeBContext.close();
   }
@@ -425,5 +458,160 @@ test("sessions and relational ownership fail closed", async ({ browser }) => {
     } finally {
       await context.close();
     }
+  }
+});
+
+test("6v6 scoring and award nominations persist through the real Judge API", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/judge");
+    const tournamentSelector = page.getByLabel("Tournament");
+    await tournamentSelector.selectOption(state.sixBySix.tournament.id);
+    await page.getByRole("button", { name: /Round 1/ }).click();
+    await expect(
+      page.getByRole("heading", { name: "Round 1 Ballot" })
+    ).toBeVisible();
+
+    const scoreInputs = page.locator('input[type="number"]');
+    await expect(scoreInputs).toHaveCount(28);
+    for (let index = 0; index < 28; index += 1) {
+      await scoreInputs.nth(index).fill("8");
+    }
+    await expect(page.getByText(/P 112 · D 112 · Differential 0/)).toBeVisible();
+    await expect(page.getByText("Tie · 0.5 ballot wins each")).toBeVisible();
+    await page.getByLabel("attorney rank 1 side").selectOption("P");
+    await page
+      .getByLabel("attorney rank 1 student name")
+      .fill("Six Format Advocate");
+
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Draft saved.")).toBeVisible();
+    await submitVisibleBallot(page);
+
+    const saved = await ownBallot(page, state.sixBySix.pairing.id);
+    expect(saved.ballot?.scores).toHaveLength(28);
+    expect(saved.ballot?.prosecutionTotal).toBe(112);
+    expect(saved.ballot?.defenseTotal).toBe(112);
+    expect(saved.ballot?.winnerTeamId).toBeNull();
+    const response = await browserGet(
+      page,
+      `/api/judge/ballots?pairingId=${encodeURIComponent(state.sixBySix.pairing.id)}`
+    );
+    const payload = response.body as {
+      ballot?: { awardNominations?: unknown[] };
+    };
+    expect(payload.ballot?.awardNominations).toEqual([
+      {
+        category: "attorney",
+        side: "P",
+        rank: 1,
+        studentName: "Six Format Advocate",
+      },
+    ]);
+  } finally {
+    await context.close();
+  }
+});
+
+test("protected route families preserve scope, CSRF, and bounded public failures", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+
+    const tournaments = await browserGet(page, "/api/tournaments");
+    expect(tournaments.status).toBe(200);
+    expect(
+      (tournaments.body as Array<{ id: string }>).map(({ id }) => id).sort()
+    ).toEqual([state.tournament.id, state.sixBySix.tournament.id].sort());
+
+    for (const path of [
+      `/api/teams?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/team-members?teamId=${encodeURIComponent(state.teams.prosecution.id)}`,
+      `/api/pairings?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/rosters?pairingId=${encodeURIComponent(state.pairing.id)}&teamId=${encodeURIComponent(state.teams.prosecution.id)}&side=P`,
+      `/api/standings?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/awards?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/championship?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/judge-assignments?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+    ]) {
+      expect((await browserGet(page, path)).status, path).toBe(200);
+    }
+
+    for (const path of [
+      `/api/export/ballots?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/export/standings?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+    ]) {
+      const response = await browserRequestStatus(page, path);
+      expect(response.status, path).toBe(200);
+      expect(response.contentType).toContain("text/csv");
+    }
+
+    const foreign = await browserGet(
+      page,
+      `/api/teams?tournamentId=${encodeURIComponent(state.foreign.tournament.id)}`
+    );
+    expect([403, 404]).toContain(foreign.status);
+
+    const missingCsrf = await page.evaluate(async (tournamentId) => {
+      const response = await fetch("/api/teams", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tournamentId, teamNumber: "999" }),
+      });
+      return { status: response.status, body: await response.json() };
+    }, state.tournament.id);
+    expect(missingCsrf.status).toBe(403);
+
+    const unknownChallenge = await browserMutation(
+      page,
+      "/api/auth/challenges",
+      "POST",
+      { email: `${state.fixtureId}@example.test` }
+    );
+    expect(unknownChallenge.status).toBe(202);
+    expect(unknownChallenge.body).toMatchObject({ ok: true });
+
+    const activation = await browserMutation(
+      page,
+      "/api/activate/preview",
+      "POST",
+      { activationId: "invalid-activation-id" }
+    );
+    expect(activation.status).toBe(200);
+    expect(activation.body).toEqual({ available: false });
+
+    const bootstrap = await browserMutation(
+      page,
+      "/api/auth/admin-bootstrap/challenges",
+      "POST",
+      { grant: "invalid-bootstrap-grant" }
+    );
+    expect(bootstrap.status).toBe(202);
+    expect(bootstrap.body).toEqual({ ok: true });
+
+    const webhook = await page.evaluate(async () => {
+      const response = await fetch("/api/webhooks/resend", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "webhook-id": "invalid",
+          "webhook-timestamp": "0",
+          "webhook-signature": "invalid",
+        },
+        body: "{}",
+      });
+      return { status: response.status, body: await response.json() };
+    });
+    expect(webhook.status).toBe(400);
+    expect(webhook.body).toEqual({ error: "Invalid webhook" });
+  } finally {
+    await context.close();
   }
 });
