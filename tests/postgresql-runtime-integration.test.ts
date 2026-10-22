@@ -67,8 +67,8 @@ test(
   { skip: !enabled },
   async () => {
     const poc = parseNeonPocEnvironment(process.env);
-    const { createPostgresqlPrismaClient } = await import(
-      "../lib/database/postgresql-prisma"
+    const { createApplicationPrismaClient } = await import(
+      "../lib/database/application-prisma"
     );
     const { createBallotLifecycleService } = await import(
       "../lib/ballots/ballot-lifecycle"
@@ -94,8 +94,17 @@ test(
     const { revokeSessionInTransaction } = await import(
       "../lib/identity/session-lifecycle"
     );
+    const { createAdminBootstrapGrantService } = await import(
+      "../lib/identity/admin-bootstrap-lifecycle"
+    );
+    const { createProtectedTournamentReadHandlers } = await import(
+      "../lib/authorization/protected-tournament-reads"
+    );
+    const { createInvitationDeliveryReconciliationService } = await import(
+      "../lib/identity/invitation-delivery-reconciliation"
+    );
 
-    const database = createPostgresqlPrismaClient({
+    const database = createApplicationPrismaClient({
       TRIALTAB_DATABASE_BACKEND: "postgresql",
       TRIALTAB_POSTGRES_DATABASE_URL: poc.runtimeUrl,
     });
@@ -271,6 +280,62 @@ test(
       assert.equal(corrections.filter((result) => result.status === "fulfilled").length, 1);
       assert.equal(corrections.filter((result) => result.status === "rejected").length, 1);
       assert.equal(await database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }), 3);
+
+      const reads = createProtectedTournamentReadHandlers({
+        database,
+        authenticateRead: async () => ({
+          userId: "pg-admin-user",
+          sessionId: "pg-runtime-session",
+        }),
+      });
+      const standingsResponse = await reads.getStandings(
+        new Request(
+          "https://trialtab.test/api/standings?tournamentId=pg-runtime-tournament"
+        )
+      );
+      assert.equal(standingsResponse.status, 200);
+      const standings = (await standingsResponse.json()) as {
+        standings: Array<{ teamNumber: string }>;
+      };
+      assert.deepEqual(
+        standings.standings.map(({ teamNumber }) => teamNumber).sort(),
+        ["101", "102"]
+      );
+
+      await database.tournament.create({
+        data: {
+          id: "pg-bootstrap-tournament",
+          name: "Bootstrap Runtime PoC",
+          rounds: 4,
+          format: "4v4",
+        },
+      });
+      const bootstrap = createAdminBootstrapGrantService({ database });
+      const grant = await bootstrap.create({
+        tournamentId: "pg-bootstrap-tournament",
+        email: "bootstrap@example.test",
+        now,
+      });
+      assert.equal(grant.grant.status, "ACTIVE");
+
+      const reconciliation = createInvitationDeliveryReconciliationService({
+        database,
+      });
+      const providerEvent = {
+        providerName: "resend",
+        providerEventId: "pg-runtime-event",
+        providerEventType: "email.opened",
+        deliveryEffect: "IGNORED" as const,
+        now,
+      };
+      assert.deepEqual(await reconciliation.reconcile(providerEvent), {
+        duplicate: false,
+        outcome: "IGNORED",
+      });
+      assert.deepEqual(await reconciliation.reconcile(providerEvent), {
+        duplicate: true,
+        outcome: "IGNORED",
+      });
 
       const otpKeys = parseAuthenticationOtpKeyring({
         activeKeyVersion: "runtime-v1",

@@ -1,7 +1,7 @@
 import "server-only";
 
 import { ballotLifecycleService } from "@/lib/ballots/ballot-lifecycle-service.server";
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.server";
 
 import { authenticatedAuthorizationService } from "./authorization-service.server";
 import { createJudgeBallotOperationHandlers } from "./judge-ballot-operations";

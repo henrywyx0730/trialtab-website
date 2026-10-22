@@ -2,7 +2,7 @@ import "server-only";
 
 import { after } from "next/server";
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.server";
 import { createActivationClaimService } from "./activation-claim";
 import { createActivationHttpHandlers } from "./activation-http";
 import { authenticationChallengeLifecycleService } from "./authentication-challenge-service.server";

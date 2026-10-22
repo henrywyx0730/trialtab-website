@@ -50,6 +50,14 @@ transactions. It deliberately does not use the HTTP-only Neon adapter. The
 application-facing facade retains the `server-only` sentinel; the pure factory
 is exported separately so isolated Node integration tests can execute it.
 
+`lib/database/application-prisma.ts` is the shared backend selector. Local
+development defaults to SQLite when no PostgreSQL configuration is present.
+PostgreSQL is selected only by `TRIALTAB_DATABASE_BACKEND=postgresql`; once
+selected, missing or invalid Neon configuration throws and never falls back to
+SQLite. Production application modules obtain the singleton through
+`lib/prisma.server.ts`, while trusted CLI and test code may call the explicit
+factory without importing Next.js's server-only sentinel.
+
 ## Disposable runtime integration test
 
 `tests/postgresql-runtime-integration.test.ts` is skipped unless the existing

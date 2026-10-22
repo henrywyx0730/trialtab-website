@@ -117,7 +117,10 @@ test("production and deployment runtimes disable legacy login before Prisma can 
 
   const route = readFileSync("app/api/login/route.ts", "utf8");
   assert.doesNotMatch(route, /^import .*lib\/prisma/m);
-  assert.ok(route.indexOf("legacyLoginDeploymentResponse") < route.indexOf("import(\"@/lib/prisma\")"));
+  assert.ok(
+    route.indexOf("legacyLoginDeploymentResponse") <
+      route.indexOf('import("@/lib/prisma.server")')
+  );
   assert.doesNotMatch(route, /console\.(?:log|error|warn)/);
 });
 

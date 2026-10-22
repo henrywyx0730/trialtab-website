@@ -1,6 +1,6 @@
 import "server-only";
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.server";
 
 import { authenticationChallengeLifecycleService } from "./authentication-challenge-service.server";
 import { createAuthenticationEmailDeliveryService } from "./authentication-email-delivery";

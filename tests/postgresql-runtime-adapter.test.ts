@@ -116,7 +116,11 @@ test("generation covers both clients while SQLite stays the default", () => {
     readFileSync(new URL("../package.json", import.meta.url), "utf8")
   ) as { scripts: Record<string, string> };
   const sqliteSource = readFileSync(
-    new URL("../lib/prisma.ts", import.meta.url),
+    new URL("../lib/database/sqlite-prisma.ts", import.meta.url),
+    "utf8"
+  );
+  const applicationSource = readFileSync(
+    new URL("../lib/database/application-prisma.ts", import.meta.url),
     "utf8"
   );
 
@@ -127,4 +131,6 @@ test("generation covers both clients while SQLite stays the default", () => {
   );
   assert.doesNotMatch(sqliteSource, /adapter-neon|prisma-postgresql/u);
   assert.match(sqliteSource, /PrismaBetterSqlite3/u);
+  assert.match(applicationSource, /createSqlitePrismaClient/u);
+  assert.match(applicationSource, /createPostgresqlPrismaClient/u);
 });

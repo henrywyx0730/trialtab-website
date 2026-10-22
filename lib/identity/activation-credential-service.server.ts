@@ -1,6 +1,6 @@
 import "server-only";
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.server";
 
 import { loadActivationEncryptionKeyring } from "./activation-keyring.server";
 import { createActivationCredentialLifecycleService } from "./activation-credential-lifecycle";

@@ -5,7 +5,7 @@ export async function POST(request: Request) {
   if (deploymentResponse) return deploymentResponse;
 
   try {
-    const { prisma } = await import("@/lib/prisma");
+    const { prisma } = await import("@/lib/prisma.server");
     const body = await request.json();
     const accessCode = String(body.accessCode || "").trim();
 

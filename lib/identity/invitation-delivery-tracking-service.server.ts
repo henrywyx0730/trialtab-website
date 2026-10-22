@@ -1,6 +1,6 @@
 import "server-only";
 
-import { prisma } from "@/lib/prisma";
+import { prisma } from "@/lib/prisma.server";
 
 import { createInvitationDeliveryTrackingService } from "./invitation-delivery-tracking";
 
