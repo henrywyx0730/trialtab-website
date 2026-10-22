@@ -18,6 +18,19 @@ EXCEPTION
 END;
 $$;
 
+CREATE FUNCTION pg_temp.expect_restrict_failure(label text, statement text)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  EXECUTE statement;
+  RAISE EXCEPTION 'Expected restrictive deletion failure did not occur: %', label;
+EXCEPTION
+  WHEN restrict_violation OR foreign_key_violation THEN
+    NULL;
+END;
+$$;
+
 INSERT INTO "Tournament" (id, name, rounds, format, "rankingFormulaVersion") VALUES
   ('t_a', 'Foundation A', 4, '6v6', 'legacy_v1'),
   ('t_b', 'Foundation B', 4, '6v6', 'opponent_adjusted_v2');
@@ -210,7 +223,7 @@ SELECT pg_temp.expect_integrity_failure(
 );
 
 -- restrictive Ballot deletion
-SELECT pg_temp.expect_integrity_failure(
+SELECT pg_temp.expect_restrict_failure(
   'restrictive Ballot deletion',
   $sql$DELETE FROM "Ballot" WHERE id = 'ballot_a'$sql$
 );

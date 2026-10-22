@@ -10,13 +10,15 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "prebuild": "prisma generate",
-    "pretest": "prisma generate",
+    "prisma:generate": "prisma generate && prisma generate --config prisma/postgresql/prisma.validation.config.ts",
+    "prebuild": "npm run prisma:generate",
+    "pretest": "npm run prisma:generate",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:e2e": "npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts"
   },
   "dependencies": {
     "@prisma/adapter-better-sqlite3": "^7.8.0",
+    "@prisma/adapter-neon": "7.8.0",
     "@prisma/client": "^7.8.0",
     "better-sqlite3": "^12.10.0",
     "geist": "^1.7.2",

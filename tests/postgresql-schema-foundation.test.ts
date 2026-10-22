@@ -230,3 +230,23 @@ test("the parity matrix and remote behavior suite cover the major invariants", (
   }
   assert.match(behavior, /ROLLBACK;/u);
 });
+
+test("restrict violations are accepted only by the restrictive deletion assertion", () => {
+  const behavior = read("prisma/postgresql/tests/constraint-behavior.sql");
+  const genericHelper = behavior.match(
+    /CREATE FUNCTION pg_temp\.expect_integrity_failure[\s\S]*?\$\$;/u
+  )?.[0];
+  const restrictiveHelper = behavior.match(
+    /CREATE FUNCTION pg_temp\.expect_restrict_failure[\s\S]*?\$\$;/u
+  )?.[0];
+
+  assert.ok(genericHelper);
+  assert.doesNotMatch(genericHelper, /restrict_violation/u);
+  assert.ok(restrictiveHelper);
+  assert.match(restrictiveHelper, /restrict_violation/u);
+  assert.match(restrictiveHelper, /foreign_key_violation/u);
+  assert.match(
+    behavior,
+    /expect_restrict_failure\([\s\S]*?'restrictive Ballot deletion'/u
+  );
+});
