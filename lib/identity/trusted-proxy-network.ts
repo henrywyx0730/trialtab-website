@@ -82,3 +82,10 @@ export function createCloudflareTrustedNetworkKeyResolver(input: {
     return connectingIp ? canonicalizeClientIpAddress(connectingIp) : null;
   };
 }
+
+export function createVercelTrustedNetworkKeyResolver(): TrustedNetworkKeyResolver {
+  return (request) => {
+    const forwardedFor = request.headers.get("x-vercel-forwarded-for");
+    return forwardedFor ? canonicalizeClientIpAddress(forwardedFor) : null;
+  };
+}

@@ -50,6 +50,53 @@ test("PostgreSQL selection is explicit and never falls back after invalid config
   );
 });
 
+test("Vercel deployments require an explicit PostgreSQL backend", () => {
+  const vercel = {
+    VERCEL: "1",
+    VERCEL_ENV: "preview",
+    TRIALTAB_DEPLOYMENT_TARGET: "vercel",
+  };
+
+  assert.throws(
+    () => resolveApplicationDatabaseBackend(vercel),
+    ApplicationDatabaseConfigurationError
+  );
+  assert.throws(
+    () =>
+      resolveApplicationDatabaseBackend({
+        ...vercel,
+        TRIALTAB_DATABASE_BACKEND: "sqlite",
+      }),
+    ApplicationDatabaseConfigurationError
+  );
+  assert.equal(
+    resolveApplicationDatabaseBackend({
+      ...vercel,
+      TRIALTAB_DATABASE_BACKEND: "postgresql",
+    }),
+    "postgresql"
+  );
+});
+
+test("partial or contradictory Vercel markers fail closed", () => {
+  for (const environment of [
+    { VERCEL: "1" },
+    { VERCEL_ENV: "production" },
+    { TRIALTAB_DEPLOYMENT_TARGET: "vercel" },
+    {
+      VERCEL: "1",
+      VERCEL_ENV: "development",
+      TRIALTAB_DEPLOYMENT_TARGET: "vercel",
+      TRIALTAB_DATABASE_BACKEND: "postgresql",
+    },
+  ]) {
+    assert.throws(
+      () => resolveApplicationDatabaseBackend(environment),
+      ApplicationDatabaseConfigurationError
+    );
+  }
+});
+
 test("unknown backend values fail closed without retaining their input", () => {
   const secret = "unsupported-secret-backend";
   assert.throws(

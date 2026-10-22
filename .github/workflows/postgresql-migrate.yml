@@ -1,0 +1,46 @@
+name: Deploy PostgreSQL migrations
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Authorized GitHub Environment and TrialTab target
+        required: true
+        type: choice
+        options:
+          - staging
+          - production
+
+permissions:
+  contents: read
+
+jobs:
+  migrate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: ${{ inputs.environment }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.x
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Generate Prisma clients
+        run: npm run prisma:generate
+
+      - name: Validate target and deploy committed migrations
+        run: npm run db:migrate:postgresql
+        env:
+          TRIALTAB_POSTGRES_DIRECT_URL: ${{ secrets.TRIALTAB_POSTGRES_DIRECT_URL }}
+          TRIALTAB_POSTGRES_EXPECTED_DATABASE: ${{ vars.TRIALTAB_POSTGRES_EXPECTED_DATABASE }}
+          TRIALTAB_POSTGRES_EXPECTED_HOST: ${{ vars.TRIALTAB_POSTGRES_EXPECTED_HOST }}
+          TRIALTAB_POSTGRES_EXPECTED_ROLE: ${{ vars.TRIALTAB_POSTGRES_EXPECTED_ROLE }}
+          TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT: ${{ inputs.environment }}
+          TRIALTAB_POSTGRES_MIGRATION_CONFIRM: ${{ vars.TRIALTAB_POSTGRES_MIGRATION_CONFIRM }}

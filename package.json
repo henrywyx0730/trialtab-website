@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "engines": {
-    "node": ">=24.21.0 <25"
+    "node": "24.x"
   },
   "scripts": {
     "dev": "next dev",
@@ -15,7 +15,8 @@
     "pretest": "npm run prisma:generate",
     "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
     "test:e2e": "npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts",
-    "test:e2e:postgresql": "TRIALTAB_E2E_DATABASE_BACKEND=postgresql npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts"
+    "test:e2e:postgresql": "TRIALTAB_E2E_DATABASE_BACKEND=postgresql npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts",
+    "db:migrate:postgresql": "node --import tsx scripts/postgresql/migrate-deploy.ts"
   },
   "dependencies": {
     "@prisma/adapter-better-sqlite3": "^7.8.0",

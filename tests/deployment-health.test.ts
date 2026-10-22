@@ -117,3 +117,16 @@ test("local development readiness does not require Litestream", () => {
     })
   );
 });
+
+test("verified Vercel readiness does not require dormant Litestream health", () => {
+  assert.doesNotThrow(() =>
+    assertReplicationHealthy({
+      environment: {
+        NODE_ENV: "test",
+        VERCEL: "1",
+        VERCEL_ENV: "production",
+        TRIALTAB_DEPLOYMENT_TARGET: "vercel",
+      },
+    })
+  );
+});

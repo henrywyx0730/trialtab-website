@@ -23,7 +23,10 @@ node node_modules/prisma/build/index.js generate \
   --config prisma/postgresql/prisma.validation.config.ts
 ```
 
-The generated PostgreSQL client is isolated at `app/generated/prisma-postgresql` and remains ignored by Git. The production application continues to generate and import `app/generated/prisma` from the SQLite schema.
+The generated PostgreSQL client is isolated at
+`app/generated/prisma-postgresql` and remains ignored by Git. Builds generate
+both clients; the centralized application database boundary selects one
+explicitly at runtime.
 
 ## Remote validation boundary
 
@@ -33,15 +36,15 @@ Use the direct connection only for Prisma migrations. Use the pooled connection 
 
 ## Runtime adapter boundary
 
-The PostgreSQL runtime adapter is additive and opt-in. `lib/prisma.ts` remains the
-SQLite application default until a later phase explicitly migrates the
-application wiring.
+The PostgreSQL runtime adapter is additive and opt-in. `lib/prisma.ts` uses the
+centralized application database boundary. Ordinary local development still
+defaults to SQLite, while a verified Vercel runtime requires PostgreSQL.
 
 - Set `TRIALTAB_DATABASE_BACKEND=postgresql` to select the adapter explicitly.
 - Set `TRIALTAB_POSTGRES_DATABASE_URL` to a TLS-enabled Neon pooled URL. The
   runtime rejects direct hosts and does not read the migration URL.
-- Set `TRIALTAB_POSTGRES_DIRECT_URL` only for operator-run migration commands
-  through `prisma.migrate.config.ts`.
+- Set `TRIALTAB_POSTGRES_DIRECT_URL` only for the separately authorized manual
+  migration workflow through `prisma.migrate.config.ts`.
 - Builds generate both clients, but never deploy migrations or select a runtime
   database backend.
 
@@ -57,6 +60,13 @@ selected, missing or invalid Neon configuration throws and never falls back to
 SQLite. Production application modules obtain the singleton through
 `lib/prisma.server.ts`, while trusted CLI and test code may call the explicit
 factory without importing Next.js's server-only sentinel.
+
+Vercel deployment variables, ingress assumptions, and the manual migration
+gate are documented in [`docs/deployment/vercel.md`](../../docs/deployment/vercel.md).
+The `Deploy PostgreSQL migrations` GitHub workflow validates the direct host,
+database, role, environment, operator confirmation, and live connection before
+running committed migrations. It rejects TrialTab PoC database names and is
+never triggered by builds, pushes, pull requests, or HTTP requests.
 
 ## Disposable runtime integration test
 

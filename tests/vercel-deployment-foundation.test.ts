@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { resolvePostgresqlMigrationTarget } from "../scripts/postgresql/migration-target";
+
+const directUrl =
+  "postgresql://trialtab_staging:test-only@ep-example.us-east-2.aws.neon.tech/trialtab_staging?sslmode=require";
+
+function migrationEnvironment(
+  overrides: Record<string, string | undefined> = {}
+) {
+  return {
+    TRIALTAB_POSTGRES_DIRECT_URL: directUrl,
+    TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_staging",
+    TRIALTAB_POSTGRES_EXPECTED_HOST:
+      "ep-example.us-east-2.aws.neon.tech",
+    TRIALTAB_POSTGRES_EXPECTED_ROLE: "trialtab_staging",
+    TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT: "staging",
+    TRIALTAB_POSTGRES_MIGRATION_CONFIRM:
+      "staging:trialtab_staging@ep-example.us-east-2.aws.neon.tech",
+    ...overrides,
+  };
+}
+
+test("PostgreSQL migration targets require an exact authorized direct Neon database", () => {
+  const target = resolvePostgresqlMigrationTarget(migrationEnvironment());
+  assert.equal(target.environment, "staging");
+  assert.equal(target.databaseName, "trialtab_staging");
+  assert.equal(target.role, "trialtab_staging");
+  assert.equal(target.host, "ep-example.us-east-2.aws.neon.tech");
+
+  for (const overrides of [
+    { TRIALTAB_POSTGRES_MIGRATION_CONFIRM: undefined },
+    { TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_production" },
+    { TRIALTAB_POSTGRES_EXPECTED_ROLE: "another_role" },
+    { TRIALTAB_POSTGRES_EXPECTED_HOST: "ep-other.neon.tech" },
+    {
+      TRIALTAB_POSTGRES_DIRECT_URL:
+        "postgresql://trialtab_staging:test-only@ep-example-pooler.us-east-2.aws.neon.tech/trialtab_staging?sslmode=require",
+    },
+    {
+      TRIALTAB_POSTGRES_DIRECT_URL:
+        "postgresql://trialtab_staging:test-only@ep-example.us-east-2.aws.neon.tech/trialtab_poc_schema_01?sslmode=require",
+      TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_poc_schema_01",
+      TRIALTAB_POSTGRES_MIGRATION_CONFIRM:
+        "staging:trialtab_poc_schema_01@ep-example.us-east-2.aws.neon.tech",
+    },
+  ]) {
+    assert.throws(() => resolvePostgresqlMigrationTarget(migrationEnvironment(overrides)));
+  }
+});
+
+test("Vercel build configuration generates both Prisma clients without migrations", () => {
+  const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
+  const lock = JSON.parse(readFileSync("package-lock.json", "utf8"));
+  const vercel = JSON.parse(readFileSync("vercel.json", "utf8"));
+
+  assert.equal(packageJson.engines.node, "24.x");
+  assert.equal(lock.packages[""].engines.node, "24.x");
+  assert.match(packageJson.scripts.prebuild, /prisma:generate/);
+  assert.doesNotMatch(packageJson.scripts.prebuild, /migrate|db push|seed/i);
+  assert.match(packageJson.scripts["prisma:generate"], /postgresql/);
+  assert.match(packageJson.scripts["db:migrate:postgresql"], /migrate-deploy/);
+  assert.equal(vercel.framework, "nextjs");
+  assert.equal(vercel.buildCommand, "npm run build");
+});
+
+test("PostgreSQL deployment migration is manual and environment-gated", () => {
+  const workflow = readFileSync(
+    ".github/workflows/postgresql-migrate.yml",
+    "utf8"
+  );
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.match(workflow, /environment: \$\{\{ inputs\.environment \}\}/);
+  assert.match(workflow, /TRIALTAB_POSTGRES_DIRECT_URL/);
+  assert.match(workflow, /db:migrate:postgresql/);
+  assert.doesNotMatch(workflow, /pull_request:|push:/);
+});
+
+test("Vercel staging and production manifests remain isolated", () => {
+  const guide = readFileSync("docs/deployment/vercel.md", "utf8");
+  assert.match(guide, /GitHub -> Vercel -> Neon PostgreSQL/);
+  assert.match(guide, /staging\.trialtab\.org/);
+  assert.match(guide, /TRIALTAB_DEPLOYMENT_TARGET/);
+  assert.match(guide, /NUMT_AUTH_TRUSTED_NETWORK_PROVIDER/);
+  assert.match(guide, /x-vercel-protection-bypass/);
+  assert.match(guide, /signed Resend webhook/i);
+  assert.match(guide, /separate Vercel projects/i);
+  assert.doesNotMatch(guide, /NUMT_AUTH_TRUSTED_PROXY_SECRET/);
+});

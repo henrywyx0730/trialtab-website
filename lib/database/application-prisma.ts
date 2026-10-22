@@ -1,5 +1,9 @@
 import { createPostgresqlPrismaClient } from "@/lib/database/postgresql-prisma";
 import { createSqlitePrismaClient } from "@/lib/database/sqlite-prisma";
+import {
+  hasVercelDeploymentMarkers,
+  isVerifiedVercelDeployment,
+} from "@/lib/deployment/vercel-runtime.mjs";
 
 const CONFIGURATION_ERROR = "Application database configuration is invalid.";
 
@@ -18,6 +22,12 @@ export function resolveApplicationDatabaseBackend(
   environment: Environment = process.env
 ): ApplicationDatabaseBackend {
   const configured = environment.TRIALTAB_DATABASE_BACKEND?.trim();
+  if (hasVercelDeploymentMarkers(environment)) {
+    if (!isVerifiedVercelDeployment(environment) || configured !== "postgresql") {
+      throw new ApplicationDatabaseConfigurationError();
+    }
+    return "postgresql";
+  }
   if (!configured) {
     if (environment.TRIALTAB_POSTGRES_DATABASE_URL?.trim()) {
       throw new ApplicationDatabaseConfigurationError();

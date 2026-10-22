@@ -13,6 +13,7 @@ import {
 import {
   canonicalizeClientIpAddress,
   createCloudflareTrustedNetworkKeyResolver,
+  createVercelTrustedNetworkKeyResolver,
 } from "../lib/identity/trusted-proxy-network";
 import { legacyLoginDeploymentResponse } from "../lib/identity/legacy-login-deployment";
 
@@ -259,6 +260,32 @@ test("trusted Cloudflare identity requires the edge secret and canonicalizes IP 
   );
 });
 
+test("trusted Vercel identity accepts only one canonical Vercel-provided address", () => {
+  const resolver = createVercelTrustedNetworkKeyResolver();
+  const request = (headers: HeadersInit) =>
+    new Request("https://staging.trialtab.org/api/auth/challenges", { headers });
+
+  assert.equal(
+    resolver(request({ "x-vercel-forwarded-for": "203.0.113.10" })),
+    "203.0.113.10"
+  );
+  assert.equal(
+    resolver(request({ "x-vercel-forwarded-for": "2001:0DB8::1" })),
+    "2001:db8::1"
+  );
+  const untrustedHeaders: HeadersInit[] = [
+    {},
+    { "x-forwarded-for": "203.0.113.10" },
+    { "cf-connecting-ip": "203.0.113.10" },
+    { "x-real-ip": "203.0.113.10" },
+    { "x-vercel-forwarded-for": "203.0.113.10, 198.51.100.2" },
+    { "x-vercel-forwarded-for": "not-an-ip" },
+  ];
+  for (const headers of untrustedHeaders) {
+    assert.equal(resolver(request(headers)), null);
+  }
+});
+
 test("production configuration is complete-or-unavailable and development bypass stays explicit", async () => {
   const transport = atomicEvalTransport();
   const configured = createConfiguredProductionAuthenticationRateLimitBoundary(
@@ -313,6 +340,45 @@ test("production configuration is complete-or-unavailable and development bypass
   );
 });
 
+test("Vercel production rate limiting requires verified Vercel runtime markers", async () => {
+  const transport = atomicEvalTransport();
+  const complete = {
+    VERCEL: "1",
+    VERCEL_ENV: "production",
+    TRIALTAB_DEPLOYMENT_TARGET: "vercel",
+    NUMT_AUTH_TRUSTED_NETWORK_PROVIDER: "vercel",
+    NUMT_AUTH_REDIS_REST_URL: redisUrl,
+    NUMT_AUTH_REDIS_REST_TOKEN: redisToken,
+    NUMT_AUTH_RATE_LIMIT_NAMESPACE: namespace,
+  };
+  const request = new Request(
+    "https://staging.trialtab.org/api/auth/challenges",
+    { headers: { "x-vercel-forwarded-for": "198.51.100.7" } }
+  );
+  const configured = createConfiguredProductionAuthenticationRateLimitBoundary(
+    complete,
+    transport.fetchImplementation
+  );
+  assert.equal(configured.trustedNetworkKey(request), "198.51.100.7");
+
+  for (const environment of [
+    { ...complete, VERCEL: undefined },
+    { ...complete, VERCEL_ENV: undefined },
+    { ...complete, TRIALTAB_DEPLOYMENT_TARGET: undefined },
+    { ...complete, NUMT_AUTH_REDIS_REST_TOKEN: undefined },
+  ]) {
+    const unavailable = createConfiguredProductionAuthenticationRateLimitBoundary(
+      environment,
+      transport.fetchImplementation
+    );
+    assert.equal(unavailable.trustedNetworkKey(request), null);
+    assert.deepEqual(
+      await unavailable.limiter.check({ keys: [], now: new Date() }),
+      { kind: "UNAVAILABLE" }
+    );
+  }
+});
+
 test("deployment mode disables legacy access-code login before authority lookup", async () => {
   const deployed = legacyLoginDeploymentResponse({
     TRIALTAB_DEPLOYMENT_RUNTIME: "1",
@@ -321,5 +387,13 @@ test("deployment mode disables legacy access-code login before authority lookup"
   assert.equal(deployed.status, 404);
   assert.equal(deployed.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await deployed.json(), { error: "NOT_FOUND" });
+  const vercel = legacyLoginDeploymentResponse({
+    NODE_ENV: "development",
+    VERCEL: "1",
+    VERCEL_ENV: "preview",
+    TRIALTAB_DEPLOYMENT_TARGET: "vercel",
+  });
+  assert.ok(vercel);
+  assert.equal(vercel.status, 404);
   assert.equal(legacyLoginDeploymentResponse({}), null);
 });

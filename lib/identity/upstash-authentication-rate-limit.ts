@@ -4,7 +4,14 @@ import {
   type AuthenticationRateLimitScope,
   type TrustedNetworkKeyResolver,
 } from "./authentication-rate-limit";
-import { createCloudflareTrustedNetworkKeyResolver } from "./trusted-proxy-network";
+import {
+  createCloudflareTrustedNetworkKeyResolver,
+  createVercelTrustedNetworkKeyResolver,
+} from "./trusted-proxy-network";
+import {
+  hasVercelDeploymentMarkers,
+  isVerifiedVercelDeployment,
+} from "../deployment/vercel-runtime.mjs";
 
 type RateLimitPolicy = Readonly<{ limit: number; windowMs: number }>;
 
@@ -197,7 +204,27 @@ export function createConfiguredProductionAuthenticationRateLimitBoundary(
     const token = environment.NUMT_AUTH_REDIS_REST_TOKEN;
     const namespace = environment.NUMT_AUTH_RATE_LIMIT_NAMESPACE;
     const proxySecret = environment.NUMT_AUTH_TRUSTED_PROXY_SECRET;
-    if (!restUrl || !token || !namespace || !proxySecret) {
+    const provider =
+      environment.NUMT_AUTH_TRUSTED_NETWORK_PROVIDER ??
+      (proxySecret ? "cloudflare" : undefined);
+    if (!restUrl || !token || !namespace || !provider) {
+      return unavailableBoundary();
+    }
+    if (
+      hasVercelDeploymentMarkers(environment) &&
+      (provider !== "vercel" || !isVerifiedVercelDeployment(environment))
+    ) {
+      return unavailableBoundary();
+    }
+    let trustedNetworkKey: TrustedNetworkKeyResolver;
+    if (provider === "vercel") {
+      if (!isVerifiedVercelDeployment(environment)) return unavailableBoundary();
+      trustedNetworkKey = createVercelTrustedNetworkKeyResolver();
+    } else if (provider === "cloudflare" && proxySecret) {
+      trustedNetworkKey = createCloudflareTrustedNetworkKeyResolver({
+        proxySecret,
+      });
+    } else {
       return unavailableBoundary();
     }
     return {
@@ -207,9 +234,7 @@ export function createConfiguredProductionAuthenticationRateLimitBoundary(
         namespace,
         fetchImplementation,
       }),
-      trustedNetworkKey: createCloudflareTrustedNetworkKeyResolver({
-        proxySecret,
-      }),
+      trustedNetworkKey,
     };
   } catch {
     return unavailableBoundary();
