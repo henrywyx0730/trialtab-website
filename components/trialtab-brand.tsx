@@ -23,7 +23,7 @@ export default function TrialTabBrand({
         className="h-8 w-auto sm:h-9"
       />
       {context ? (
-        <span className="border-l border-neutral-300 pl-3 text-[0.65rem] font-medium uppercase leading-4 tracking-[0.14em] text-neutral-600">
+        <span className="border-l border-neutral-300 pl-3 text-xs font-medium leading-4 text-neutral-600">
           {context}
         </span>
       ) : null}

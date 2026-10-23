@@ -182,10 +182,7 @@ export default function LoginPage() {
 
         <section className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(360px,460px)] lg:gap-16 lg:py-16">
           <div className="max-w-2xl">
-            <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-              Secure account access
-            </p>
-            <h1 className="mt-4 text-4xl font-semibold leading-tight sm:text-5xl">
+            <h1 className="text-4xl font-semibold leading-tight sm:text-5xl">
               Sign in to TrialTab
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-neutral-700 sm:text-lg">
@@ -246,10 +243,7 @@ export default function LoginPage() {
 
             {pageState === "SIGNED_IN" && authentication ? (
               <div>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Signed in
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">
+                <h2 className="text-2xl font-semibold">
                   Your TrialTab session is active
                 </h2>
                 <p className="mt-4 text-sm leading-6 text-neutral-700">
@@ -288,10 +282,7 @@ export default function LoginPage() {
 
             {pageState === "SIGNED_OUT" && entryStep === "EMAIL" ? (
               <form onSubmit={sendCode}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Step 1 of 2
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">
+                <h2 className="text-2xl font-semibold">
                   Request a sign-in code
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
@@ -329,10 +320,7 @@ export default function LoginPage() {
 
             {pageState === "SIGNED_OUT" && entryStep === "OTP" ? (
               <form onSubmit={verifyCode}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Step 2 of 2
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">
+                <h2 className="text-2xl font-semibold">
                   Enter your email code
                 </h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">

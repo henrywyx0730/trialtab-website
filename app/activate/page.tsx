@@ -349,10 +349,7 @@ export default function ActivatePage() {
 
         <section className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(380px,480px)] lg:gap-16 lg:py-16">
           <div className="max-w-2xl">
-            <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-              Tournament invitation
-            </p>
-            <h1 className="mt-4 text-4xl font-semibold leading-tight sm:text-5xl">
+            <h1 className="text-4xl font-semibold leading-tight sm:text-5xl">
               Activate your tournament access
             </h1>
             <p className="mt-5 max-w-xl text-base leading-7 text-neutral-700 sm:text-lg">
@@ -376,10 +373,7 @@ export default function ActivatePage() {
 
             {flowStep === "ENTRY" ? (
               <form onSubmit={submitActivationId}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Invitation
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Enter Activation ID</h2>
+                <h2 className="text-2xl font-semibold">Enter Activation ID</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Use the temporary ID from your invitation email.
                 </p>
@@ -408,10 +402,7 @@ export default function ActivatePage() {
 
             {flowStep === "CONFIRM" && preview ? (
               <div>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Confirm identity
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Is this invitation yours?</h2>
+                <h2 className="text-2xl font-semibold">Is this invitation yours?</h2>
                 <dl className="mt-6 divide-y divide-neutral-300 border-y border-neutral-300 text-sm">
                   <div className="grid grid-cols-[100px_1fr] gap-4 py-3">
                     <dt className="font-medium text-neutral-600">Tournament</dt>
@@ -446,10 +437,7 @@ export default function ActivatePage() {
 
             {flowStep === "ACCOUNT_CHOICE" ? (
               <div>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Account
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">
+                <h2 className="text-2xl font-semibold">
                   {sessionState === "AUTHENTICATED"
                     ? "Claim with your signed-in account"
                     : "Connect a TrialTab account"}
@@ -507,10 +495,7 @@ export default function ActivatePage() {
 
             {flowStep === "ESTABLISH_EMAIL" ? (
               <form onSubmit={sendEstablishmentCode}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  New account
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Choose your account email</h2>
+                <h2 className="text-2xl font-semibold">Choose your account email</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   This may be different from the email that received the invitation.
                 </p>
@@ -539,10 +524,7 @@ export default function ActivatePage() {
 
             {flowStep === "ESTABLISH_OTP" ? (
               <form onSubmit={verifyEstablishmentCode}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Verify new account
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Enter your email code</h2>
+                <h2 className="text-2xl font-semibold">Enter your email code</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Enter the eight-character code sent for <strong>{accountEmail}</strong>.
                 </p>
@@ -595,10 +577,7 @@ export default function ActivatePage() {
 
             {flowStep === "SIGN_IN_EMAIL" ? (
               <form onSubmit={sendSignInCode}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Existing account
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Sign in without leaving</h2>
+                <h2 className="text-2xl font-semibold">Sign in without leaving</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Your invitation remains in memory while you sign in on this page.
                 </p>
@@ -627,10 +606,7 @@ export default function ActivatePage() {
 
             {flowStep === "SIGN_IN_OTP" ? (
               <form onSubmit={verifyExistingAccount}>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Existing account
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Enter your sign-in code</h2>
+                <h2 className="text-2xl font-semibold">Enter your sign-in code</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Enter the code sent for <strong>{signInEmail}</strong>.
                 </p>
@@ -683,10 +659,7 @@ export default function ActivatePage() {
 
             {flowStep === "SUCCESS" ? (
               <div>
-                <p className="text-sm font-bold uppercase tracking-[0.14em] text-neutral-600">
-                  Activation complete
-                </p>
-                <h2 className="mt-3 text-2xl font-semibold">Your invitation is active</h2>
+                <h2 className="text-2xl font-semibold">Your invitation is active</h2>
                 <p className="mt-4 text-sm leading-6 text-neutral-700">{message}</p>
                 <Link href="/" className={`mt-6 block text-center ${primaryButtonClass}`}>
                   Return to TrialTab

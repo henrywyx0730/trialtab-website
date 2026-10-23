@@ -744,7 +744,7 @@ export default function ChampionshipPage() {
                       className="rounded-2xl border border-neutral-300 bg-white p-4"
                     >
                       <h3 className="text-center text-lg font-semibold text-black">
-                        {side === "P" ? "PLAINTIFF / PROSECUTION" : "DEFENSE"}
+                        {side === "P" ? "Plaintiff / Prosecution" : "Defense"}
                       </h3>
                       <div className="mt-4 grid gap-3 md:grid-cols-2">
                         {form.scores

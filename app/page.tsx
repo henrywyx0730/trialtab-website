@@ -63,18 +63,30 @@ export default function Home() {
         {pageState.kind === "ANONYMOUS" ? (
           <section className="grid flex-1 items-center gap-10 py-12 lg:grid-cols-[minmax(0,1fr)_minmax(300px,420px)] lg:gap-16 lg:py-20">
             <div className="max-w-3xl">
-              <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-                Tournament operations
-              </p>
-              <Image
-                src="/branding/trialtab-lockup-vertical-white.png"
-                alt="TrialTab - Mock Trial Tournament Management & Tabulation"
-                width={619}
-                height={620}
-                priority
-                className="mt-4 h-auto w-full max-w-[20rem] sm:max-w-[23rem]"
-              />
-              <div className="mt-9 flex flex-col gap-3 sm:flex-row">
+              <div className="flex items-center gap-5 sm:gap-7">
+                <Image
+                  src="/branding/trialtab-icon-dark-512.png"
+                  alt=""
+                  aria-hidden="true"
+                  width={512}
+                  height={512}
+                  priority
+                  draggable={false}
+                  onDragStart={(event) => event.preventDefault()}
+                  onContextMenu={(event) => event.preventDefault()}
+                  className="h-24 w-24 shrink-0 select-none rounded-[1.35rem] sm:h-28 sm:w-28 sm:rounded-[1.6rem] [-webkit-user-drag:none]"
+                />
+                <div className="min-w-0">
+                  <h1 className="text-4xl font-bold leading-none sm:text-5xl lg:text-6xl">
+                    <span className="text-black">Trial</span>
+                    <span className="text-[#0727bd]">Tab</span>
+                  </h1>
+                  <p className="mt-3 max-w-md text-sm leading-6 text-neutral-700 sm:text-base">
+                    Mock Trial Tournament Management &amp; Tabulation
+                  </p>
+                </div>
+              </div>
+              <div className="mt-8 flex flex-col gap-3 sm:flex-row">
                 <Link
                   href="/login"
                   className="rounded-md bg-black px-5 py-3 text-center text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
@@ -91,10 +103,7 @@ export default function Home() {
             </div>
 
             <div className="border-y border-neutral-300 py-7">
-              <p className="text-xs font-bold uppercase tracking-[0.16em] text-neutral-600">
-                Built for live rounds
-              </p>
-              <dl className="mt-5 space-y-5 text-sm">
+              <dl className="space-y-5 text-sm">
                 <div>
                   <dt className="font-semibold">Judges</dt>
                   <dd className="mt-1 leading-6 text-neutral-700">
@@ -116,10 +125,7 @@ export default function Home() {
           <section className="flex-1 py-10 sm:py-14">
             <div className="flex flex-col gap-6 border-b border-neutral-300 pb-8 sm:flex-row sm:items-end sm:justify-between">
               <div>
-                <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-                  Signed-in workspace
-                </p>
-                <h1 className="mt-3 text-4xl font-semibold tracking-tight sm:text-5xl">
+                <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
                   Your tournaments
                 </h1>
                 <p className="mt-4 max-w-2xl text-base leading-7 text-neutral-700">
@@ -172,10 +178,7 @@ export default function Home() {
         {pageState.kind === "FORBIDDEN" ? (
           <section className="flex flex-1 items-center py-16">
             <div className="max-w-xl border-l-4 border-black pl-6">
-              <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-                Access unavailable
-              </p>
-              <h1 className="mt-3 text-3xl font-semibold">Tournament list denied</h1>
+              <h1 className="text-3xl font-semibold">Tournament list denied</h1>
               <p className="mt-4 leading-7 text-neutral-700">
                 Your session is active, but TrialTab could not authorize this
                 tournament request. No tournament information was displayed.
@@ -193,10 +196,7 @@ export default function Home() {
         {pageState.kind === "UNAVAILABLE" ? (
           <section className="flex flex-1 items-center py-16">
             <div className="max-w-xl border-l-4 border-black pl-6">
-              <p className="text-sm font-bold uppercase tracking-[0.16em] text-neutral-600">
-                Service unavailable
-              </p>
-              <h1 className="mt-3 text-3xl font-semibold">TrialTab could not load</h1>
+              <h1 className="text-3xl font-semibold">TrialTab could not load</h1>
               <p className="mt-4 leading-7 text-neutral-700">
                 Your tournament list was not replaced with an empty result. Check
                 your connection and try again.

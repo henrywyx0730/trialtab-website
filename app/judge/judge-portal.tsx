@@ -685,7 +685,7 @@ export default function JudgePortal() {
                         Differential {preview.differential}
                       </p>
                       {dirty && (
-                        <p className="mt-1 text-xs font-bold uppercase">
+                        <p className="mt-1 text-xs font-semibold">
                           Unsaved changes
                         </p>
                       )}
@@ -749,7 +749,7 @@ function BallotHeading(props: Readonly<{
                 ? "Championship Ballot"
                 : `Round ${props.entry.pairing.roundNumber} Ballot`}
             </h2>
-            <span className="border border-black px-2 py-1 text-xs font-bold uppercase">
+            <span className="border border-black px-2 py-1 text-xs font-semibold">
               {lifecycleLabel(props.entry.ballot)}
             </span>
           </div>
@@ -808,7 +808,7 @@ function TeamScoreSheet(props: Readonly<{
   return (
     <div className="border border-black p-4 sm:p-5">
       <div className="border-b border-black pb-3">
-        <p className="text-xs font-bold uppercase tracking-[0.14em]">
+        <p className="text-sm font-semibold">
           {props.side === "P" ? "Prosecution" : "Defense"}
         </p>
         <h3 className="mt-1 text-lg font-semibold">{teamLabel(team)}</h3>

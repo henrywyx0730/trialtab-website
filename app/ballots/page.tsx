@@ -1112,7 +1112,7 @@ export default function BallotsPage() {
             <div className="rounded-2xl border border-neutral-300 bg-white p-6">
               <div className="mb-5 border-b border-neutral-300 pb-4 text-center">
                 <h2 className="text-xl font-semibold text-black">
-                  PLAINTIFF / PROSECUTION
+                  Plaintiff / Prosecution
                 </h2>
                 <p className="mt-2 text-sm text-black">
                   π Team {selectedPairing?.prosecutionTeam?.teamNumber || "?"}
@@ -1158,7 +1158,7 @@ export default function BallotsPage() {
 
             <div className="rounded-2xl border border-neutral-300 bg-white p-6">
               <div className="mb-5 border-b border-neutral-300 pb-4 text-center">
-                <h2 className="text-xl font-semibold text-black">DEFENSE</h2>
+                <h2 className="text-xl font-semibold text-black">Defense</h2>
                 <p className="mt-2 text-sm text-black">
                   Δ Team {selectedPairing?.defenseTeam?.teamNumber || "?"}
                   {selectedPairing?.defenseTeam?.name
