@@ -78,6 +78,18 @@ test("PostgreSQL deployment migration is manual and environment-gated", () => {
   assert.doesNotMatch(workflow, /pull_request:|push:/);
 });
 
+test("PostgreSQL migration identity checks cast native name values to text", () => {
+  const runner = readFileSync(
+    "scripts/postgresql/migrate-deploy.ts",
+    "utf8"
+  );
+
+  assert.match(runner, /current_database\(\)::text AS database_name/);
+  assert.match(runner, /current_user::text AS role_name/);
+  assert.doesNotMatch(runner, /current_database\(\) AS database_name/);
+  assert.doesNotMatch(runner, /current_user AS role_name/);
+});
+
 test("Vercel staging and production manifests remain isolated", () => {
   const guide = readFileSync("docs/deployment/vercel.md", "utf8");
   assert.match(guide, /GitHub -> Vercel -> Neon PostgreSQL/);

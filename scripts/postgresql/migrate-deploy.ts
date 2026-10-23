@@ -11,7 +11,9 @@ async function verifyTarget(database: PrismaClient, target: {
 }) {
   const rows = await database.$queryRawUnsafe<
     Array<{ database_name: string; role_name: string }>
-  >("SELECT current_database() AS database_name, current_user AS role_name");
+  >(
+    "SELECT current_database()::text AS database_name, current_user::text AS role_name"
+  );
   if (
     rows.length !== 1 ||
     rows[0]?.database_name !== target.databaseName ||
