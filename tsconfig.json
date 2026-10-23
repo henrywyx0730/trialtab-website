@@ -30,5 +30,5 @@
     ".next/dev/types/**/*.ts",
     "**/*.mts"
   ],
-  "exclude": ["node_modules", ".railway"]
+  "exclude": ["node_modules", ".railway", "experiments/neon-postgres"]
 }
