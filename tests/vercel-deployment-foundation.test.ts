@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -6,6 +7,26 @@ import { resolvePostgresqlMigrationTarget } from "../scripts/postgresql/migratio
 
 const directUrl =
   "postgresql://trialtab_staging:test-only@ep-example.us-east-2.aws.neon.tech/trialtab_staging?sslmode=require";
+
+function readNextOutput(vercel: string | undefined) {
+  const environment = { ...process.env };
+  if (vercel === undefined) delete environment.VERCEL;
+  else environment.VERCEL = vercel;
+
+  return execFileSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--eval",
+      `const loaded = await import("./next.config.ts?vercel-output");
+       const config = loaded.default.default ?? loaded.default;
+       process.stdout.write(String(config.output));`,
+    ],
+    { cwd: process.cwd(), encoding: "utf8", env: environment }
+  ).trim();
+}
 
 function migrationEnvironment(
   overrides: Record<string, string | undefined> = {}
@@ -64,6 +85,12 @@ test("Vercel build configuration generates both Prisma clients without migration
   assert.match(packageJson.scripts["db:migrate:postgresql"], /migrate-deploy/);
   assert.equal(vercel.framework, "nextjs");
   assert.equal(vercel.buildCommand, "npm run build");
+});
+
+test("Vercel omits standalone output while other deployments preserve it", () => {
+  assert.equal(readNextOutput("1"), "undefined");
+  assert.equal(readNextOutput(undefined), "standalone");
+  assert.equal(readNextOutput("0"), "standalone");
 });
 
 test("PostgreSQL deployment migration is manual and environment-gated", () => {
