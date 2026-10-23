@@ -2,10 +2,15 @@ import "dotenv/config";
 
 import process from "node:process";
 
+import { createApplicationPrismaClient } from "../lib/database/application-prisma";
 import {
   AdminBootstrapCliError,
   runAdminBootstrapCli,
 } from "../lib/identity/admin-bootstrap-cli";
+import {
+  resolveAdminBootstrapDatabaseConfiguration,
+  verifyAdminBootstrapDatabaseIdentity,
+} from "./admin-bootstrap-database";
 
 const BOUNDED_SERVICE_CODES = new Set([
   "INVALID_EMAIL",
@@ -31,17 +36,13 @@ function boundedFailure(error: unknown) {
 }
 
 async function main() {
-  if (!process.env.DATABASE_URL?.trim()) {
-    throw Object.assign(new Error("Database configuration is required."), {
-      code: "CONFIGURATION_ERROR",
-    });
-  }
-
-  const [{ prisma }, { createAdminBootstrapGrantService }] = await Promise.all([
-    import("../lib/prisma"),
-    import("../lib/identity/admin-bootstrap-lifecycle"),
-  ]);
+  const configuration = resolveAdminBootstrapDatabaseConfiguration(process.env);
+  const prisma = createApplicationPrismaClient(process.env);
   try {
+    await verifyAdminBootstrapDatabaseIdentity(prisma, configuration);
+    const { createAdminBootstrapGrantService } = await import(
+      "../lib/identity/admin-bootstrap-lifecycle"
+    );
     const grants = createAdminBootstrapGrantService({ database: prisma });
     await runAdminBootstrapCli({
       argv: process.argv.slice(2),

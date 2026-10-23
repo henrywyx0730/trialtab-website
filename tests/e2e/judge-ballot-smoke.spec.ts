@@ -594,7 +594,10 @@ test("protected route families preserve scope, CSRF, and bounded public failures
       { grant: "invalid-bootstrap-grant" }
     );
     expect(bootstrap.status).toBe(202);
-    expect(bootstrap.body).toEqual({ ok: true });
+    expect(bootstrap.body).toEqual({
+      ok: true,
+      selector: expect.stringMatching(/^[A-Za-z0-9_-]{22}$/),
+    });
 
     const webhook = await page.evaluate(async () => {
       const response = await fetch("/api/webhooks/resend", {

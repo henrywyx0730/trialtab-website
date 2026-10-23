@@ -7,6 +7,11 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import { PrismaClient } from "../app/generated/prisma/client";
 import { createAdminBootstrapGrantService } from "../lib/identity/admin-bootstrap-lifecycle";
 import {
+  AdminBootstrapDatabaseConfigurationError,
+  resolveAdminBootstrapDatabaseConfiguration,
+  verifyAdminBootstrapDatabaseIdentity,
+} from "../scripts/admin-bootstrap-database";
+import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
@@ -19,6 +24,18 @@ import {
 
 const tournamentId = "tournament-1";
 const email = "Admin@Example.test";
+const directHost = "ep-trialtab-staging.us-east-1.aws.neon.tech";
+const pooledHost = "ep-trialtab-staging-pooler.us-east-1.aws.neon.tech";
+const postgresqlEnvironment = {
+  TRIALTAB_DATABASE_BACKEND: "postgresql",
+  TRIALTAB_POSTGRES_DATABASE_URL: `postgresql://neondb_owner:runtime-secret@${pooledHost}/neondb?sslmode=require`,
+  TRIALTAB_POSTGRES_DIRECT_URL: `postgresql://neondb_owner:direct-secret@${directHost}/neondb?sslmode=require`,
+  TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT: "staging",
+  TRIALTAB_POSTGRES_EXPECTED_DATABASE: "neondb",
+  TRIALTAB_POSTGRES_EXPECTED_HOST: directHost,
+  TRIALTAB_POSTGRES_EXPECTED_ROLE: "neondb_owner",
+  TRIALTAB_POSTGRES_MIGRATION_CONFIRM: `staging:neondb@${directHost}`,
+};
 
 test("admin bootstrap CLI accepts only the explicit create command and required flags", () => {
   assert.deepEqual(
@@ -119,11 +136,133 @@ test("trusted CLI prints the raw selector exactly once and only after grant crea
 
 test("CLI entrypoint requires configured database and exposes no force or role bypass", () => {
   const source = readFileSync("scripts/admin-bootstrap.ts", "utf8");
-  assert.match(source, /process\.env\.DATABASE_URL/);
+  assert.match(source, /resolveAdminBootstrapDatabaseConfiguration/);
+  assert.match(source, /createApplicationPrismaClient/);
+  assert.match(source, /verifyAdminBootstrapDatabaseIdentity/);
+  assert.doesNotMatch(source, /process\.env\.DATABASE_URL/);
   assert.match(source, /createAdminBootstrapGrantService/);
   assert.match(source, /runAdminBootstrapCli/);
   assert.match(source, /\$disconnect/);
   assert.doesNotMatch(source, /--force|--role|accessCode|activeTournamentId|dev\.db/);
+});
+
+test("admin bootstrap database selection accepts a matching guarded PostgreSQL target", async () => {
+  const configuration = resolveAdminBootstrapDatabaseConfiguration(
+    postgresqlEnvironment
+  );
+  assert.deepEqual(configuration, {
+    backend: "postgresql",
+    databaseName: "neondb",
+    environment: "staging",
+    host: directHost,
+    role: "neondb_owner",
+  });
+
+  const queries: string[] = [];
+  await verifyAdminBootstrapDatabaseIdentity(
+    {
+      async $queryRawUnsafe<T>(query: string) {
+        queries.push(query);
+        return [
+          { database_name: "neondb", role_name: "neondb_owner" },
+        ] as T;
+      },
+    },
+    configuration
+  );
+  assert.deepEqual(queries, [
+    "SELECT current_database()::text AS database_name, current_user::text AS role_name",
+  ]);
+});
+
+test("admin bootstrap PostgreSQL selection fails closed for incomplete or mismatched targets", async () => {
+  const invalidEnvironments = [
+    {},
+    {
+      ...postgresqlEnvironment,
+      DATABASE_URL: "file:/tmp/must-not-be-used.db",
+    },
+    {
+      ...postgresqlEnvironment,
+      TRIALTAB_POSTGRES_DIRECT_URL: undefined,
+    },
+    {
+      ...postgresqlEnvironment,
+      TRIALTAB_POSTGRES_DATABASE_URL:
+        "postgresql://neondb_owner:secret@ep-other-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require",
+    },
+    {
+      ...postgresqlEnvironment,
+      TRIALTAB_POSTGRES_EXPECTED_ROLE: "other_role",
+    },
+    {
+      ...postgresqlEnvironment,
+      TRIALTAB_POSTGRES_DATABASE_URL: `postgresql://neondb_owner:secret@${pooledHost}/trialtab_poc_01?sslmode=require`,
+      TRIALTAB_POSTGRES_DIRECT_URL: `postgresql://neondb_owner:secret@${directHost}/trialtab_poc_01?sslmode=require`,
+      TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_poc_01",
+      TRIALTAB_POSTGRES_MIGRATION_CONFIRM: `staging:trialtab_poc_01@${directHost}`,
+    },
+    {
+      ...postgresqlEnvironment,
+      TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT: "production",
+    },
+  ];
+
+  for (const environment of invalidEnvironments) {
+    assert.throws(
+      () => resolveAdminBootstrapDatabaseConfiguration(environment),
+      AdminBootstrapDatabaseConfigurationError
+    );
+  }
+
+  const valid = resolveAdminBootstrapDatabaseConfiguration(
+    postgresqlEnvironment
+  );
+  await assert.rejects(
+    verifyAdminBootstrapDatabaseIdentity(
+      {
+        async $queryRawUnsafe<T>() {
+          return [
+            { database_name: "wrong_database", role_name: "neondb_owner" },
+          ] as T;
+        },
+      },
+      valid
+    ),
+    AdminBootstrapDatabaseConfigurationError
+  );
+});
+
+test("admin bootstrap preserves explicit disposable SQLite support without dev.db fallback", () => {
+  const safeSqlite = {
+    TRIALTAB_DATABASE_BACKEND: "sqlite",
+    DATABASE_URL: "file:/tmp/trialtab-admin-bootstrap-test.db",
+  };
+  assert.deepEqual(resolveAdminBootstrapDatabaseConfiguration(safeSqlite), {
+    backend: "sqlite",
+  });
+
+  for (const environment of [
+    { TRIALTAB_DATABASE_BACKEND: "sqlite" },
+    {
+      TRIALTAB_DATABASE_BACKEND: "sqlite",
+      DATABASE_URL: "file:./dev.db",
+    },
+    {
+      TRIALTAB_DATABASE_BACKEND: "sqlite",
+      DATABASE_URL: "file:/tmp/dev.db",
+    },
+    {
+      ...safeSqlite,
+      TRIALTAB_POSTGRES_DATABASE_URL:
+        postgresqlEnvironment.TRIALTAB_POSTGRES_DATABASE_URL,
+    },
+  ]) {
+    assert.throws(
+      () => resolveAdminBootstrapDatabaseConfiguration(environment),
+      AdminBootstrapDatabaseConfigurationError
+    );
+  }
 });
 
 test("CLI runner invokes the real grant service only against an injected disposable database", async () => {

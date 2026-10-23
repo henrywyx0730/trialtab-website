@@ -11,6 +11,7 @@ import {
   readBoundedJsonObject,
   validatePreAuthenticationMutationRequest,
 } from "./authentication-http-security";
+import { generateAuthenticationChallengeSelector } from "./authentication-challenge";
 import {
   authenticationRateLimitKey,
   type AuthenticationRateLimiter,
@@ -115,8 +116,8 @@ function rateLimitResponse(kind: "ALLOWED" | "DENIED" | "UNAVAILABLE") {
   return null;
 }
 
-function genericChallengeResponse() {
-  return authenticationJsonResponse({ ok: true }, 202);
+function genericChallengeResponse(selector: string) {
+  return authenticationJsonResponse({ ok: true, selector }, 202);
 }
 
 function invalidBootstrapResponse() {
@@ -178,6 +179,8 @@ export function createAdminBootstrapHttpHandlers(dependencies: Dependencies) {
       const limitedResponse = rateLimitResponse(limited.kind);
       if (limitedResponse) return limitedResponse;
 
+      const decoySelector = generateAuthenticationChallengeSelector();
+
       let resolved;
       try {
         resolved = await dependencies.grants.resolveForChallenge({
@@ -188,14 +191,18 @@ export function createAdminBootstrapHttpHandlers(dependencies: Dependencies) {
         if (error instanceof AdminBootstrapError) return unavailableResponse();
         return unavailableResponse();
       }
-      if (resolved.kind !== "ELIGIBLE") return genericChallengeResponse();
+      if (resolved.kind !== "ELIGIBLE") {
+        return genericChallengeResponse(decoySelector);
+      }
 
+      let responseSelector: string;
       try {
         const issued = await dependencies.emailDelivery.issueForDelivery({
           purpose: "ADMIN_BOOTSTRAP",
           email: resolved.grant.normalizedEmail,
           now,
         });
+        responseSelector = issued.challenge.selector;
         try {
           dependencies.defer(async () => {
             await issued.deliver();
@@ -208,11 +215,11 @@ export function createAdminBootstrapHttpHandlers(dependencies: Dependencies) {
           error instanceof AuthenticationEmailDeliveryError &&
           error.code !== "CONFIGURATION_ERROR"
         ) {
-          return genericChallengeResponse();
+          return genericChallengeResponse(decoySelector);
         }
         return unavailableResponse();
       }
-      return genericChallengeResponse();
+      return genericChallengeResponse(responseSelector);
     } catch (error) {
       return httpErrorResponse(error) ?? unavailableResponse();
     }

@@ -12,7 +12,10 @@ import {
 import { ADMIN_BOOTSTRAP_GRANT_LIFETIME_MS } from "../lib/identity/admin-bootstrap";
 import { createAdminBootstrapHttpHandlers } from "../lib/identity/admin-bootstrap-http";
 import { createAuthenticationChallengeLifecycleService } from "../lib/identity/authentication-challenge-lifecycle";
-import { parseAuthenticationOtpKeyring } from "../lib/identity/authentication-challenge";
+import {
+  AUTHENTICATION_OTP_LIFETIME_MS,
+  parseAuthenticationOtpKeyring,
+} from "../lib/identity/authentication-challenge";
 import { createAuthenticationEmailDeliveryService } from "../lib/identity/authentication-email-delivery";
 import type { AuthenticationEmailMessage } from "../lib/identity/authentication-email";
 import type { AuthenticationRateLimitResult } from "../lib/identity/authentication-rate-limit";
@@ -24,6 +27,7 @@ import {
   revokeSessionInTransaction,
 } from "../lib/identity/session-lifecycle";
 import { createSessionRequestService } from "../lib/identity/session-request";
+import { createFirstTournamentProvisioningService } from "../lib/tournaments/first-tournament-provisioning";
 import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
@@ -65,14 +69,27 @@ async function json(response: Response) {
   return response.json() as Promise<Record<string, unknown>>;
 }
 
+function selectorFromResponse(body: Record<string, unknown>) {
+  assert.deepEqual(Object.keys(body).sort(), ["ok", "selector"]);
+  assert.equal(body.ok, true);
+  assert.match(String(body.selector), /^[A-Za-z0-9_-]{22}$/);
+  return body.selector as string;
+}
+
 async function makeFixture() {
   const temporary = createDisposableTestDatabase("numt-admin-bootstrap-http-");
   deployCommittedMigrations(process.cwd(), temporary);
   const database = new PrismaClient({
     adapter: new PrismaBetterSqlite3({ url: temporary.databaseUrl }),
   });
-  await database.tournament.create({
-    data: { id: "tournament-1", name: "Tournament 1", rounds: 4, format: "4v4" },
+  const tournament = await createFirstTournamentProvisioningService({
+    database,
+    backend: "sqlite",
+  }).create({
+    name: "Tournament 1",
+    rounds: 4,
+    format: "4v4",
+    rankingFormulaVersion: "opponent_adjusted_v2",
   });
   const grants = createAdminBootstrapGrantService({ database });
   const challenges = createAuthenticationChallengeLifecycleService({
@@ -153,6 +170,7 @@ async function makeFixture() {
     messages,
     cookieWrites,
     rateKeys,
+    tournamentId: tournament.id,
     setRate(value: AuthenticationRateLimitResult) {
       rateResult = value;
     },
@@ -179,7 +197,7 @@ async function withFixture(run: (fixture: Fixture) => Promise<void>) {
 
 async function createGrant(fixture: Fixture, email = "admin@example.test") {
   return fixture.grants.create({
-    tournamentId: "tournament-1",
+    tournamentId: fixture.tournamentId,
     email,
     now,
   });
@@ -190,6 +208,7 @@ async function requestBootstrapOtp(fixture: Fixture, grant: string) {
     post("/api/auth/admin-bootstrap/challenges", { grant })
   );
   assert.equal(response.status, 202);
+  const selector = selectorFromResponse(await json(response));
   const deferred = fixture.deferred.shift();
   assert.ok(deferred);
   await deferred();
@@ -200,7 +219,8 @@ async function requestBootstrapOtp(fixture: Fixture, grant: string) {
   const challenge = await fixture.database.authenticationChallenge.findFirstOrThrow({
     where: { purpose: "ADMIN_BOOTSTRAP", status: "ACTIVE" },
   });
-  return { message, otp, challenge };
+  assert.equal(selector, challenge.selector);
+  return { message, otp, selector, challenge };
 }
 
 test("bootstrap challenge request is grant-gated, generic, deferred, and email-immutable", () =>
@@ -216,8 +236,36 @@ test("bootstrap challenge request is grant-gated, generic, deferred, and email-i
     );
     assert.equal(valid.status, 202);
     assert.equal(invalid.status, 202);
-    assert.deepEqual(await json(valid), await json(invalid));
+    assert.equal(valid.headers.get("cache-control"), "private, no-store");
+    assert.equal(invalid.headers.get("cache-control"), "private, no-store");
+    const validBody = await json(valid);
+    const invalidBody = await json(invalid);
+    const realSelector = selectorFromResponse(validBody);
+    const decoySelector = selectorFromResponse(invalidBody);
+    assert.equal(
+      JSON.stringify(validBody).length,
+      JSON.stringify(invalidBody).length
+    );
+    assert.match(grant.selector, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(realSelector, grant.selector);
+    assert.ok(!JSON.stringify(validBody).includes(grant.selector));
+    assert.notEqual(realSelector, decoySelector);
     assert.equal(await fixture.database.authenticationChallenge.count(), 1);
+    assert.equal(
+      (
+        await fixture.database.authenticationChallenge.findFirstOrThrow({
+          where: { purpose: "ADMIN_BOOTSTRAP", status: "ACTIVE" },
+          select: { selector: true },
+        })
+      ).selector,
+      realSelector
+    );
+    assert.equal(
+      await fixture.database.authenticationChallenge.count({
+        where: { selector: decoySelector },
+      }),
+      0
+    );
     assert.equal(fixture.messages.length, 0);
     assert.equal(fixture.deferred.length, 1);
     await fixture.deferred[0]();
@@ -262,7 +310,7 @@ test("expired, consumed, admin-owned, disabled-owner, and unknown grants share t
       data: {
         id: "existing-admin-membership",
         userId: "existing-admin",
-        tournamentId: "tournament-1",
+        tournamentId: fixture.tournamentId,
         role: "ADMIN",
       },
     });
@@ -304,11 +352,169 @@ test("expired, consumed, admin-owned, disabled-owner, and unknown grants share t
       post("/api/auth/admin-bootstrap/challenges", { grant: "invalid" })
     );
     const genericBody = await json(unknown);
+    const genericSelector = selectorFromResponse(genericBody);
     for (const response of [disabled, adminOwned, consumed, expired]) {
       assert.equal(response.status, 202);
-      assert.deepEqual(await json(response), genericBody);
+      const body = await json(response);
+      const selector = selectorFromResponse(body);
+      assert.equal(
+        JSON.stringify(body).length,
+        JSON.stringify(genericBody).length
+      );
+      assert.notEqual(selector, genericSelector);
+      assert.equal(
+        await fixture.database.authenticationChallenge.count({
+          where: { selector },
+        }),
+        0
+      );
     }
     assert.equal(fixture.deferred.length, 0);
+  }));
+
+test("bootstrap decoy selectors cannot authorize completion", () =>
+  withFixture(async (fixture) => {
+    const grant = await createGrant(fixture);
+    const proof = await requestBootstrapOtp(fixture, grant.selector);
+    const decoyResponse = await fixture.handlers.requestChallenge(
+      post("/api/auth/admin-bootstrap/challenges", { grant: "invalid" })
+    );
+    const decoySelector = selectorFromResponse(await json(decoyResponse));
+
+    const rejected = await fixture.handlers.complete(
+      post("/api/auth/admin-bootstrap/complete", {
+        grant: grant.selector,
+        selector: decoySelector,
+        otp: proof.otp,
+      })
+    );
+
+    assert.equal(rejected.status, 401);
+    assert.deepEqual(await json(rejected), {
+      error: "INVALID_OR_EXPIRED_BOOTSTRAP",
+    });
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(
+      (
+        await fixture.database.adminBootstrapGrant.findUniqueOrThrow({
+          where: { id: grant.grant.id },
+          select: { status: true },
+        })
+      ).status,
+      "ACTIVE"
+    );
+  }));
+
+test("malformed, incorrect, and expired bootstrap OTP proofs fail without granting authority", () =>
+  withFixture(async (fixture) => {
+    const grant = await createGrant(fixture);
+    const proof = await requestBootstrapOtp(fixture, grant.selector);
+
+    const malformed = await fixture.handlers.complete(
+      post("/api/auth/admin-bootstrap/complete", {
+        grant: grant.selector,
+        selector: "malformed-selector",
+        otp: proof.otp,
+      })
+    );
+    assert.equal(malformed.status, 401);
+
+    const wrongOtp = proof.otp === "2345-6789" ? "2345-678A" : "2345-6789";
+    const incorrect = await fixture.handlers.complete(
+      post("/api/auth/admin-bootstrap/complete", {
+        grant: grant.selector,
+        selector: proof.selector,
+        otp: wrongOtp,
+      })
+    );
+    assert.equal(incorrect.status, 401);
+    assert.equal(
+      (
+        await fixture.database.authenticationChallenge.findUniqueOrThrow({
+          where: { id: proof.challenge.id },
+          select: { failedAttempts: true, status: true },
+        })
+      ).failedAttempts,
+      1
+    );
+
+    fixture.setNow(new Date(now.getTime() + AUTHENTICATION_OTP_LIFETIME_MS + 1));
+    const expired = await fixture.handlers.complete(
+      post("/api/auth/admin-bootstrap/complete", {
+        grant: grant.selector,
+        selector: proof.selector,
+        otp: proof.otp,
+      })
+    );
+    assert.equal(expired.status, 401);
+    assert.equal(
+      (
+        await fixture.database.authenticationChallenge.findUniqueOrThrow({
+          where: { id: proof.challenge.id },
+          select: { status: true },
+        })
+      ).status,
+      "EXPIRED"
+    );
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(
+      (
+        await fixture.database.adminBootstrapGrant.findUniqueOrThrow({
+          where: { id: grant.grant.id },
+          select: { status: true },
+        })
+      ).status,
+      "ACTIVE"
+    );
+  }));
+
+test("completed bootstrap proofs and grants cannot be replayed", () =>
+  withFixture(async (fixture) => {
+    const grant = await createGrant(fixture);
+    const proof = await requestBootstrapOtp(fixture, grant.selector);
+    const input = {
+      grant: grant.selector,
+      selector: proof.selector,
+      otp: proof.otp,
+    };
+
+    assert.equal(
+      (
+        await fixture.handlers.complete(
+          post("/api/auth/admin-bootstrap/complete", input)
+        )
+      ).status,
+      200
+    );
+    const replay = await fixture.handlers.complete(
+      post("/api/auth/admin-bootstrap/complete", input)
+    );
+    assert.equal(replay.status, 401);
+    assert.deepEqual(await json(replay), {
+      error: "INVALID_OR_EXPIRED_BOOTSTRAP",
+    });
+
+    const challengesBeforeReuse =
+      await fixture.database.authenticationChallenge.count();
+    const grantReuse = await fixture.handlers.requestChallenge(
+      post("/api/auth/admin-bootstrap/challenges", { grant: grant.selector })
+    );
+    assert.equal(grantReuse.status, 202);
+    const decoySelector = selectorFromResponse(await json(grantReuse));
+    assert.equal(
+      await fixture.database.authenticationChallenge.count(),
+      challengesBeforeReuse
+    );
+    assert.equal(
+      await fixture.database.authenticationChallenge.count({
+        where: { selector: decoySelector },
+      }),
+      0
+    );
+    assert.equal(await fixture.database.tournamentMembership.count(), 1);
+    assert.equal(await fixture.database.session.count(), 1);
   }));
 
 test("bootstrap completion atomically establishes authority then sets cookie and returns minimal global identity", () =>
@@ -331,7 +537,7 @@ test("bootstrap completion atomically establishes authority then sets cookie and
     assert.equal(await fixture.database.session.count(), 1);
     assert.equal(
       await fixture.database.tournamentMembership.count({
-        where: { tournamentId: "tournament-1", role: "ADMIN" },
+        where: { tournamentId: fixture.tournamentId, role: "ADMIN" },
       }),
       1
     );
