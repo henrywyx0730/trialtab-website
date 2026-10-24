@@ -11,8 +11,11 @@ import {
 } from "../lib/tournaments/first-tournament-provisioning";
 import {
   FirstTournamentCliError,
+  FirstTournamentCliStageError,
+  boundedFirstTournamentCliFailure,
   parseFirstTournamentCliArguments,
   runFirstTournamentCli,
+  runFirstTournamentCliStage,
 } from "../lib/tournaments/first-tournament-cli";
 import { createAdminBootstrapGrantService } from "../lib/identity/admin-bootstrap-lifecycle";
 import {
@@ -33,6 +36,7 @@ const tournamentInput = {
 const directHost = "ep-trialtab-staging.us-east-1.aws.neon.tech";
 const pooledHost = "ep-trialtab-staging-pooler.us-east-1.aws.neon.tech";
 const stagingEnvironment = {
+  DATABASE_URL: "",
   TRIALTAB_DATABASE_BACKEND: "postgresql",
   TRIALTAB_POSTGRES_DATABASE_URL: `postgresql://neondb_owner:runtime-secret@${pooledHost}/neondb?sslmode=require`,
   TRIALTAB_POSTGRES_DIRECT_URL: `postgresql://neondb_owner:direct-secret@${directHost}/neondb?sslmode=require`,
@@ -205,6 +209,71 @@ test("staging PostgreSQL target configuration is exact, branch-bound, and fail c
       FirstTournamentDatabaseConfigurationError
     );
   }
+});
+
+test("first-Tournament diagnostics identify the failed stage without exposing causes", async () => {
+  const stages = [
+    "FIRST_TOURNAMENT_TARGET_CONFIGURATION_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_CLIENT_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_IDENTITY_FAILED",
+    "FIRST_TOURNAMENT_OPERATION_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_DISCONNECT_FAILED",
+  ] as const;
+
+  for (const code of stages) {
+    await assert.rejects(
+      runFirstTournamentCliStage(code, async () => {
+        throw new Error(
+          "postgresql://neondb_owner:must-not-leak@example.neon.tech/neondb"
+        );
+      }),
+      (error: unknown) => {
+        assert.ok(error instanceof FirstTournamentCliStageError);
+        assert.equal(error.code, code);
+        assert.equal(boundedFirstTournamentCliFailure(error), code);
+        assert.doesNotMatch(
+          boundedFirstTournamentCliFailure(error),
+          /password|secret|postgresql|neon\.tech/i
+        );
+        return true;
+      }
+    );
+  }
+});
+
+test("preflight diagnostics preserve established bounded domain failures", async () => {
+  const failure = new FirstTournamentProvisioningError("DATABASE_NOT_EMPTY");
+  await assert.rejects(
+    runFirstTournamentCliStage(
+      "FIRST_TOURNAMENT_OPERATION_FAILED",
+      async () => {
+        throw failure;
+      },
+      { preserveExpected: true }
+    ),
+    (error: unknown) => {
+      assert.equal(error, failure);
+      assert.equal(
+        boundedFirstTournamentCliFailure(error),
+        "DATABASE_NOT_EMPTY"
+      );
+      return true;
+    }
+  );
+});
+
+test("the operator entrypoint reports every sensitive stage through bounded codes", () => {
+  const source = readFileSync("scripts/first-tournament.ts", "utf8");
+  for (const code of [
+    "FIRST_TOURNAMENT_TARGET_CONFIGURATION_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_CLIENT_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_IDENTITY_FAILED",
+    "FIRST_TOURNAMENT_OPERATION_FAILED",
+    "FIRST_TOURNAMENT_DATABASE_DISCONNECT_FAILED",
+  ]) {
+    assert.match(source, new RegExp(code));
+  }
+  assert.doesNotMatch(source, /error\.(?:message|stack)|console\./);
 });
 
 test("preflight is read-only and first initialization creates only the exact Tournament", () =>

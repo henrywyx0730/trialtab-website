@@ -7,6 +7,7 @@ import {
   boundedFirstTournamentCliFailure,
   parseFirstTournamentCliArguments,
   runFirstTournamentCli,
+  runFirstTournamentCliStage,
 } from "../lib/tournaments/first-tournament-cli";
 import { createFirstTournamentProvisioningService } from "../lib/tournaments/first-tournament-provisioning";
 import { verifyAdminBootstrapDatabaseIdentity } from "./admin-bootstrap-database";
@@ -14,28 +15,56 @@ import { resolveFirstTournamentDatabaseConfiguration } from "./first-tournament-
 
 async function main() {
   parseFirstTournamentCliArguments(process.argv.slice(2));
-  const configuration = resolveFirstTournamentDatabaseConfiguration(process.env);
-  const database = createApplicationPrismaClient(process.env);
+  const configuration = await runFirstTournamentCliStage(
+    "FIRST_TOURNAMENT_TARGET_CONFIGURATION_FAILED",
+    () => resolveFirstTournamentDatabaseConfiguration(process.env)
+  );
+  const database = await runFirstTournamentCliStage(
+    "FIRST_TOURNAMENT_DATABASE_CLIENT_FAILED",
+    () => createApplicationPrismaClient(process.env)
+  );
+  let operationFailed = false;
   try {
-    await verifyAdminBootstrapDatabaseIdentity(database, configuration);
-    process.stdout.write(`Environment: ${configuration.environment}\n`);
-    process.stdout.write(`Expected Neon branch: ${configuration.branch}\n`);
-    process.stdout.write(`Database: ${configuration.databaseName}\n`);
-    process.stdout.write(`Role: ${configuration.role}\n`);
-    process.stdout.write(`Direct host: ${configuration.host}\n`);
-    const service = createFirstTournamentProvisioningService({
-      database,
-      backend: "postgresql",
-    });
-    await runFirstTournamentCli({
-      argv: process.argv.slice(2),
-      operations: service,
-      writeOutput(line) {
-        process.stdout.write(`${line}\n`);
+    await runFirstTournamentCliStage(
+      "FIRST_TOURNAMENT_DATABASE_IDENTITY_FAILED",
+      () => verifyAdminBootstrapDatabaseIdentity(database, configuration)
+    );
+    await runFirstTournamentCliStage(
+      "FIRST_TOURNAMENT_OPERATION_FAILED",
+      async () => {
+        process.stdout.write(`Environment: ${configuration.environment}\n`);
+        process.stdout.write(`Expected Neon branch: ${configuration.branch}\n`);
+        process.stdout.write(`Database: ${configuration.databaseName}\n`);
+        process.stdout.write(`Role: ${configuration.role}\n`);
+        process.stdout.write(`Direct host: ${configuration.host}\n`);
+        const service = createFirstTournamentProvisioningService({
+          database,
+          backend: "postgresql",
+        });
+        await runFirstTournamentCli({
+          argv: process.argv.slice(2),
+          operations: service,
+          writeOutput(line) {
+            process.stdout.write(`${line}\n`);
+          },
+        });
       },
-    });
+      { preserveExpected: true }
+    );
+  } catch (error) {
+    operationFailed = true;
+    throw error;
   } finally {
-    await database.$disconnect();
+    if (operationFailed) {
+      try {
+        await database.$disconnect();
+      } catch {}
+    } else {
+      await runFirstTournamentCliStage(
+        "FIRST_TOURNAMENT_DATABASE_DISCONNECT_FAILED",
+        () => database.$disconnect()
+      );
+    }
   }
 }
 

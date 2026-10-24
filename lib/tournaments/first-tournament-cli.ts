@@ -6,6 +6,20 @@ import {
 const WRITE_CONFIRMATION = "CREATE_FIRST_TOURNAMENT";
 const MAX_POSTGRESQL_INTEGER = 2_147_483_647;
 
+export type FirstTournamentCliStageErrorCode =
+  | "FIRST_TOURNAMENT_TARGET_CONFIGURATION_FAILED"
+  | "FIRST_TOURNAMENT_DATABASE_CLIENT_FAILED"
+  | "FIRST_TOURNAMENT_DATABASE_IDENTITY_FAILED"
+  | "FIRST_TOURNAMENT_OPERATION_FAILED"
+  | "FIRST_TOURNAMENT_DATABASE_DISCONNECT_FAILED";
+
+export class FirstTournamentCliStageError extends Error {
+  constructor(readonly code: FirstTournamentCliStageErrorCode) {
+    super(code);
+    this.name = "FirstTournamentCliStageError";
+  }
+}
+
 export class FirstTournamentCliError extends Error {
   constructor() {
     super(
@@ -147,8 +161,29 @@ export async function runFirstTournamentCli(options: {
   writePlan(options.writeOutput, parsed.input);
 }
 
+export async function runFirstTournamentCliStage<T>(
+  code: FirstTournamentCliStageErrorCode,
+  operation: () => T | Promise<T>,
+  options: Readonly<{ preserveExpected?: boolean }> = {}
+) {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof FirstTournamentCliStageError) throw error;
+    if (
+      options.preserveExpected &&
+      (error instanceof FirstTournamentCliError ||
+        error instanceof FirstTournamentProvisioningError)
+    ) {
+      throw error;
+    }
+    throw new FirstTournamentCliStageError(code);
+  }
+}
+
 export function boundedFirstTournamentCliFailure(error: unknown) {
   if (error instanceof FirstTournamentCliError) return error.message;
   if (error instanceof FirstTournamentProvisioningError) return error.code;
+  if (error instanceof FirstTournamentCliStageError) return error.code;
   return "FIRST_TOURNAMENT_PROVISIONING_FAILED";
 }
