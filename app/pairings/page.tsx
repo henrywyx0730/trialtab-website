@@ -1,391 +1,700 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import Link from "next/link";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-type Tournament = {
-  id: string;
-  name: string;
-  rounds: number;
-  format: string;
-};
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import {
+  loadAdminDashboard,
+  type AdminDashboardResult,
+  type AdminTournament,
+} from "@/lib/authorization/admin-dashboard-client";
+import {
+  createAdminPairing,
+  deleteAdminPairing,
+  loadAdminPairings,
+  type AdminPairing,
+  type AdminPairingMutationResult,
+} from "@/lib/authorization/admin-pairings-client";
+import {
+  loadAdminTeams,
+  type AdminTeam,
+} from "@/lib/authorization/admin-teams-client";
 
-type Team = {
-  id: string;
-  tournamentId: string;
-  teamNumber: string;
-  name: string | null;
-};
+type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
+type WorkspaceState =
+  | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
+  | Readonly<{
+      kind: "READY";
+      teams: readonly AdminTeam[];
+      pairings: readonly AdminPairing[];
+    }>;
+type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
 
-type Pairing = {
-  id: string;
-  tournamentId: string;
-  roundNumber: number;
-  prosecutionId: string;
-  defenseId: string;
-  prosecutionTeam: Team | null;
-  defenseTeam: Team | null;
-};
+const navigation = [
+  { href: "/admin", label: "Dashboard" },
+  { href: "/login", label: "Account" },
+] as const;
 
-function teamDisplay(team: Team | null) {
-  if (!team) {
-    return "Team ?";
-  }
+function rememberTournament(tournament: AdminTournament) {
+  window.localStorage.setItem("activeTournamentId", tournament.id);
+  window.localStorage.setItem("activeTournamentName", tournament.name);
+}
 
+function teamDisplay(team: AdminPairing["prosecutionTeam"]) {
   return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
 }
 
-function sameMatchup(pairing: Pairing, prosecutionId: string, defenseId: string) {
+function sameMatchup(
+  pairing: AdminPairing,
+  prosecutionId: string,
+  defenseId: string
+) {
   return (
-    (pairing.prosecutionId === prosecutionId && pairing.defenseId === defenseId) ||
-    (pairing.prosecutionId === defenseId && pairing.defenseId === prosecutionId)
+    (pairing.prosecutionId === prosecutionId &&
+      pairing.defenseId === defenseId) ||
+    (pairing.prosecutionId === defenseId &&
+      pairing.defenseId === prosecutionId)
+  );
+}
+
+function mutationError(
+  result: Exclude<AdminPairingMutationResult, { kind: "SUCCESS" }>,
+  operation: "CREATE" | "DELETE"
+) {
+  if (result.kind === "INVALID") {
+    return result.error === "MUTATION_CONFLICT"
+      ? operation === "CREATE"
+        ? "That pairing conflicts with an existing round or matchup."
+        : "This pairing cannot be removed because related tournament records depend on it."
+      : "Check the pairing details and try again.";
+  }
+  if (result.kind === "UNAVAILABLE") {
+    return `TrialTab could not ${operation === "CREATE" ? "create" : "remove"} this pairing. Try again.`;
+  }
+  return "Your tournament access changed. Refresh the page to continue.";
+}
+
+function AccessState({ state }: Readonly<{ state: PageState }>) {
+  if (state.kind === "LOADING") {
+    return (
+      <section
+        className="flex min-h-[65vh] items-center justify-center"
+        role="status"
+      >
+        <div className="text-center">
+          <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-neutral-300 border-t-black motion-reduce:animate-none" />
+          <p className="mt-4 text-sm font-medium">Loading Pairings...</p>
+        </div>
+      </section>
+    );
+  }
+
+  const anonymous = state.kind === "ANONYMOUS";
+  const unavailable = state.kind === "UNAVAILABLE";
+  return (
+    <section className="flex min-h-[65vh] items-center py-16">
+      <div className="max-w-xl border-l-4 border-black pl-6">
+        <h1 className="text-3xl font-semibold">
+          {anonymous
+            ? "Sign in to continue"
+            : unavailable
+              ? "Pairings unavailable"
+              : "Admin access required"}
+        </h1>
+        <p className="mt-4 leading-7 text-neutral-700">
+          {anonymous
+            ? "Pairing management requires a current TrialTab Session."
+            : unavailable
+              ? "TrialTab could not verify the current Session and tournament access. No cached authority was used."
+              : "Your account does not currently have ADMIN membership in an available tournament."}
+        </p>
+        <Link
+          href={anonymous ? "/login" : "/admin"}
+          className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+        >
+          {anonymous ? "Sign in" : "Return to dashboard"}
+        </Link>
+      </div>
+    </section>
   );
 }
 
 export default function PairingsPage() {
-  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
-  const [teams, setTeams] = useState<Team[]>([]);
-  const [pairings, setPairings] = useState<Pairing[]>([]);
-  const [roundNumber, setRoundNumber] = useState(1);
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceState>({
+    kind: "IDLE",
+  });
+  const [selectedRound, setSelectedRound] = useState(1);
+  const [formRoundNumber, setFormRoundNumber] = useState(1);
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
-  const [message, setMessage] = useState("");
+  const [createOpen, setCreateOpen] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const prosecutionInput = useRef<HTMLSelectElement>(null);
+  const workspaceRequestId = useRef(0);
+  const navigationVersion = useRef(0);
 
-  const selectedTournament = useMemo(
-    () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
-    [tournaments, selectedTournamentId]
-  );
+  const loadWorkspace = useCallback(async (tournamentId: string) => {
+    const requestId = workspaceRequestId.current + 1;
+    workspaceRequestId.current = requestId;
+    const [teamsResult, pairingsResult] = await Promise.all([
+      loadAdminTeams(tournamentId),
+      loadAdminPairings(tournamentId),
+    ]);
+    if (workspaceRequestId.current !== requestId) return;
 
-  const pairingsByRound = useMemo(() => {
-    const grouped = new Map<number, Pairing[]>();
-
-    pairings.forEach((pairing) => {
-      const roundPairings = grouped.get(pairing.roundNumber) || [];
-      roundPairings.push(pairing);
-      grouped.set(pairing.roundNumber, roundPairings);
-    });
-
-    return Array.from(grouped.entries()).sort(([roundA], [roundB]) => roundA - roundB);
-  }, [pairings]);
-
-  useEffect(() => {
-    async function loadTournaments() {
-      const res = await fetch("/api/tournaments");
-      const data = await res.json();
-
-      setTournaments(data);
-
-      const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
-      );
-
-      if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
-      }
+    if (
+      teamsResult.kind === "ANONYMOUS" ||
+      pairingsResult.kind === "ANONYMOUS"
+    ) {
+      setPageState({ kind: "ANONYMOUS" });
+      return;
+    }
+    if (
+      teamsResult.kind === "FORBIDDEN" ||
+      pairingsResult.kind === "FORBIDDEN"
+    ) {
+      setPageState({ kind: "FORBIDDEN" });
+      return;
+    }
+    if (
+      teamsResult.kind !== "SUCCESS" ||
+      pairingsResult.kind !== "SUCCESS"
+    ) {
+      setWorkspaceState({ kind: "UNAVAILABLE" });
+      return;
     }
 
-    loadTournaments();
+    setWorkspaceState({
+      kind: "READY",
+      teams: teamsResult.teams,
+      pairings: pairingsResult.pairings,
+    });
+    setProsecutionId(teamsResult.teams[0]?.id ?? "");
+    setDefenseId(teamsResult.teams[1]?.id ?? "");
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) {
-      setTeams([]);
-      setPairings([]);
-      setProsecutionId("");
-      setDefenseId("");
-      return;
-    }
+    let active = true;
+    void loadAdminDashboard().then((result) => {
+      if (!active) return;
+      setPageState(result);
+      if (result.kind !== "AUTHORIZED") return;
 
-    async function loadData() {
-      const [teamsRes, pairingsRes] = await Promise.all([
-        fetch(`/api/teams?tournamentId=${selectedTournamentId}`),
-        fetch(`/api/pairings?tournamentId=${selectedTournamentId}`),
-      ]);
-
-      const teamsData = await teamsRes.json();
-      const pairingsData = await pairingsRes.json();
-
-      setTeams(teamsData);
-      setPairings(pairingsData);
-
-      if (teamsData.length > 0) {
-        setProsecutionId(teamsData[0].id);
-      }
-
-      if (teamsData.length > 1) {
-        setDefenseId(teamsData[1].id);
-      }
-    }
-
-    loadData();
-  }, [selectedTournamentId]);
-
-  async function createPairing(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setMessage("");
-
-    if (prosecutionId === defenseId) {
-      setMessage("P Team and D Team cannot be the same team.");
-      return;
-    }
-
-    const sameRoundConflict = pairings.some(
-      (pairing) => {
-        if (pairing.roundNumber !== roundNumber) {
-          return false;
-        }
-
-        return [pairing.prosecutionId, pairing.defenseId].some((teamId) =>
-          [prosecutionId, defenseId].includes(teamId)
-        );
-      }
-    );
-
-    if (sameRoundConflict) {
-      setMessage("One of these teams is already paired in this round.");
-      return;
-    }
-
-    const previousMatchup = pairings.some(
-      (pairing) =>
-        pairing.roundNumber < roundNumber &&
-        sameMatchup(pairing, prosecutionId, defenseId)
-    );
-
-    if (previousMatchup) {
-      setMessage("These teams already played in a previous round.");
-      return;
-    }
-
-    const res = await fetch("/api/pairings", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        tournamentId: selectedTournamentId,
-        roundNumber,
-        prosecutionId,
-        defenseId,
-      }),
+      const rememberedId = window.localStorage.getItem("activeTournamentId");
+      const selected =
+        result.tournaments.find(({ id }) => id === rememberedId) ??
+        result.tournaments[0];
+      setSelectedTournamentId(selected.id);
+      rememberTournament(selected);
+      void loadWorkspace(selected.id);
     });
+    return () => {
+      active = false;
+      workspaceRequestId.current += 1;
+    };
+  }, [loadWorkspace]);
 
-    const data = await res.json();
+  useEffect(() => {
+    if (createOpen) prosecutionInput.current?.focus();
+  }, [createOpen]);
 
-    if (res.ok) {
-      const pairingsRes = await fetch(
-        `/api/pairings?tournamentId=${selectedTournamentId}`
-      );
-      const pairingsData = await pairingsRes.json();
+  const selectedTournament = useMemo(() => {
+    if (pageState.kind !== "AUTHORIZED") return null;
+    return (
+      pageState.tournaments.find(({ id }) => id === selectedTournamentId) ??
+      pageState.tournaments[0]
+    );
+  }, [pageState, selectedTournamentId]);
 
-      setPairings(pairingsData);
-      setMessage("Created pairing.");
+  const roundPairings = useMemo(() => {
+    if (workspaceState.kind !== "READY") return [];
+    return workspaceState.pairings.filter(
+      (pairing) => pairing.roundNumber === selectedRound
+    );
+  }, [selectedRound, workspaceState]);
+
+  function selectTournament(id: string) {
+    if (pageState.kind !== "AUTHORIZED") return;
+    const tournament = pageState.tournaments.find((item) => item.id === id);
+    if (!tournament) return;
+    navigationVersion.current += 1;
+    setWorkspaceState({ kind: "LOADING" });
+    setNotice(null);
+    setSelectedTournamentId(tournament.id);
+    setSelectedRound(1);
+    setFormRoundNumber(1);
+    setCreateOpen(false);
+    rememberTournament(tournament);
+    void loadWorkspace(tournament.id);
+  }
+
+  function selectRound(round: number) {
+    navigationVersion.current += 1;
+    setSelectedRound(round);
+    setFormRoundNumber(round);
+    setCreateOpen(false);
+    setNotice(null);
+  }
+
+  function openCreateForm() {
+    setCreateOpen(true);
+    setNotice(null);
+  }
+
+  function handleMutationFailure(
+    result: Exclude<AdminPairingMutationResult, { kind: "SUCCESS" }>,
+    operation: "CREATE" | "DELETE"
+  ) {
+    if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+    } else if (result.kind === "FORBIDDEN") {
+      setPageState({ kind: "FORBIDDEN" });
     } else {
-      setMessage(data.error || "Something went wrong");
+      setNotice({ kind: "ERROR", text: mutationError(result, operation) });
     }
   }
 
-  async function deletePairing(pairing: Pairing) {
-    setMessage("");
+  async function createPairing(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (
+      !selectedTournament ||
+      workspaceState.kind !== "READY" ||
+      creating
+    ) {
+      return;
+    }
+    setNotice(null);
+    if (!prosecutionId || !defenseId || prosecutionId === defenseId) {
+      setNotice({
+        kind: "ERROR",
+        text: "P Team and D Team must be different teams.",
+      });
+      return;
+    }
+    const sameRoundConflict = workspaceState.pairings.some(
+      (pairing) =>
+        pairing.roundNumber === formRoundNumber &&
+        [pairing.prosecutionId, pairing.defenseId].some((teamId) =>
+          [prosecutionId, defenseId].includes(teamId)
+        )
+    );
+    if (sameRoundConflict) {
+      setNotice({
+        kind: "ERROR",
+        text: "One of these teams is already paired in this round.",
+      });
+      return;
+    }
+    const previousMatchup = workspaceState.pairings.some(
+      (pairing) =>
+        pairing.roundNumber < formRoundNumber &&
+        sameMatchup(pairing, prosecutionId, defenseId)
+    );
+    if (previousMatchup) {
+      setNotice({
+        kind: "ERROR",
+        text: "These teams already played in a previous round.",
+      });
+      return;
+    }
 
+    setCreating(true);
+    const expectedNavigationVersion = navigationVersion.current;
+    const result = await createAdminPairing({
+      tournamentId: selectedTournament.id,
+      roundNumber: formRoundNumber,
+      prosecutionId,
+      defenseId,
+    });
+    setCreating(false);
+    if (navigationVersion.current !== expectedNavigationVersion) return;
+    if (result.kind !== "SUCCESS") {
+      handleMutationFailure(result, "CREATE");
+      return;
+    }
+
+    setSelectedRound(formRoundNumber);
+    setCreateOpen(false);
+    await loadWorkspace(selectedTournament.id);
+    setNotice({ kind: "SUCCESS", text: "Pairing created." });
+  }
+
+  async function removePairing(pairing: AdminPairing) {
+    if (deletingPairingId) return;
     const confirmed = window.confirm(
       `Delete Round ${pairing.roundNumber} pairing: ${teamDisplay(pairing.prosecutionTeam)} vs ${teamDisplay(pairing.defenseTeam)}?`
     );
+    if (!confirmed) return;
 
-    if (!confirmed) {
+    setDeletingPairingId(pairing.id);
+    setNotice(null);
+    const expectedNavigationVersion = navigationVersion.current;
+    const result = await deleteAdminPairing(pairing.id);
+    setDeletingPairingId(null);
+    if (navigationVersion.current !== expectedNavigationVersion) return;
+    if (result.kind !== "SUCCESS") {
+      handleMutationFailure(result, "DELETE");
       return;
     }
-
-    const res = await fetch(`/api/pairings?id=${pairing.id}`, {
-      method: "DELETE",
-    });
-    const data = await res.json();
-
-    if (res.ok) {
-      setPairings((current) =>
-        current.filter((currentPairing) => currentPairing.id !== pairing.id)
-      );
-      setMessage("Deleted pairing.");
-    } else {
-      setMessage(data.error || "Could not delete pairing.");
-    }
+    setWorkspaceState((current) =>
+      current.kind === "READY"
+        ? {
+            ...current,
+            pairings: current.pairings.filter((item) => item.id !== pairing.id),
+          }
+        : current
+    );
+    setNotice({ kind: "SUCCESS", text: "Pairing removed." });
   }
 
+  const teams = workspaceState.kind === "READY" ? workspaceState.teams : [];
+  const pairings = workspaceState.kind === "READY" ? workspaceState.pairings : [];
+  const canCreatePairing = teams.length >= 2;
+
   return (
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-5xl space-y-8">
-        <div>
-          <a href="/" className="text-sm text-black hover:underline">
-            ← Back
-          </a>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
-            Pairings
-          </h1>
-          <p className="mt-2 text-black">
-            Create preliminary round matchups by assigning one team to P and one team to D.
-          </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
+    <TournamentOperationsShell navigation={navigation}>
+      {pageState.kind !== "AUTHORIZED" || !selectedTournament ? (
+        <AccessState state={pageState} />
+      ) : (
+        <div className="py-8 sm:py-10">
+          <section className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+            <div>
+              <Link
+                href="/admin"
+                className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+              >
+                ← Admin dashboard
+              </Link>
+              <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
+                Pairings
+              </h1>
+              <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
+                Build preliminary-round matchups with one P Team and one D Team.
               </p>
-            )}
-        </div>
+            </div>
+            {workspaceState.kind === "READY" && canCreatePairing ? (
+              <button
+                type="button"
+                aria-expanded={createOpen}
+                aria-controls="create-pairing-form"
+                onClick={() =>
+                  createOpen ? setCreateOpen(false) : openCreateForm()
+                }
+                className="inline-flex min-h-11 items-center justify-center rounded-md bg-black px-5 py-2.5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black sm:justify-self-end"
+              >
+                {createOpen ? "Close form" : "Add pairing"}
+              </button>
+            ) : null}
+          </section>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <label className="block text-sm font-medium text-black">
-            Tournament
-          </label>
-          <select
-            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-            value={selectedTournamentId}
-            onChange={(e) => setSelectedTournamentId(e.target.value)}
+          <section className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_8rem_8rem] sm:items-end">
+            <div>
+              <p className="text-neutral-600">Tournament</p>
+              {pageState.tournaments.length > 1 ? (
+                <label className="mt-1 block font-semibold">
+                  <span className="sr-only">Selected tournament</span>
+                  <select
+                    value={selectedTournament.id}
+                    onChange={(event) => selectTournament(event.target.value)}
+                    className="w-full max-w-md rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    {pageState.tournaments.map((tournament) => (
+                      <option key={tournament.id} value={tournament.id}>
+                        {tournament.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="mt-1 font-semibold">{selectedTournament.name}</p>
+              )}
+            </div>
+            <div>
+              <p className="text-neutral-600">Format</p>
+              <p className="mt-1 font-semibold">{selectedTournament.format}</p>
+            </div>
+            <div>
+              <p className="text-neutral-600">Rounds</p>
+              <p className="mt-1 font-semibold">{selectedTournament.rounds}</p>
+            </div>
+          </section>
+
+          <nav
+            aria-label="Tournament rounds"
+            className="overflow-x-auto border-b border-neutral-300"
           >
-            <option value="">Please Select</option>
-            {tournaments.map((tournament) => (
-              <option key={tournament.id} value={tournament.id}>
-                {tournament.name} · {tournament.format} · {tournament.rounds} rounds
-              </option>
-            ))}
-          </select>
-        </section>
-
-        <form onSubmit={createPairing} className="rounded-xl border border-neutral-300 bg-white p-5">
-          <h2 className="text-lg font-semibold text-black">Create Pairing</h2>
-          <div className="mt-4 grid gap-4 md:grid-cols-3">
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Round
-            </label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={roundNumber}
-              onChange={(e) => setRoundNumber(Number(e.target.value))}
-            >
+            <div className="flex min-w-max gap-1 py-3">
               {Array.from(
-                { length: selectedTournament?.rounds || 4 },
+                { length: selectedTournament.rounds },
                 (_, index) => index + 1
-              ).map((round) => (
-                <option key={round} value={round}>
-                  Round {round}
-                </option>
-              ))}
-            </select>
-          </div>
+              ).map((round) => {
+                const count = pairings.filter(
+                  (pairing) => pairing.roundNumber === round
+                ).length;
+                const selected = round === selectedRound;
+                return (
+                  <button
+                    key={round}
+                    type="button"
+                    aria-current={selected ? "page" : undefined}
+                    onClick={() => selectRound(round)}
+                    className={`min-h-11 border-b-2 px-4 py-2 text-left text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] ${
+                      selected
+                        ? "border-[#0727bd] font-semibold text-[#0727bd]"
+                        : "border-transparent text-neutral-600 hover:border-neutral-400 hover:text-black"
+                    }`}
+                  >
+                    <span className="block">Round {round}</span>
+                    <span className="mt-0.5 block text-xs font-normal text-neutral-500">
+                      {count} {count === 1 ? "pairing" : "pairings"}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
 
-          <div>
-            <label className="block text-sm font-medium text-black">
-              P Team
-            </label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={prosecutionId}
-              onChange={(e) => setProsecutionId(e.target.value)}
-              required
+          {createOpen && canCreatePairing ? (
+            <section
+              id="create-pairing-form"
+              aria-labelledby="create-pairing-heading"
+              className="border-b border-neutral-300 bg-neutral-50 px-4 py-6 sm:px-6"
             >
-              <option value="">Please Select</option>
-              {teams.map((team) => (
-                <option key={team.id} value={team.id}>
-                  Team {team.teamNumber}
-                  {team.name ? ` · ${team.name}` : ""}
-                </option>
-              ))}
-            </select>
+              <h2 id="create-pairing-heading" className="text-lg font-semibold">
+                Add a pairing
+              </h2>
+              <p className="mt-1 text-sm text-neutral-600">
+                Assign one P Team and one D Team to a preliminary round.
+              </p>
+              <form
+                onSubmit={createPairing}
+                className="mt-5 grid gap-4 md:grid-cols-[9rem_minmax(12rem,1fr)_minmax(12rem,1fr)_auto] md:items-end"
+              >
+                <label className="block text-sm font-medium">
+                  Round
+                  <select
+                    value={formRoundNumber}
+                    onChange={(event) =>
+                      setFormRoundNumber(Number(event.target.value))
+                    }
+                    className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    {Array.from(
+                      { length: selectedTournament.rounds },
+                      (_, index) => index + 1
+                    ).map((round) => (
+                      <option key={round} value={round}>
+                        Round {round}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium">
+                  P Team
+                  <select
+                    ref={prosecutionInput}
+                    value={prosecutionId}
+                    onChange={(event) => setProsecutionId(event.target.value)}
+                    required
+                    className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    <option value="">Select P Team</option>
+                    {teams.map((team) => (
+                      <option key={team.id} value={team.id}>
+                        Team {team.teamNumber}
+                        {team.name ? ` · ${team.name}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm font-medium">
+                  D Team
+                  <select
+                    value={defenseId}
+                    onChange={(event) => setDefenseId(event.target.value)}
+                    required
+                    className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    <option value="">Select D Team</option>
+                    {teams.map((team) => (
+                      <option key={team.id} value={team.id}>
+                        Team {team.teamNumber}
+                        {team.name ? ` · ${team.name}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="submit"
+                  disabled={creating}
+                  className="min-h-11 rounded-md bg-[#0727bd] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#061f92] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {creating ? "Creating..." : "Create pairing"}
+                </button>
+              </form>
+            </section>
+          ) : null}
+
+          <div
+            aria-live="polite"
+            className={notice ? "min-h-12 py-4" : "h-4"}
+          >
+            {notice ? (
+              <p
+                className={`text-sm font-medium ${
+                  notice.kind === "SUCCESS"
+                    ? "text-[#0727bd]"
+                    : "text-red-700"
+                }`}
+              >
+                {notice.text}
+              </p>
+            ) : null}
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-black">
-              D Team
-            </label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={defenseId}
-              onChange={(e) => setDefenseId(e.target.value)}
-              required
-            >
-              <option value="">Please Select</option>
-              {teams.map((team) => (
-                <option key={team.id} value={team.id}>
-                  Team {team.teamNumber}
-                  {team.name ? ` · ${team.name}` : ""}
-                </option>
-              ))}
-            </select>
-          </div>
-          </div>
-
-          <div className="mt-4">
-            <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
-              Create Pairing
-            </button>
-
-            {message && <p className="mt-3 text-sm text-black">{message}</p>}
-          </div>
-        </form>
-
-        <section className="rounded-xl border border-neutral-300 bg-white p-5">
-          <h2 className="text-lg font-semibold text-black">Pairings</h2>
-
-          <div className="mt-4 space-y-6">
-            {pairings.length === 0 && (
-              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-sm text-black">
-                No pairings yet.
+          <section aria-labelledby="round-pairings-heading" className="mt-3">
+            <div className="flex items-end justify-between gap-4">
+              <div>
+                <h2 id="round-pairings-heading" className="text-2xl font-semibold">
+                  Round {selectedRound}
+                </h2>
+                <p className="mt-2 text-sm text-neutral-600">
+                  P Team and D Team assignments for this round.
+                </p>
               </div>
-            )}
+              {roundPairings.length > 0 ? (
+                <p className="shrink-0 text-sm text-neutral-600">
+                  {roundPairings.length}{" "}
+                  {roundPairings.length === 1 ? "pairing" : "pairings"}
+                </p>
+              ) : null}
+            </div>
 
-            {pairingsByRound.map(([round, roundPairings]) => (
-              <section key={round}>
-                <h3 className="text-base font-semibold text-black">
-                  Round {round}
+            {workspaceState.kind === "LOADING" ||
+            workspaceState.kind === "IDLE" ? (
+              <div
+                className="mt-5 border-y border-neutral-300 py-12 text-center"
+                role="status"
+              >
+                <p className="text-sm font-medium">Loading pairings...</p>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "UNAVAILABLE" ? (
+              <div className="mt-5 border-y border-neutral-300 py-12 text-center">
+                <h3 className="font-semibold">Pairings unavailable</h3>
+                <p className="mt-2 text-sm text-neutral-600">
+                  TrialTab could not load this tournament’s teams and pairings.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWorkspaceState({ kind: "LOADING" });
+                    setNotice(null);
+                    void loadWorkspace(selectedTournament.id);
+                  }}
+                  className="mt-4 text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "READY" && teams.length < 2 ? (
+              <div className="mt-5 border-y border-neutral-300 py-14 text-center">
+                <h3 className="text-lg font-semibold">
+                  {teams.length === 0 ? "Add teams before pairing" : "One more team needed"}
                 </h3>
+                <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-neutral-600">
+                  Pairings require distinct P Team and D Team assignments in the
+                  selected tournament.
+                </p>
+                <Link
+                  href="/teams"
+                  className="mt-5 inline-flex rounded-md border border-black px-4 py-2.5 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+                >
+                  Manage teams
+                </Link>
+              </div>
+            ) : null}
 
-                <div className="mt-3 overflow-x-auto">
-                  <table className="w-full min-w-[560px] border-collapse text-left text-sm text-black">
-                    <thead>
-                      <tr className="border-b border-neutral-300">
-                        <th className="py-3 pr-4 font-semibold">P Team</th>
-                        <th className="py-3 pr-4 font-semibold">D Team</th>
-                        <th className="py-3 pr-4 font-semibold">Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {roundPairings.map((pairing) => (
-                        <tr
-                          key={pairing.id}
-                          className="border-b border-neutral-200"
-                        >
-                          <td className="py-3 pr-4">
-                            {teamDisplay(pairing.prosecutionTeam)}
-                          </td>
-                          <td className="py-3 pr-4">
-                            {teamDisplay(pairing.defenseTeam)}
-                          </td>
-                          <td className="py-3 pr-4">
-                            <button
-                              type="button"
-                              className="rounded-lg border border-black bg-white px-3 py-2 text-sm font-medium text-black hover:bg-neutral-100"
-                              onClick={() => deletePairing(pairing)}
-                            >
-                              Delete
-                            </button>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </section>
-            ))}
-          </div>
-        </section>
-      </div>
-    </main>
+            {workspaceState.kind === "READY" &&
+            canCreatePairing &&
+            roundPairings.length === 0 ? (
+              <div className="mt-5 border-y border-neutral-300 py-14 text-center">
+                <h3 className="text-lg font-semibold">
+                  No Round {selectedRound} pairings yet
+                </h3>
+                <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-neutral-600">
+                  Use Add pairing to assign one P Team and one D Team to this
+                  round.
+                </p>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "READY" && roundPairings.length > 0 ? (
+              <ul className="mt-5 divide-y divide-neutral-300 border-y border-neutral-300">
+                {roundPairings.map((pairing) => (
+                  <li
+                    key={pairing.id}
+                    className="grid gap-5 py-5 sm:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(12rem,0.8fr)_auto] lg:items-start"
+                  >
+                    <div>
+                      <p className="text-xs text-neutral-600">P Team</p>
+                      <p className="mt-1 font-semibold">
+                        {teamDisplay(pairing.prosecutionTeam)}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-neutral-600">D Team</p>
+                      <p className="mt-1 font-semibold">
+                        {teamDisplay(pairing.defenseTeam)}
+                      </p>
+                    </div>
+                    <div className="space-y-2 text-sm">
+                      <p>
+                        <span className="text-neutral-600">Room:</span>{" "}
+                        {pairing.room || "Not assigned"}
+                      </p>
+                      {pairing.presidingJudgeName ? (
+                        <p>
+                          <span className="text-neutral-600">Presiding:</span>{" "}
+                          {pairing.presidingJudgeName}
+                        </p>
+                      ) : null}
+                      {pairing.scoringJudgeNames ? (
+                        <p>
+                          <span className="text-neutral-600">Scoring:</span>{" "}
+                          {pairing.scoringJudgeNames}
+                        </p>
+                      ) : null}
+                    </div>
+                    <button
+                      type="button"
+                      disabled={deletingPairingId !== null}
+                      onClick={() => void removePairing(pairing)}
+                      className="justify-self-start text-sm font-semibold text-red-700 underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:text-neutral-400 lg:justify-self-end"
+                    >
+                      {deletingPairingId === pairing.id ? "Removing..." : "Delete"}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </section>
+        </div>
+      )}
+    </TournamentOperationsShell>
   );
 }
