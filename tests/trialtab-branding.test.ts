@@ -26,6 +26,8 @@ test("public metadata uses the TrialTab product identity", () => {
 
 test("primary public and authenticated shells share TrialTab branding", () => {
   const brand = read("components/trialtab-brand.tsx");
+  const operationsShell = read("components/tournament-operations-shell.tsx");
+  const adminPage = read("app/admin/page.tsx");
   assert.match(brand, /trialtab-lockup-horizontal-transparent\.png/);
   assert.doesNotMatch(brand, /trialtab-mark\.svg/);
 
@@ -34,10 +36,12 @@ test("primary public and authenticated shells share TrialTab branding", () => {
     "app/login/page.tsx",
     "app/activate/page.tsx",
     "app/judge/judge-portal.tsx",
-    "app/admin/page.tsx",
   ]) {
     assert.match(read(path), /TrialTabBrand/);
   }
+
+  assert.match(adminPage, /TournamentOperationsShell/);
+  assert.match(operationsShell, /TrialTabBrand/);
 
   const publicCopy = [
     read("app/page.tsx"),
