@@ -1,371 +1,76 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 
-import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import {
+  correctAdminPaperBallot,
+  createAdminPaperBallot,
+  loadAdminBallotPairings,
+  loadAdminBallotTeamMembers,
+  loadAdminEditableBallot,
+  updateAdminPairingAllLoss,
+  type AdminBallotAward,
+  type AdminBallotMutationResult,
+  type AdminBallotPairing,
+  type AdminBallotTeamMember,
+  type AdminEditableBallot,
+} from "@/lib/authorization/admin-ballot-entry-client";
+import {
+  loadAdminDashboard,
+  type AdminDashboardResult,
+  type AdminTournament,
+} from "@/lib/authorization/admin-dashboard-client";
+import {
+  buildAwardFields,
+  buildScoreFields,
+  calculateBallotPreview,
+  type AwardField,
+  type ScoreField,
+} from "@/lib/ballots/judge-ballot-portal";
 
-type Tournament = {
-  id: string;
-  name: string;
-  rounds: number;
-  format: string;
-};
-
-type Team = {
-  id: string;
-  teamNumber: string;
-  name: string | null;
-};
-
-type TeamMember = {
-  id: string;
-  teamId: string;
-  name: string;
-  preferredRole: string | null;
-};
-
-type Pairing = {
-  id: string;
-  tournamentId: string;
-  roundNumber: number;
-  prosecutionId: string;
-  defenseId: string;
-  room: string | null;
-  prosecutionAllLossPenalty: boolean;
-  defenseAllLossPenalty: boolean;
-  presidingJudgeName: string | null;
-  scoringJudgeNames: string | null;
-  prosecutionTeam: Team | null;
-  defenseTeam: Team | null;
-};
-
-type ScoreInput = {
-  key: string;
-  side: "P" | "D";
-  category: string;
-  label: string;
-  slot: number | null;
-  value: string;
-};
-
-type ScoreBoxProps = {
-  score: ScoreInput;
-  onChange: (key: string, value: string) => void;
-  onEnter: (key: string) => void;
-};
-
-type WitnessBlock = {
-  side: "P" | "D";
-  slot: number;
-  title: string;
-  directAttorneyKey: string;
-  directWitnessKey: string;
-  crossingAttorneyKey: string;
-  crossWitnessKey: string;
-};
-
-type AwardInput = {
-  key: string;
-  category: "attorney" | "witness";
-  rank: number;
-  side: "" | "P" | "D";
-  studentName: string;
-};
-
-type SavedScore = {
-  side: "P" | "D";
-  category: string;
-  slot: number | null;
-  value: number;
-};
-
-type SavedAwardNomination = {
-  category: "attorney" | "witness";
-  side: "P" | "D";
-  rank: number;
-  studentName: string;
-};
-
-type EditableBallot = {
-  id: string;
-  pairingId: string;
-  judgeName: string;
-  provenance: "HISTORICAL_UNATTRIBUTED" | "ADMIN_PAPER" | "JUDGE_ONLINE";
-  lifecycleStatus: "DRAFT" | "SUBMITTED" | "REOPENED";
-  submitted: boolean;
-  revisionNumber: number;
-  pairing: {
-    tournamentId: string;
-  };
-  scores: SavedScore[];
-  awardNominations: SavedAwardNomination[];
-};
-
-type JudgeOption = {
+type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
+type WorkspaceState =
+  | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
+  | Readonly<{ kind: "READY"; pairings: readonly AdminBallotPairing[] }>;
+type MembersState =
+  | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
+  | Readonly<{
+      kind: "READY";
+      prosecution: readonly AdminBallotTeamMember[];
+      defense: readonly AdminBallotTeamMember[];
+    }>;
+type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
+type JudgeOption = Readonly<{
   role: "Presiding" | "Scoring";
   name: string;
   label: string;
-};
+}>;
 
+const navigation = [
+  { href: "/admin", label: "Dashboard" },
+  { href: "/login", label: "Account" },
+] as const;
 const manualJudgeSelection = "__manual__";
 
-function getWitnessCount(format?: string) {
-  return format === "4v4" ? 2 : 3;
+function rememberTournament(tournament: AdminTournament) {
+  window.localStorage.setItem("activeTournamentId", tournament.id);
+  window.localStorage.setItem("activeTournamentName", tournament.name);
 }
 
-function buildScoreInputs(format?: string): ScoreInput[] {
-  const witnessCount = getWitnessCount(format);
-  const scores: ScoreInput[] = [];
-
-  scores.push({
-    key: "P-opening",
-    side: "P",
-    category: "opening",
-    label: "π Opening Statement",
-    slot: null,
-    value: "",
-  });
-
-  scores.push({
-    key: "D-opening",
-    side: "D",
-    category: "opening",
-    label: "Δ Opening Statement",
-    slot: null,
-    value: "",
-  });
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    scores.push(
-      {
-        key: `P-direct-exam-${slot}`,
-        side: "P",
-        category: "direct_exam",
-        label: "Directing Attorney",
-        slot,
-        value: "",
-      },
-      {
-        key: `P-witness-direct-${slot}`,
-        side: "P",
-        category: "witness_direct",
-        label: "Witness (Direct)",
-        slot,
-        value: "",
-      },
-      {
-        key: `P-witness-cross-${slot}`,
-        side: "P",
-        category: "witness_cross",
-        label: "Witness (Cross)",
-        slot,
-        value: "",
-      },
-      {
-        key: `D-cross-exam-P-${slot}`,
-        side: "D",
-        category: "cross_exam",
-        label: "Crossing Attorney",
-        slot,
-        value: "",
-      }
-    );
-  }
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    scores.push(
-      {
-        key: `D-direct-exam-${slot}`,
-        side: "D",
-        category: "direct_exam",
-        label: "Directing Attorney",
-        slot,
-        value: "",
-      },
-      {
-        key: `D-witness-direct-${slot}`,
-        side: "D",
-        category: "witness_direct",
-        label: "Witness (Direct)",
-        slot,
-        value: "",
-      },
-      {
-        key: `D-witness-cross-${slot}`,
-        side: "D",
-        category: "witness_cross",
-        label: "Witness (Cross)",
-        slot,
-        value: "",
-      },
-      {
-        key: `P-cross-exam-D-${slot}`,
-        side: "P",
-        category: "cross_exam",
-        label: "Crossing Attorney",
-        slot,
-        value: "",
-      }
-    );
-  }
-
-  scores.push({
-    key: "P-closing",
-    side: "P",
-    category: "closing",
-    label: "π Closing Argument",
-    slot: null,
-    value: "",
-  });
-
-  scores.push({
-    key: "D-closing",
-    side: "D",
-    category: "closing",
-    label: "Δ Closing Argument",
-    slot: null,
-    value: "",
-  });
-
-  return scores;
+function scoringFormat(format: string): "4v4" | "6v6" | null {
+  return format === "4v4" || format === "6v6" ? format : null;
 }
 
-function buildWitnessBlocks(format?: string): WitnessBlock[] {
-  const witnessCount = getWitnessCount(format);
-  const blocks: WitnessBlock[] = [];
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    blocks.push({
-      side: "P",
-      slot,
-      title: `π Witness #${slot}`,
-      directAttorneyKey: `P-direct-exam-${slot}`,
-      directWitnessKey: `P-witness-direct-${slot}`,
-      crossingAttorneyKey: `D-cross-exam-P-${slot}`,
-      crossWitnessKey: `P-witness-cross-${slot}`,
-    });
-  }
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    blocks.push({
-      side: "D",
-      slot,
-      title: `Δ Witness #${slot}`,
-      directAttorneyKey: `D-direct-exam-${slot}`,
-      directWitnessKey: `D-witness-direct-${slot}`,
-      crossingAttorneyKey: `P-cross-exam-D-${slot}`,
-      crossWitnessKey: `D-witness-cross-${slot}`,
-    });
-  }
-
-  return blocks;
-}
-
-function buildScoreNavigationOrder(format?: string) {
-  const witnessCount = getWitnessCount(format);
-  const order = ["P-opening"];
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    order.push(
-      `P-direct-exam-${slot}`,
-      `P-witness-direct-${slot}`,
-      `P-witness-cross-${slot}`,
-      `D-cross-exam-P-${slot}`
-    );
-  }
-
-  order.push("P-closing", "D-opening");
-
-  for (let slot = 1; slot <= witnessCount; slot += 1) {
-    order.push(
-      `D-direct-exam-${slot}`,
-      `D-witness-direct-${slot}`,
-      `D-witness-cross-${slot}`,
-      `P-cross-exam-D-${slot}`
-    );
-  }
-
-  order.push("D-closing");
-
-  return order;
-}
-
-function clampScore(value: string) {
-  if (value === "") return "";
-
-  const numberValue = Number(value);
-
-  if (Number.isNaN(numberValue)) return "";
-
-  return String(Math.max(0, Math.min(10, numberValue)));
-}
-
-function focusScoreInput(scoreKey: string) {
-  const inputs = Array.from(
-    document.querySelectorAll<HTMLInputElement>("input[data-score-key]")
-  );
-  const nextInput = inputs.find((input) => input.dataset.scoreKey === scoreKey);
-
-  nextInput?.focus();
-  nextInput?.select();
-}
-
-function ScoreBox({ score, onChange, onEnter }: ScoreBoxProps) {
-  return (
-    <div className="rounded-xl border border-neutral-300 bg-white p-4">
-      <div className="border-b border-neutral-300 pb-3 text-center text-sm font-semibold text-black">
-        {score.label}
-      </div>
-
-      <div className="mt-4">
-        <label className="text-sm text-black">Score:</label>
-        <input
-          className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-          type="number"
-          min="0"
-          max="10"
-          value={score.value}
-          data-score-key={score.key}
-          onChange={(e) => onChange(score.key, e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key !== "Enter") {
-              return;
-            }
-
-            e.preventDefault();
-            onEnter(score.key);
-          }}
-          placeholder="--"
-          required
-        />
-      </div>
-    </div>
-  );
-}
-
-function displayStudentName(name: string) {
-  return name
-    .replace(/^\d{3}-/, "")
-    .replace(/\s+(Attorney|Witness)$/i, "");
-}
-
-function buildAwardInputs(): AwardInput[] {
-  const awards: AwardInput[] = [];
-
-  for (const category of ["attorney", "witness"] as const) {
-    for (let rank = 1; rank <= 4; rank += 1) {
-      awards.push({
-        key: `${category}-${rank}`,
-        category,
-        rank,
-        side: "",
-        studentName: "",
-      });
-    }
-  }
-
-  return awards;
+function teamLabel(team: AdminBallotPairing["prosecutionTeam"]) {
+  return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
 }
 
 function splitJudgeNames(value: string | null | undefined) {
@@ -375,394 +80,740 @@ function splitJudgeNames(value: string | null | undefined) {
     .filter(Boolean);
 }
 
-function buildJudgeOptions(pairing: Pairing | undefined) {
-  if (!pairing) {
-    return [];
-  }
-
+function buildJudgeOptions(pairing: AdminBallotPairing | undefined) {
+  if (!pairing) return [];
   const seenNames = new Set<string>();
   const options: JudgeOption[] = [];
-
-  function addOption(role: "Presiding" | "Scoring", name: string) {
-    const dedupeKey = name.toLocaleLowerCase();
-
-    if (seenNames.has(dedupeKey)) {
-      return;
-    }
-
-    seenNames.add(dedupeKey);
-    options.push({
-      role,
-      name,
-      label: `${role}: ${name}`,
-    });
-  }
-
+  const addOption = (role: JudgeOption["role"], name: string) => {
+    const key = name.toLocaleLowerCase();
+    if (seenNames.has(key)) return;
+    seenNames.add(key);
+    options.push({ role, name, label: `${role}: ${name}` });
+  };
   splitJudgeNames(pairing.presidingJudgeName).forEach((name) =>
     addOption("Presiding", name)
   );
   splitJudgeNames(pairing.scoringJudgeNames).forEach((name) =>
     addOption("Scoring", name)
   );
-
   return options;
 }
 
-function scoreMatchesSavedScore(score: ScoreInput, savedScore: SavedScore) {
+function displayStudentName(name: string) {
+  return name
+    .replace(/^\d{3}-/, "")
+    .replace(/\s+(Attorney|Witness)$/i, "");
+}
+
+function sideName(side: "P" | "D") {
+  return side === "P" ? "Prosecution" : "Defense";
+}
+
+function resultLabel(preview: ReturnType<typeof calculateBallotPreview>) {
+  if (preview.winner === "TIE") return "Tie · 0.5 ballot wins each";
+  return `${sideName(preview.winner)} wins`;
+}
+
+function mutationMessage(
+  result: Exclude<AdminBallotMutationResult, { kind: "SUCCESS" }>
+) {
+  if (result.kind === "CONFLICT") {
+    return result.error === "CONCURRENT_MODIFICATION"
+      ? "This ballot changed after you opened it. Reload before correcting it."
+      : "This ballot could not be submitted because its current state changed.";
+  }
+  if (result.kind === "INVALID") {
+    return "Review every score and award nomination, then try again.";
+  }
+  if (result.kind === "UNAVAILABLE") {
+    return "TrialTab could not save this ballot. No success was recorded.";
+  }
+  return "Your tournament access changed. Refresh the page to continue.";
+}
+
+function AccessState({ state }: Readonly<{ state: PageState }>) {
+  if (state.kind === "LOADING") {
+    return (
+      <section
+        className="flex min-h-[65vh] items-center justify-center"
+        role="status"
+      >
+        <div className="text-center">
+          <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-neutral-300 border-t-black motion-reduce:animate-none" />
+          <p className="mt-4 text-sm font-medium">Loading Ballot Entry...</p>
+        </div>
+      </section>
+    );
+  }
+
+  const anonymous = state.kind === "ANONYMOUS";
+  const unavailable = state.kind === "UNAVAILABLE";
+  const empty = state.kind === "EMPTY";
   return (
-    score.side === savedScore.side &&
-    score.category === savedScore.category &&
-    score.slot === savedScore.slot
+    <section className="flex min-h-[65vh] items-center py-16">
+      <div className="max-w-xl border-l-4 border-black pl-6">
+        <h1 className="text-3xl font-semibold">
+          {anonymous
+            ? "Sign in to continue"
+            : unavailable
+              ? "Ballot Entry unavailable"
+              : empty
+                ? "No tournaments available"
+                : "Admin access required"}
+        </h1>
+        <p className="mt-4 leading-7 text-neutral-700">
+          {anonymous
+            ? "Paper-ballot entry requires a current TrialTab Session."
+            : unavailable
+              ? "TrialTab could not verify the current Session and tournament access. No cached authority was used."
+              : empty
+                ? "Your account does not currently have an available tournament."
+                : "Your account does not currently have ADMIN membership in an available tournament."}
+        </p>
+        <Link
+          href={anonymous ? "/login" : "/admin"}
+          className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+        >
+          {anonymous ? "Sign in" : "Return to dashboard"}
+        </Link>
+      </div>
+    </section>
   );
 }
 
-function buildScoresForEdit(format: string | undefined, ballot: EditableBallot) {
-  return buildScoreInputs(format).map((score) => {
-    const savedScore = ballot.scores.find((item) =>
-      scoreMatchesSavedScore(score, item)
-    );
-
-    if (!savedScore) {
-      return score;
-    }
-
-    return {
-      ...score,
-      value: String(savedScore.value),
-    };
-  });
+function ScoreInput({
+  field,
+  witnessSide,
+  disabled,
+  onChange,
+}: Readonly<{
+  field: ScoreField;
+  witnessSide?: "P" | "D";
+  disabled: boolean;
+  onChange: (key: string, field: "value" | "comment", value: string) => void;
+}>) {
+  const witnessContext = witnessSide
+    ? ` for ${sideName(witnessSide)} Witness ${field.slot}`
+    : "";
+  const inputId = `score-${field.key.replaceAll(":", "-")}`;
+  const commentId = `${inputId}-comment`;
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)_minmax(8rem,12rem)] items-start gap-3 py-3">
+      <label htmlFor={inputId} className="min-w-0 text-sm font-medium">
+        <span className="block">{field.label}</span>
+        {witnessSide && field.side !== witnessSide ? (
+          <span className="mt-0.5 block text-xs font-normal text-neutral-500">
+            {sideName(field.side)} score
+          </span>
+        ) : null}
+      </label>
+      <input
+        id={inputId}
+        aria-label={`${sideName(field.side)} ${field.label} score${witnessContext}`}
+        type="number"
+        inputMode="numeric"
+        min={0}
+        max={10}
+        step={1}
+        required
+        value={field.value}
+        disabled={disabled}
+        data-score-key={field.key}
+        onChange={(event) =>
+          onChange(field.key, "value", event.target.value)
+        }
+        onKeyDown={(event) => {
+          if (event.key !== "Enter") return;
+          event.preventDefault();
+          const inputs = Array.from(
+            document.querySelectorAll<HTMLInputElement>("input[data-score-key]")
+          );
+          const index = inputs.indexOf(event.currentTarget);
+          const next = inputs[index + 1];
+          next?.focus();
+          next?.select();
+        }}
+        placeholder="0–10"
+        className="ml-auto block min-h-11 w-20 rounded-md border border-neutral-400 bg-white px-3 text-center text-lg font-semibold tabular-nums focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100 disabled:text-neutral-500"
+      />
+      <div className="col-start-2">
+        <label
+          htmlFor={commentId}
+          className="mb-1 block text-xs font-medium text-neutral-600"
+        >
+          Comments
+        </label>
+        <textarea
+          id={commentId}
+          aria-label={`${sideName(field.side)} ${field.label} comments${witnessContext}`}
+          rows={2}
+          value={field.comment}
+          disabled={disabled}
+          data-score-comment-key={field.key}
+          onChange={(event) =>
+            onChange(field.key, "comment", event.target.value)
+          }
+          placeholder="Optional"
+          className="min-h-16 w-full resize-y rounded-md border border-neutral-400 bg-white px-2.5 py-2 text-sm leading-5 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100 disabled:text-neutral-500"
+        />
+      </div>
+    </div>
+  );
 }
 
-function buildAwardsForEdit(ballot: EditableBallot) {
-  return buildAwardInputs().map((award) => {
-    const savedAward = ballot.awardNominations.find(
+function TeamScoreSheet({
+  side,
+  pairing,
+  format,
+  fields,
+  total,
+  disabled,
+  onChange,
+}: Readonly<{
+  side: "P" | "D";
+  pairing: AdminBallotPairing;
+  format: "4v4" | "6v6";
+  fields: readonly ScoreField[];
+  total: number;
+  disabled: boolean;
+  onChange: (key: string, field: "value" | "comment", value: string) => void;
+}>) {
+  const team = side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam;
+  const field = (category: string, slot: number | null, fieldSide = side) =>
+    fields.find(
       (item) =>
-        item.category === award.category &&
-        item.rank === award.rank
+        item.side === fieldSide &&
+        item.category === category &&
+        item.slot === slot
     );
+  const witnessCount = format === "4v4" ? 2 : 3;
 
-    if (!savedAward) {
-      return award;
-    }
+  return (
+    <section
+      aria-labelledby={`${side}-team-score-heading`}
+      className={`border-t-4 py-5 ${
+        side === "P" ? "border-[#0727bd]" : "border-black"
+      }`}
+    >
+      <div className="flex items-start justify-between gap-4 border-b border-neutral-300 pb-4">
+        <div>
+          <p className="text-sm font-medium text-neutral-600">
+            {side === "P" ? "P Team · Prosecution" : "D Team · Defense"}
+          </p>
+          <h2
+            id={`${side}-team-score-heading`}
+            className="mt-1 text-xl font-semibold"
+          >
+            {teamLabel(team)}
+          </h2>
+        </div>
+        <div className="text-right">
+          <p className="text-xs text-neutral-600">Total</p>
+          <p className="mt-1 text-3xl font-semibold tabular-nums">{total}</p>
+        </div>
+      </div>
 
-    return {
-      ...award,
-      side: savedAward.side,
-      studentName: savedAward.studentName,
-    };
-  });
+      <div className="divide-y divide-neutral-300">
+        {field("opening", null) ? (
+          <ScoreInput
+            field={field("opening", null)!}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        ) : null}
+        {Array.from({ length: witnessCount }, (_, index) => index + 1).map(
+          (slot) => {
+            const opposite = side === "P" ? "D" : "P";
+            const witnessFields = [
+              field("direct_exam", slot),
+              field("witness_direct", slot),
+              field("cross_exam", slot, opposite),
+              field("witness_cross", slot),
+            ].filter((item): item is ScoreField => Boolean(item));
+            return (
+              <fieldset key={slot} className="py-4">
+                <legend className="text-sm font-semibold">
+                  {sideName(side)} Witness {slot}
+                </legend>
+                <div className="mt-1 divide-y divide-neutral-200">
+                  {witnessFields.map((item) => (
+                    <ScoreInput
+                      key={item.key}
+                      field={item}
+                      witnessSide={side}
+                      disabled={disabled}
+                      onChange={onChange}
+                    />
+                  ))}
+                </div>
+              </fieldset>
+            );
+          }
+        )}
+        {field("closing", null) ? (
+          <ScoreInput
+            field={field("closing", null)!}
+            disabled={disabled}
+            onChange={onChange}
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}
+
+function AwardSection({
+  awards,
+  members,
+  disabled,
+  onChange,
+}: Readonly<{
+  awards: readonly AwardField[];
+  members: MembersState;
+  disabled: boolean;
+  onChange: (
+    key: string,
+    field: "studentName" | "side",
+    value: string
+  ) => void;
+}>) {
+  const allMembers =
+    members.kind === "READY"
+      ? [
+          ...members.prosecution.map((member) => ({
+            ...member,
+            side: "P" as const,
+          })),
+          ...members.defense.map((member) => ({
+            ...member,
+            side: "D" as const,
+          })),
+        ]
+      : [];
+
+  function optionsFor(award: AwardField) {
+    const role = award.category === "attorney" ? "Attorney" : "Witness";
+    const usedNames = new Set(
+      awards
+        .filter(
+          (item) =>
+            item.category === award.category &&
+            item.key !== award.key &&
+            item.studentName
+        )
+        .map((item) => item.studentName)
+    );
+    return allMembers.filter(
+      (member) =>
+        (!award.side || member.side === award.side) &&
+        !usedNames.has(member.name) &&
+        (member.preferredRole === role ||
+          member.preferredRole === "Both" ||
+          !member.preferredRole)
+    );
+  }
+
+  return (
+    <section
+      aria-labelledby="awards-heading"
+      className="border-t border-neutral-300 pt-8"
+    >
+      <div className="max-w-2xl">
+        <h2 id="awards-heading" className="text-2xl font-semibold">
+          Individual awards
+        </h2>
+        <p className="mt-2 text-sm leading-6 text-neutral-600">
+          Optional. Enter the ranked attorney and witness nominations recorded
+          on the paper ballot. Rank 1 is highest.
+        </p>
+      </div>
+
+      {members.kind === "UNAVAILABLE" ? (
+        <p className="mt-4 border-l-4 border-red-700 pl-4 text-sm text-red-800">
+          Team rosters are unavailable. Ballot scores can still be entered, but
+          award nominations cannot be selected safely.
+        </p>
+      ) : null}
+
+      <div className="mt-6 grid gap-x-10 gap-y-8 lg:grid-cols-2">
+        {(["attorney", "witness"] as const).map((category) => (
+          <fieldset key={category}>
+            <legend className="text-lg font-semibold">
+              {category === "attorney"
+                ? "Outstanding attorneys"
+                : "Outstanding witnesses"}
+            </legend>
+            <div className="mt-3 divide-y divide-neutral-300 border-y border-neutral-300">
+              {awards
+                .filter((award) => award.category === category)
+                .map((award) => {
+                  const options = optionsFor(award);
+                  const hasSelected = options.some(
+                    (member) => member.name === award.studentName
+                  );
+                  return (
+                    <div
+                      key={award.key}
+                      className="grid gap-3 py-3 sm:grid-cols-[4.5rem_6rem_minmax(0,1fr)] sm:items-center"
+                    >
+                      <span className="text-sm font-semibold">
+                        Rank {award.rank}
+                      </span>
+                      <label className="block">
+                        <span className="sr-only">
+                          {category} rank {award.rank} side
+                        </span>
+                        <select
+                          value={award.side}
+                          disabled={disabled || members.kind !== "READY"}
+                          onChange={(event) =>
+                            onChange(award.key, "side", event.target.value)
+                          }
+                          className="min-h-11 w-full rounded-md border border-neutral-400 bg-white px-2 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                        >
+                          <option value="">Side</option>
+                          <option value="P">P</option>
+                          <option value="D">D</option>
+                        </select>
+                      </label>
+                      <label className="block">
+                        <span className="sr-only">
+                          {category} rank {award.rank} student
+                        </span>
+                        <select
+                          value={award.studentName}
+                          disabled={disabled || members.kind !== "READY"}
+                          onChange={(event) =>
+                            onChange(
+                              award.key,
+                              "studentName",
+                              event.target.value
+                            )
+                          }
+                          className="min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                        >
+                          <option value="">Select student</option>
+                          {award.studentName && !hasSelected ? (
+                            <option value={award.studentName}>
+                              {displayStudentName(award.studentName)}
+                            </option>
+                          ) : null}
+                          {options.map((member) => (
+                            <option key={member.id} value={member.name}>
+                              {displayStudentName(member.name)} · {member.side}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  );
+                })}
+            </div>
+          </fieldset>
+        ))}
+      </div>
+    </section>
+  );
 }
 
 export default function BallotsPage() {
-  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
-  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [workspaceState, setWorkspaceState] = useState<WorkspaceState>({
+    kind: "IDLE",
+  });
   const [selectedPairingId, setSelectedPairingId] = useState("");
-  const [judgeName, setJudgeName] = useState("");
+  const [membersState, setMembersState] = useState<MembersState>({
+    kind: "IDLE",
+  });
   const [judgeSelection, setJudgeSelection] = useState("");
-  const [scores, setScores] = useState<ScoreInput[]>([]);
-  const [awards, setAwards] = useState<AwardInput[]>(buildAwardInputs());
-  const [prosecutionMembers, setProsecutionMembers] = useState<TeamMember[]>([]);
-  const [defenseMembers, setDefenseMembers] = useState<TeamMember[]>([]);
+  const [judgeName, setJudgeName] = useState("");
+  const [scores, setScores] = useState<readonly ScoreField[]>([]);
+  const [awards, setAwards] = useState<readonly AwardField[]>(
+    buildAwardFields()
+  );
   const [editBallotId, setEditBallotId] = useState("");
-  const [editBallot, setEditBallot] = useState<EditableBallot | null>(null);
-  const [editApplied, setEditApplied] = useState(false);
+  const [editBallot, setEditBallot] = useState<AdminEditableBallot | null>(null);
   const [correctionReason, setCorrectionReason] = useState("");
-  const [message, setMessage] = useState("");
+  const [dirty, setDirty] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [allLossSaving, setAllLossSaving] = useState(false);
+  const [notice, setNotice] = useState<Notice | null>(null);
+  const workspaceRequestId = useRef(0);
+  const membersRequestId = useRef(0);
+  const submissionInFlight = useRef(false);
+  const editContextApplied = useRef(false);
 
   const selectedTournament = useMemo(
-    () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
-    [tournaments, selectedTournamentId]
+    () =>
+      pageState.kind === "AUTHORIZED"
+        ? pageState.tournaments.find(
+            (tournament) => tournament.id === selectedTournamentId
+          )
+        : undefined,
+    [pageState, selectedTournamentId]
   );
-
+  const pairings = useMemo(
+    () => (workspaceState.kind === "READY" ? workspaceState.pairings : []),
+    [workspaceState]
+  );
   const selectedPairing = useMemo(
     () => pairings.find((pairing) => pairing.id === selectedPairingId),
     [pairings, selectedPairingId]
   );
-
+  const format = selectedTournament
+    ? scoringFormat(selectedTournament.format)
+    : null;
   const judgeOptions = useMemo(
     () => buildJudgeOptions(selectedPairing),
     [selectedPairing]
   );
+  const preview = useMemo(() => calculateBallotPreview(scores), [scores]);
+  const correctionLocked = editBallot?.lifecycleStatus === "REOPENED";
 
-  const witnessBlocks = useMemo(
-    () => buildWitnessBlocks(selectedTournament?.format),
-    [selectedTournament?.format]
-  );
-
-  const scoreNavigationOrder = useMemo(
-    () => buildScoreNavigationOrder(selectedTournament?.format),
-    [selectedTournament?.format]
-  );
-
-  useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ballotId = params.get("editBallotId") || "";
-
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    setEditBallotId(ballotId);
-  }, []);
-
-  useEffect(() => {
-    if (!editBallotId) {
-      return;
-    }
-
-    async function loadEditBallot() {
-      setMessage("");
-
-      const res = await fetch(`/api/ballots?id=${editBallotId}`);
-      const data = await res.json();
-
-      if (res.ok) {
-        setEditBallot(data);
-        setSelectedTournamentId(data.pairing.tournamentId);
+  const applyPairingEditor = useCallback(
+    (
+      pairing: AdminBallotPairing,
+      selectedFormat: "4v4" | "6v6",
+      ballot?: AdminEditableBallot
+    ) => {
+      const options = buildJudgeOptions(pairing);
+      setSelectedPairingId(pairing.id);
+      setMembersState({ kind: "LOADING" });
+      setScores(
+        buildScoreFields(selectedFormat, ballot?.scores)
+      );
+      setAwards(buildAwardFields(ballot?.awardNominations));
+      if (ballot) {
+        const assigned = options.some((option) => option.name === ballot.judgeName);
+        setJudgeSelection(assigned ? ballot.judgeName : manualJudgeSelection);
+        setJudgeName(ballot.judgeName);
+      } else if (options.length > 0) {
+        setJudgeSelection(options[0].name);
+        setJudgeName(options[0].name);
       } else {
-        setMessage(data.error || "Failed to load ballot for editing.");
+        setJudgeSelection(manualJudgeSelection);
+        setJudgeName("");
       }
-    }
-
-    loadEditBallot();
-  }, [editBallotId]);
-
-  useEffect(() => {
-    if (!selectedPairing) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setJudgeSelection("");
-      setJudgeName("");
-      return;
-    }
-
-    if (editBallot && editBallot.pairingId === selectedPairing.id) {
-      const matchesAssignedJudge = judgeOptions.some(
-        (option) => option.name === editBallot.judgeName
-      );
-
-      setJudgeSelection(
-        matchesAssignedJudge ? editBallot.judgeName : manualJudgeSelection
-      );
-      setJudgeName(editBallot.judgeName);
-      return;
-    }
-
-    if (judgeOptions.length > 0) {
-      setJudgeSelection(judgeOptions[0].name);
-      setJudgeName(judgeOptions[0].name);
-      return;
-    }
-
-    setJudgeSelection(manualJudgeSelection);
-    setJudgeName("");
-  }, [selectedPairing, judgeOptions, editBallot]);
+      setCorrectionReason("");
+      setDirty(false);
+      setNotice(null);
+    },
+    []
+  );
 
   useEffect(() => {
-    async function loadPairingMembers() {
-      if (!selectedPairing) {
-        setProsecutionMembers([]);
-        setDefenseMembers([]);
+    let active = true;
+    void (async () => {
+      const dashboard = await loadAdminDashboard();
+      if (!active) return;
+      if (dashboard.kind !== "AUTHORIZED") {
+        setPageState(dashboard);
         return;
       }
 
-      const [prosecutionRes, defenseRes] = await Promise.all([
-        fetch(`/api/team-members?teamId=${selectedPairing.prosecutionId}`),
-        fetch(`/api/team-members?teamId=${selectedPairing.defenseId}`),
-      ]);
-
-      const [prosecutionData, defenseData] = await Promise.all([
-        prosecutionRes.json(),
-        defenseRes.json(),
-      ]);
-
-      setProsecutionMembers(prosecutionData);
-      setDefenseMembers(defenseData);
-    }
-
-    loadPairingMembers();
-  }, [selectedPairing]);
-
-  const scoreMap = useMemo(() => {
-    return new Map(scores.map((score) => [score.key, score]));
-  }, [scores]);
-
-  const prosecutionTotal = scores
-    .filter((score) => score.side === "P")
-    .reduce((sum, score) => sum + Number(score.value || 0), 0);
-
-  const defenseTotal = scores
-    .filter((score) => score.side === "D")
-    .reduce((sum, score) => sum + Number(score.value || 0), 0);
-
-  useEffect(() => {
-    async function loadTournaments() {
-      const res = await fetch("/api/tournaments");
-      const data = await res.json();
-
-      setTournaments(data);
+      const params = new URLSearchParams(window.location.search);
+      const ballotId = params.get("editBallotId") || "";
+      if (ballotId) {
+        const ballotResult = await loadAdminEditableBallot(ballotId);
+        if (!active) return;
+        if (ballotResult.kind === "ANONYMOUS") {
+          setPageState({ kind: "ANONYMOUS" });
+          return;
+        }
+        if (ballotResult.kind === "FORBIDDEN") {
+          setPageState({ kind: "FORBIDDEN" });
+          return;
+        }
+        if (ballotResult.kind !== "SUCCESS") {
+          setPageState({ kind: "UNAVAILABLE" });
+          return;
+        }
+        if (
+          !dashboard.tournaments.some(
+            (tournament) =>
+              tournament.id === ballotResult.ballot.pairing.tournamentId
+          )
+        ) {
+          setPageState({ kind: "FORBIDDEN" });
+          return;
+        }
+        setEditBallotId(ballotId);
+        setEditBallot(ballotResult.ballot);
+        setSelectedTournamentId(ballotResult.ballot.pairing.tournamentId);
+        setPageState(dashboard);
+        return;
+      }
 
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
-      );
-
-      if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
-      }
-    }
-
-    loadTournaments();
+      const selected =
+        dashboard.tournaments.find((tournament) => tournament.id === storedId) ??
+        dashboard.tournaments[0];
+      setSelectedTournamentId(selected.id);
+      rememberTournament(selected);
+      setPageState(dashboard);
+    })();
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setPairings([]);
-      setSelectedPairingId("");
-      return;
-    }
+    if (!selectedTournamentId) return;
+    const requestId = workspaceRequestId.current + 1;
+    workspaceRequestId.current = requestId;
+    void loadAdminBallotPairings(selectedTournamentId).then((result) => {
+      if (workspaceRequestId.current !== requestId) return;
+      if (result.kind === "ANONYMOUS") {
+        setPageState({ kind: "ANONYMOUS" });
+        return;
+      }
+      if (result.kind === "FORBIDDEN") {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
+      if (result.kind !== "SUCCESS") {
+        setWorkspaceState({ kind: "UNAVAILABLE" });
+        return;
+      }
+      setWorkspaceState({ kind: "READY", pairings: result.pairings });
 
-    async function loadPairings() {
-      const res = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
-      const data = await res.json();
-
-      setPairings(data);
-      setSelectedPairingId((current) =>
-        editBallot && editBallot.pairing.tournamentId === selectedTournamentId
-          ? editBallot.pairingId
-          : current && !editBallot
-            ? current
-            : ""
-      );
-    }
-
-    loadPairings();
-  }, [selectedTournamentId, editBallot]);
+      if (
+        editBallot &&
+        editBallot.pairing.tournamentId === selectedTournamentId &&
+        !editContextApplied.current
+      ) {
+        const pairing = result.pairings.find(
+          (item) => item.id === editBallot.pairingId
+        );
+        const selectedFormat = selectedTournament
+          ? scoringFormat(selectedTournament.format)
+          : null;
+        if (!pairing || !selectedFormat) {
+          setWorkspaceState({ kind: "UNAVAILABLE" });
+          return;
+        }
+        applyPairingEditor(pairing, selectedFormat, editBallot);
+        editContextApplied.current = true;
+      }
+    });
+  }, [
+    applyPairingEditor,
+    editBallot,
+    selectedTournament,
+    selectedTournamentId,
+  ]);
 
   useEffect(() => {
-    if (editBallot && selectedPairingId === editBallot.pairingId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setScores(buildScoresForEdit(selectedTournament?.format, editBallot));
-      setAwards(buildAwardsForEdit(editBallot));
-      setEditApplied(true);
+    if (!selectedPairing) return;
+    const requestId = membersRequestId.current + 1;
+    membersRequestId.current = requestId;
+    void Promise.all([
+      loadAdminBallotTeamMembers(selectedPairing.prosecutionId),
+      loadAdminBallotTeamMembers(selectedPairing.defenseId),
+    ]).then(([prosecution, defense]) => {
+      if (membersRequestId.current !== requestId) return;
+      if (
+        prosecution.kind === "ANONYMOUS" ||
+        defense.kind === "ANONYMOUS"
+      ) {
+        setPageState({ kind: "ANONYMOUS" });
+        return;
+      }
+      if (
+        prosecution.kind === "FORBIDDEN" ||
+        defense.kind === "FORBIDDEN"
+      ) {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
+      if (prosecution.kind !== "SUCCESS" || defense.kind !== "SUCCESS") {
+        setMembersState({ kind: "UNAVAILABLE" });
+        return;
+      }
+      setMembersState({
+        kind: "READY",
+        prosecution: prosecution.members,
+        defense: defense.members,
+      });
+    });
+  }, [selectedPairing]);
+
+  useEffect(() => {
+    if (!dirty) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnBeforeUnload);
+    return () => window.removeEventListener("beforeunload", warnBeforeUnload);
+  }, [dirty]);
+
+  function resetEditor() {
+    setSelectedPairingId("");
+    setMembersState({ kind: "IDLE" });
+    setScores([]);
+    setAwards(buildAwardFields());
+    setJudgeSelection("");
+    setJudgeName("");
+    setCorrectionReason("");
+    setDirty(false);
+    setNotice(null);
+  }
+
+  function selectTournament(tournamentId: string) {
+    if (tournamentId === selectedTournamentId || editBallotId) return;
+    if (
+      dirty &&
+      !window.confirm(
+        "You have unsaved ballot changes. Discard them and open another tournament?"
+      )
+    ) {
       return;
     }
+    if (pageState.kind !== "AUTHORIZED") return;
+    const tournament = pageState.tournaments.find(
+      (item) => item.id === tournamentId
+    );
+    if (!tournament) return;
+    workspaceRequestId.current += 1;
+    membersRequestId.current += 1;
+    resetEditor();
+    setWorkspaceState({ kind: "LOADING" });
+    setSelectedTournamentId(tournament.id);
+    rememberTournament(tournament);
+  }
 
-    if (!editBallotId) {
-      setScores(buildScoreInputs(selectedTournament?.format));
+  function selectPairing(pairingId: string) {
+    if (pairingId === selectedPairingId || editBallotId) return;
+    if (
+      dirty &&
+      !window.confirm(
+        "You have unsaved ballot changes. Discard them and open another pairing?"
+      )
+    ) {
+      return;
     }
-  }, [selectedTournament?.format, editBallot, editBallotId, selectedPairingId]);
+    const pairing = pairings.find((item) => item.id === pairingId);
+    if (!pairing || !format) {
+      resetEditor();
+      return;
+    }
+    applyPairingEditor(pairing, format);
+  }
 
-  function updateScoreValue(key: string, value: string) {
-    const cleanValue = clampScore(value);
-
+  function updateScore(
+    key: string,
+    field: "value" | "comment",
+    value: string
+  ) {
     setScores((current) =>
-      current.map((score) =>
-        score.key === key ? { ...score, value: cleanValue } : score
+      current.map((item) =>
+        item.key === key ? { ...item, [field]: value } : item
       )
     );
-  }
-
-  function moveToNextScore(currentKey: string) {
-    const currentIndex = scoreNavigationOrder.indexOf(currentKey);
-
-    if (currentIndex === -1) {
-      return;
-    }
-
-    const nextKey = scoreNavigationOrder
-      .slice(currentIndex + 1)
-      .find((scoreKey) => scoreMap.has(scoreKey));
-
-    if (nextKey) {
-      focusScoreInput(nextKey);
-    } else {
-      focusScoreInput(currentKey);
-    }
-  }
-
-  function renderScoreBox(scoreKey: string) {
-    const score = scoreMap.get(scoreKey);
-
-    if (!score) return null;
-
-    return (
-      <ScoreBox
-        key={score.key}
-        score={score}
-        onChange={updateScoreValue}
-        onEnter={moveToNextScore}
-      />
-    );
-  }
-
-  function allAwardMembers() {
-    return [
-      ...prosecutionMembers.map((member) => ({
-        ...member,
-        side: "P" as const,
-        sideLabel: "P",
-      })),
-      ...defenseMembers.map((member) => ({
-        ...member,
-        side: "D" as const,
-        sideLabel: "D",
-      })),
-    ];
-  }
-
-  function selectedAwardNamesForCategory(
-    category: "attorney" | "witness",
-    currentKey: string
-  ) {
-    return new Set(
-      awards
-        .filter(
-          (award) =>
-            award.category === category &&
-            award.key !== currentKey &&
-            award.studentName
-        )
-        .map((award) => award.studentName)
-    );
-  }
-
-  function awardMemberOptions(
-    side: "" | "P" | "D",
-    category: "attorney" | "witness",
-    currentKey: string
-  ) {
-    const role = category === "attorney" ? "Attorney" : "Witness";
-
-    const members =
-      side === "P"
-        ? prosecutionMembers.map((member) => ({
-            ...member,
-            side: "P" as const,
-            sideLabel: "P",
-          }))
-        : side === "D"
-          ? defenseMembers.map((member) => ({
-              ...member,
-              side: "D" as const,
-              sideLabel: "D",
-            }))
-          : allAwardMembers();
-
-    const selectedNames = selectedAwardNamesForCategory(category, currentKey);
-
-    return members.filter((member) => {
-      return (
-        !selectedNames.has(member.name) &&
-        (member.preferredRole === role ||
-          member.preferredRole === "Both" ||
-          !member.preferredRole)
-      );
-    });
+    setDirty(true);
+    setNotice(null);
   }
 
   function updateAward(
@@ -773,564 +824,604 @@ export default function BallotsPage() {
     setAwards((current) =>
       current.map((award) => {
         if (award.key !== key) return award;
-
         if (field === "side") {
           return {
             ...award,
-            side: value as "" | "P" | "D",
+            side: value as AwardField["side"],
             studentName: "",
           };
         }
-
-        const selectedMember = allAwardMembers().find(
-          (member) => member.name === value
-        );
-
-        return {
-          ...award,
-          studentName: value,
-          side: selectedMember ? selectedMember.side : award.side,
-        };
+        const member =
+          membersState.kind === "READY"
+            ? [...membersState.prosecution, ...membersState.defense].find(
+                (item) => item.name === value
+              )
+            : undefined;
+        const side =
+          membersState.kind === "READY" && member
+            ? membersState.prosecution.some((item) => item.id === member.id)
+              ? "P"
+              : "D"
+            : award.side;
+        return { ...award, studentName: value, side };
       })
     );
+    setDirty(true);
+    setNotice(null);
   }
 
-  async function updateAllLossPenalty(checked: boolean) {
-    if (!selectedPairing) return;
-
-    setMessage("");
-
-    const res = await authenticatedMutationFetch("/api/pairings", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        id: selectedPairing.id,
-        allLossPenalty: checked,
-      }),
-    });
-
-    const data = await res.json();
-
-    if (res.ok) {
-      setPairings((current) =>
-        current.map((pairing) =>
-          pairing.id === selectedPairing.id ? { ...pairing, ...data } : pairing
-        )
-      );
-      setMessage("Updated Courtroom All Loss.");
-    } else {
-      setMessage(data.error || "Failed to update Courtroom All Loss.");
+  async function updateAllLoss(checked: boolean) {
+    if (!selectedPairing || allLossSaving) return;
+    setAllLossSaving(true);
+    setNotice(null);
+    const result = await updateAdminPairingAllLoss(selectedPairing.id, checked);
+    setAllLossSaving(false);
+    if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+      return;
     }
+    if (result.kind === "FORBIDDEN") {
+      setPageState({ kind: "FORBIDDEN" });
+      return;
+    }
+    if (result.kind !== "SUCCESS") {
+      setNotice({ kind: "ERROR", text: "Courtroom All Loss was not changed." });
+      return;
+    }
+    setWorkspaceState((current) =>
+      current.kind === "READY"
+        ? {
+            ...current,
+            pairings: current.pairings.map((pairing) =>
+              pairing.id === selectedPairing.id
+                ? {
+                    ...pairing,
+                    prosecutionAllLossPenalty: checked,
+                    defenseAllLossPenalty: checked,
+                  }
+                : pairing
+            ),
+          }
+        : current
+    );
+    setNotice({ kind: "SUCCESS", text: "Courtroom All Loss updated." });
   }
 
-  async function submitBallot(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setMessage("");
-
-    if (!selectedPairingId) {
-      setMessage("Choose a pairing first.");
-      return;
+  function ballotContent() {
+    const trimmedJudgeName = judgeName.trim();
+    if (!trimmedJudgeName) {
+      setNotice({ kind: "ERROR", text: "Enter the judge name." });
+      return null;
     }
-
-    if (!judgeName.trim()) {
-      setMessage("Enter the judge name.");
-      return;
+    if (!preview.complete) {
+      setNotice({
+        kind: "ERROR",
+        text: "Complete every score with a whole number from 0 to 10.",
+      });
+      return null;
     }
-
-    const missingScore = scores.find((score) => score.value === "");
-
-    if (missingScore) {
-      setMessage(`Missing score: ${missingScore.label}`);
-      return;
-    }
-
-    if (editBallotId && !correctionReason.trim()) {
-      setMessage("Enter a reason for this audited ballot correction.");
-      return;
-    }
-
-    const res = await authenticatedMutationFetch("/api/ballots", {
-      method: editBallotId ? "PATCH" : "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        ballotId: editBallotId || undefined,
-        expectedRevisionNumber: editBallot?.revisionNumber,
-        reason: editBallotId ? correctionReason : undefined,
-        pairingId: selectedPairingId,
-        judgeName,
-        scores: scores.map((score) => ({
-          side: score.side,
-          category: score.category,
-          slot: score.slot,
-          value: Number(score.value),
-        })),
-        awardNominations: awards
-          .filter((award) => award.studentName.trim() && award.side)
-          .map((award) => ({
-            category: award.category,
-            rank: award.rank,
-            side: award.side,
-            studentName: displayStudentName(award.studentName.trim()),
-          })),
-      }),
-    });
-
-    const data = await res.json();
-
-    if (res.ok) {
-      if (editBallotId) {
-        setMessage(
-          `Ballot updated. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
-        );
-        setEditBallot((current) =>
-          current
-            ? {
-                ...current,
-                judgeName: data.judgeName,
-                scores: data.scores,
-                awardNominations: data.awardNominations,
-                revisionNumber: data.revisionNumber,
-              }
-            : current
-        );
-        setCorrectionReason("");
-      } else {
-        setMessage(
-          `Ballot submitted. π ${data.prosecutionTotal} - Δ ${data.defenseTotal}. Margin: ${data.margin}.`
-        );
-        if (judgeOptions.length > 0) {
-          setJudgeSelection(judgeOptions[0].name);
-          setJudgeName(judgeOptions[0].name);
-        } else {
-          setJudgeSelection(manualJudgeSelection);
-          setJudgeName("");
-        }
-        setScores(buildScoreInputs(selectedTournament?.format));
-        setAwards(buildAwardInputs());
+    const awardNominations: AdminBallotAward[] = [];
+    for (const award of awards) {
+      const studentName = award.studentName.trim();
+      if (!award.side && !studentName) continue;
+      if (!award.side || !studentName) {
+        setNotice({
+          kind: "ERROR",
+          text: "Complete both the side and student for each award nomination, or clear both fields.",
+        });
+        return null;
       }
-    } else {
-      setMessage(
-        data.error === "CONCURRENT_MODIFICATION"
-          ? "This ballot changed after you opened it. Reload before correcting it."
-          : data.error || "Something went wrong"
-      );
+      awardNominations.push({
+        category: award.category,
+        rank: award.rank,
+        side: award.side,
+        studentName: displayStudentName(studentName),
+      });
     }
+    return {
+      judgeName: trimmedJudgeName,
+      scores: scores.map((field) => ({
+        side: field.side,
+        category: field.category,
+        slot: field.slot,
+        value: Number(field.value),
+        comment: field.comment.trim() || null,
+      })),
+      awardNominations,
+    };
+  }
+
+  async function submitBallot(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (submissionInFlight.current || !selectedPairing) return;
+    if (correctionLocked) {
+      setNotice({
+        kind: "ERROR",
+        text: "This ballot is reopened for its assigned Judge and cannot be corrected here.",
+      });
+      return;
+    }
+    if (editBallotId && !correctionReason.trim()) {
+      setNotice({
+        kind: "ERROR",
+        text: "Enter a reason for this audited ballot correction.",
+      });
+      return;
+    }
+    const content = ballotContent();
+    if (!content) return;
+
+    submissionInFlight.current = true;
+    setSubmitting(true);
+    setNotice(null);
+    const result = editBallotId
+      ? await correctAdminPaperBallot({
+          ballotId: editBallotId,
+          expectedRevisionNumber: editBallot?.revisionNumber ?? 0,
+          reason: correctionReason,
+          content,
+        })
+      : await createAdminPaperBallot({
+          pairingId: selectedPairing.id,
+          content,
+        });
+    submissionInFlight.current = false;
+    setSubmitting(false);
+
+    if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+      return;
+    }
+    if (result.kind === "FORBIDDEN") {
+      setPageState({ kind: "FORBIDDEN" });
+      return;
+    }
+    if (result.kind !== "SUCCESS") {
+      setNotice({ kind: "ERROR", text: mutationMessage(result) });
+      return;
+    }
+
+    const summary = `${result.prosecutionTotal}–${result.defenseTotal}, differential ${result.margin}`;
+    if (editBallotId) {
+      setEditBallot(result.ballot);
+      setCorrectionReason("");
+      setDirty(false);
+      setNotice({
+        kind: "SUCCESS",
+        text: `Ballot correction saved (${summary}).`,
+      });
+      return;
+    }
+
+    applyPairingEditor(selectedPairing, format!);
+    setNotice({
+      kind: "SUCCESS",
+      text: `Paper ballot submitted (${summary}).`,
+    });
   }
 
   return (
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-7xl space-y-8">
-        <div>
-          <Link href="/" className="text-sm text-black hover:underline">
-            ← Back
-          </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">Ballot Entry</h1>
-          <p className="mt-2 text-black">
-            {editBallotId
-              ? "Edit the selected paper ballot and update the existing record."
-              : "Enter one paper ballot at a time. The form switches between 6v6 and 4v4 based on the tournament format."}
-          </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
-        </div>
-
-        {editBallotId && (
-          <section className="rounded-2xl border border-neutral-300 bg-white p-4 text-sm text-black">
-            Editing an existing ballot.
-            {!editApplied && " Loading saved scores and awards..."}
-          </section>
-        )}
-
-        {editBallotId && (
-          <section className="rounded-2xl border border-neutral-300 bg-white p-4">
-            <label className="block text-sm font-medium text-black">
-              Correction reason
-            </label>
-            <textarea
-              className="mt-2 min-h-24 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={correctionReason}
-              onChange={(event) => setCorrectionReason(event.target.value)}
-              placeholder="Required for the permanent revision history"
-            />
-            {editBallot?.lifecycleStatus === "REOPENED" && (
-              <p className="mt-2 text-sm text-black">
-                This ballot is reopened for its assigned Judge and cannot be
-                corrected through the ADMIN paper-entry form.
-              </p>
-            )}
-          </section>
-        )}
-
-        <section className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3">
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Tournament
-            </label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={selectedTournamentId}
-              onChange={(e) => {
-                setEditBallotId("");
-                setEditBallot(null);
-                setEditApplied(false);
-                setSelectedTournamentId(e.target.value);
-                setSelectedPairingId("");
-              }}
+    <TournamentOperationsShell navigation={navigation}>
+      {pageState.kind !== "AUTHORIZED" || !selectedTournament ? (
+        <AccessState state={pageState} />
+      ) : (
+        <div className="py-8 sm:py-10">
+          <section>
+            <Link
+              href="/admin"
+              className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
             >
-              <option value="">Please Select</option>
-              {tournaments.map((tournament) => (
-                <option key={tournament.id} value={tournament.id}>
-                  {tournament.name} · {tournament.format}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Pairing
-            </label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={selectedPairingId}
-              onChange={(e) => setSelectedPairingId(e.target.value)}
-              disabled={Boolean(editBallotId)}
-            >
-              <option value="">Please Select</option>
-              {pairings.map((pairing) => (
-                <option key={pairing.id} value={pairing.id}>
-                  Round {pairing.roundNumber} · Room {pairing.room || "—"} · π
-                  Team {pairing.prosecutionTeam?.teamNumber || "?"} vs Δ Team{" "}
-                  {pairing.defenseTeam?.teamNumber || "?"}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Judge Name
-            </label>
-            {!selectedPairing && (
-              <input
-                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                value=""
-                disabled
-                placeholder="Select a pairing first"
-              />
-            )}
-
-            {selectedPairing && judgeOptions.length > 0 && (
-              <>
-                <select
-                  className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                  value={judgeSelection}
-                  onChange={(e) => {
-                    const value = e.target.value;
-
-                    setJudgeSelection(value);
-
-                    if (value === manualJudgeSelection) {
-                      setJudgeName("");
-                    } else {
-                      setJudgeName(value);
-                    }
-                  }}
-                >
-                  {judgeOptions.map((option) => (
-                    <option
-                      key={`${option.role}-${option.name}`}
-                      value={option.name}
-                    >
-                      {option.label}
-                    </option>
-                  ))}
-                  <option value={manualJudgeSelection}>
-                    Other / Manual Entry
-                  </option>
-                </select>
-
-                {judgeSelection === manualJudgeSelection && (
-                  <input
-                    className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                    value={judgeName}
-                    onChange={(e) => setJudgeName(e.target.value)}
-                    placeholder="Judge name on paper ballot"
-                  />
-                )}
-              </>
-            )}
-
-            {selectedPairing && judgeOptions.length === 0 && (
-              <>
-                <input
-                  className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                  value={judgeName}
-                  onChange={(e) => setJudgeName(e.target.value)}
-                  placeholder="Judge name on paper ballot"
-                />
-                <p className="mt-2 text-sm text-black">
-                  No judges assigned for this pairing. Add judges in Courtroom
-                  Schedule or enter manually.
-                </p>
-              </>
-            )}
-          </div>
-        </section>
-
-        {selectedPairing && (
-          <section className="rounded-2xl border border-neutral-300 bg-white p-4 text-sm text-black">
-            <label className="flex items-center gap-2 font-medium">
-              <input
-                type="checkbox"
-                className="h-4 w-4 accent-black"
-                checked={
-                  selectedPairing.prosecutionAllLossPenalty ||
-                  selectedPairing.defenseAllLossPenalty
-                }
-                onChange={(e) => updateAllLossPenalty(e.target.checked)}
-              />
-              <span>Courtroom All Loss</span>
-            </label>
-            <p className="mt-2 text-black">
-              Applies to both teams in this courtroom. Scores and PD still
-              count; each team loses 1 tournament ballot win in standings.
+              ← Admin dashboard
+            </Link>
+            <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
+              Ballot Entry
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
+              Record one submitted paper ballot at a time, exactly as scored by
+              the named judge.
             </p>
           </section>
-        )}
 
-        <form onSubmit={submitBallot} className="space-y-6">
-          <section className="grid gap-6 lg:grid-cols-2">
-            <div className="rounded-2xl border border-neutral-300 bg-white p-6">
-              <div className="mb-5 border-b border-neutral-300 pb-4 text-center">
-                <h2 className="text-xl font-semibold text-black">
-                  Plaintiff / Prosecution
-                </h2>
-                <p className="mt-2 text-sm text-black">
-                  π Team {selectedPairing?.prosecutionTeam?.teamNumber || "?"}
-                  {selectedPairing?.prosecutionTeam?.name
-                    ? ` · ${selectedPairing.prosecutionTeam.name}`
-                    : ""}
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                {renderScoreBox("P-opening")}
-
-                {witnessBlocks
-                  .filter((block) => block.side === "P")
-                  .map((block) => (
-                    <div
-                      key={block.title}
-                      className="rounded-2xl border border-neutral-300 bg-neutral-50 p-4"
-                    >
-                      <h3 className="mb-4 text-center font-semibold text-black">
-                        {block.title}
-                      </h3>
-
-                      <div className="grid gap-4 md:grid-cols-2">
-                        {renderScoreBox(block.directAttorneyKey)}
-                        {renderScoreBox(block.directWitnessKey)}
-                        {renderScoreBox(block.crossingAttorneyKey)}
-                        {renderScoreBox(block.crossWitnessKey)}
-                      </div>
-                    </div>
-                  ))}
-
-                {renderScoreBox("P-closing")}
-              </div>
-
-              <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-right">
-                <p className="text-sm text-black">π Total</p>
-                <p className="text-3xl font-semibold text-black">
-                  {prosecutionTotal}
-                </p>
-              </div>
+          <section className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_8rem_8rem] sm:items-end">
+            <div>
+              <p className="text-neutral-600">Tournament</p>
+              {pageState.tournaments.length > 1 && !editBallotId ? (
+                <label className="mt-1 block font-semibold">
+                  <span className="sr-only">Selected tournament</span>
+                  <select
+                    value={selectedTournament.id}
+                    onChange={(event) => selectTournament(event.target.value)}
+                    className="w-full max-w-md rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    {pageState.tournaments.map((tournament) => (
+                      <option key={tournament.id} value={tournament.id}>
+                        {tournament.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <p className="mt-1 font-semibold">{selectedTournament.name}</p>
+              )}
             </div>
-
-            <div className="rounded-2xl border border-neutral-300 bg-white p-6">
-              <div className="mb-5 border-b border-neutral-300 pb-4 text-center">
-                <h2 className="text-xl font-semibold text-black">Defense</h2>
-                <p className="mt-2 text-sm text-black">
-                  Δ Team {selectedPairing?.defenseTeam?.teamNumber || "?"}
-                  {selectedPairing?.defenseTeam?.name
-                    ? ` · ${selectedPairing.defenseTeam.name}`
-                    : ""}
-                </p>
-              </div>
-
-              <div className="space-y-4">
-                {renderScoreBox("D-opening")}
-
-                {witnessBlocks
-                  .filter((block) => block.side === "D")
-                  .map((block) => (
-                    <div
-                      key={block.title}
-                      className="rounded-2xl border border-neutral-300 bg-neutral-50 p-4"
-                    >
-                      <h3 className="mb-4 text-center font-semibold text-black">
-                        {block.title}
-                      </h3>
-
-                      <div className="grid gap-4 md:grid-cols-2">
-                        {renderScoreBox(block.directAttorneyKey)}
-                        {renderScoreBox(block.directWitnessKey)}
-                        {renderScoreBox(block.crossingAttorneyKey)}
-                        {renderScoreBox(block.crossWitnessKey)}
-                      </div>
-                    </div>
-                  ))}
-
-                {renderScoreBox("D-closing")}
-              </div>
-
-              <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-right">
-                <p className="text-sm text-black">Δ Total</p>
-                <p className="text-3xl font-semibold text-black">
-                  {defenseTotal}
-                </p>
-              </div>
+            <div>
+              <p className="text-neutral-600">Format</p>
+              <p className="mt-1 font-semibold">{selectedTournament.format}</p>
+            </div>
+            <div>
+              <p className="text-neutral-600">Rounds</p>
+              <p className="mt-1 font-semibold">{selectedTournament.rounds}</p>
             </div>
           </section>
 
-          <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-            <div className="mb-5 border-b border-neutral-300 pb-4">
-              <h2 className="text-xl font-semibold text-black">
-                Individual Awards
+          <section aria-labelledby="pairing-context-heading" className="mt-8">
+            <div className="max-w-2xl">
+              <h2 id="pairing-context-heading" className="text-2xl font-semibold">
+                Pairing context
               </h2>
-              <p className="mt-2 text-sm text-black">
-                Enter the OA / OW section from the bottom of the paper ballot.
-                Rank 1/2/3/4 gives 4/3/2/1 points; winning side bonus is added
-                automatically. Tied ballots receive no winner-side bonus.
+              <p className="mt-2 text-sm leading-6 text-neutral-600">
+                Select the exact round and courtroom before entering the paper
+                ballot.
               </p>
             </div>
 
-            <div className="grid gap-6 lg:grid-cols-2">
-              {(["attorney", "witness"] as const).map((category) => (
-                <div
-                  key={category}
-                  className="rounded-2xl border border-neutral-300 bg-neutral-50 p-4"
-                >
-                  <h3 className="text-center text-lg font-semibold text-black">
-                    {category === "attorney"
-                      ? "Outstanding Attorneys"
-                      : "Outstanding Witnesses"}
-                  </h3>
-
-                  <div className="mt-4 space-y-3">
-                    {awards
-                      .filter((award) => award.category === category)
-                      .map((award) => {
-                        const memberOptions = awardMemberOptions(
-                          award.side,
-                          award.category,
-                          award.key
-                        );
-                        const hasSelectedMember = memberOptions.some(
-                          (member) => member.name === award.studentName
-                        );
-
-                        return (
-                          <div
-                            key={award.key}
-                            className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-3 md:grid-cols-[5rem_7rem_1fr]"
-                          >
-                            <div className="text-sm font-semibold text-black">
-                              Rank {award.rank}
-                            </div>
-
-                            <select
-                              className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-                              value={award.side}
-                              onChange={(e) =>
-                                updateAward(award.key, "side", e.target.value)
-                              }
-                            >
-                              <option value="">--</option>
-                              <option value="P">P</option>
-                              <option value="D">D</option>
-                            </select>
-
-                            <select
-                              className="rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-                              value={award.studentName}
-                              onChange={(e) =>
-                                updateAward(
-                                  award.key,
-                                  "studentName",
-                                  e.target.value
-                                )
-                              }
-                            >
-                              <option value="">Please Select</option>
-                              {award.studentName && !hasSelectedMember && (
-                                <option value={award.studentName}>
-                                  {displayStudentName(award.studentName)}
-                                </option>
-                              )}
-                              {memberOptions.map((member) => (
-                                <option
-                                  key={`${award.key}-${member.id}`}
-                                  value={member.name}
-                                >
-                                  {displayStudentName(member.name)} · {member.sideLabel}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        );
-                      })}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-            <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-              <div className="text-sm text-black">
-                Current result:{" "}
-                {prosecutionTotal === defenseTotal
-                  ? "Tie"
-                  : prosecutionTotal > defenseTotal
-                    ? "π leads"
-                    : "Δ leads"}{" "}
-                · Margin {Math.abs(prosecutionTotal - defenseTotal)}
-              </div>
-
-              <button
-                disabled={editBallot?.lifecycleStatus === "REOPENED"}
-                className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
+            {workspaceState.kind === "LOADING" ||
+            workspaceState.kind === "IDLE" ? (
+              <div
+                className="mt-5 border-y border-neutral-300 py-10 text-center"
+                role="status"
               >
-                {editBallotId ? "Update Ballot" : "Save Paper Ballot"}
-              </button>
-            </div>
+                <p className="text-sm font-medium">Loading pairings...</p>
+              </div>
+            ) : null}
 
-            {message && (
-              <p className="mt-4 text-sm text-black">
-                {message}
-                {editBallotId && message.startsWith("Ballot updated.") && (
-                  <>
-                    {" "}
-                    <a href="/ballot-review" className="underline">
-                      Back to Ballot Review
-                    </a>
-                  </>
-                )}
-              </p>
-            )}
+            {workspaceState.kind === "UNAVAILABLE" ? (
+              <div className="mt-5 border-y border-neutral-300 py-10 text-center">
+                <h3 className="font-semibold">Pairings unavailable</h3>
+                <p className="mt-2 text-sm text-neutral-600">
+                  TrialTab could not load this tournament’s pairing context.
+                </p>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "READY" && pairings.length === 0 ? (
+              <div className="mt-5 border-y border-neutral-300 py-12 text-center">
+                <h3 className="text-lg font-semibold">No pairings available</h3>
+                <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-neutral-600">
+                  Create a pairing before recording a paper ballot for this
+                  tournament.
+                </p>
+                <Link
+                  href="/pairings"
+                  className="mt-5 inline-flex rounded-md border border-black px-4 py-2.5 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+                >
+                  Manage pairings
+                </Link>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "READY" && pairings.length > 0 ? (
+              <div className="mt-5 max-w-3xl">
+                <label
+                  className="block text-sm font-medium"
+                  htmlFor="pairing-select"
+                >
+                  Pairing
+                </label>
+                <select
+                  id="pairing-select"
+                  aria-label="Selected pairing"
+                  value={selectedPairingId}
+                  disabled={Boolean(editBallotId)}
+                  onChange={(event) => selectPairing(event.target.value)}
+                  className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                >
+                  <option value="">Select a pairing</option>
+                  {pairings.map((pairing) => (
+                    <option key={pairing.id} value={pairing.id}>
+                      Round {pairing.roundNumber} · {pairing.room || "Room not assigned"} · P Team {pairing.prosecutionTeam.teamNumber} vs D Team {pairing.defenseTeam.teamNumber}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : null}
           </section>
-        </form>
-      </div>
-    </main>
+
+          {!selectedPairing &&
+          workspaceState.kind === "READY" &&
+          pairings.length > 0 ? (
+            <section className="mt-8 border-y border-neutral-300 py-12 text-center">
+              <h2 className="text-lg font-semibold">Choose a pairing to begin</h2>
+              <p className="mx-auto mt-2 max-w-lg text-sm leading-6 text-neutral-600">
+                The scoring form remains closed until its tournament, round,
+                teams, and room are known.
+              </p>
+            </section>
+          ) : null}
+
+          {selectedPairing && format ? (
+            <>
+              <section className="mt-8 grid gap-5 border-y border-neutral-300 py-5 text-sm sm:grid-cols-2 lg:grid-cols-[7rem_minmax(0,1fr)_minmax(0,1fr)_12rem]">
+                <div>
+                  <p className="text-neutral-600">Round</p>
+                  <p className="mt-1 font-semibold">
+                    {selectedPairing.roundNumber}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-neutral-600">P Team</p>
+                  <p className="mt-1 font-semibold">
+                    {teamLabel(selectedPairing.prosecutionTeam)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-neutral-600">D Team</p>
+                  <p className="mt-1 font-semibold">
+                    {teamLabel(selectedPairing.defenseTeam)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-neutral-600">Room</p>
+                  <p className="mt-1 font-semibold">
+                    {selectedPairing.room || "Not assigned"}
+                  </p>
+                </div>
+              </section>
+
+              {editBallotId ? (
+                <div className="mt-6 border-l-4 border-[#0727bd] pl-4 text-sm leading-6">
+                  <p className="font-semibold">Audited ballot correction</p>
+                  <p className="text-neutral-600">
+                    Revision {editBallot?.revisionNumber ?? "—"} remains in the
+                    permanent history. A correction reason is required.
+                  </p>
+                </div>
+              ) : null}
+
+              <form onSubmit={submitBallot} className="mt-8 space-y-10">
+                <section aria-labelledby="ballot-details-heading">
+                  <h2
+                    id="ballot-details-heading"
+                    className="text-2xl font-semibold"
+                  >
+                    Ballot details
+                  </h2>
+                  <div className="mt-5 grid gap-x-10 gap-y-5 border-y border-neutral-300 py-5 lg:grid-cols-2">
+                    <div>
+                      <label
+                        htmlFor="judge-name"
+                        className="block text-sm font-medium"
+                      >
+                        Judge name on paper ballot
+                      </label>
+                      {judgeOptions.length > 0 ? (
+                        <>
+                          <select
+                            id="judge-name"
+                            value={judgeSelection}
+                            disabled={correctionLocked}
+                            onChange={(event) => {
+                              const value = event.target.value;
+                              setJudgeSelection(value);
+                              setJudgeName(
+                                value === manualJudgeSelection ? "" : value
+                              );
+                              setDirty(true);
+                              setNotice(null);
+                            }}
+                            className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                          >
+                            {judgeOptions.map((option) => (
+                              <option
+                                key={`${option.role}-${option.name}`}
+                                value={option.name}
+                              >
+                                {option.label}
+                              </option>
+                            ))}
+                            <option value={manualJudgeSelection}>
+                              Other / manual entry
+                            </option>
+                          </select>
+                          {judgeSelection === manualJudgeSelection ? (
+                            <input
+                              aria-label="Manual judge name"
+                              value={judgeName}
+                              disabled={correctionLocked}
+                              onChange={(event) => {
+                                setJudgeName(event.target.value);
+                                setDirty(true);
+                                setNotice(null);
+                              }}
+                              placeholder="Enter the name exactly as written"
+                              className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                            />
+                          ) : null}
+                        </>
+                      ) : (
+                        <>
+                          <input
+                            id="judge-name"
+                            value={judgeName}
+                            disabled={correctionLocked}
+                            onChange={(event) => {
+                              setJudgeName(event.target.value);
+                              setDirty(true);
+                              setNotice(null);
+                            }}
+                            placeholder="Enter the name exactly as written"
+                            className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                          />
+                          <p className="mt-2 text-xs leading-5 text-neutral-600">
+                            No display names are assigned to this pairing. This
+                            field records paper-ballot metadata only.
+                          </p>
+                        </>
+                      )}
+                    </div>
+
+                    <div>
+                      <label className="flex min-h-11 items-center gap-3 text-sm font-medium">
+                        <input
+                          type="checkbox"
+                          checked={
+                            selectedPairing.prosecutionAllLossPenalty ||
+                            selectedPairing.defenseAllLossPenalty
+                          }
+                          disabled={allLossSaving}
+                          onChange={(event) =>
+                            void updateAllLoss(event.target.checked)
+                          }
+                          className="h-4 w-4 accent-[#0727bd]"
+                        />
+                        Courtroom All Loss
+                      </label>
+                      <p className="text-xs leading-5 text-neutral-600">
+                        Applies to both teams in this courtroom. Scores and point
+                        differential still count; each team loses one tournament
+                        ballot win in standings.
+                      </p>
+                    </div>
+                  </div>
+                </section>
+
+                {editBallotId ? (
+                  <section aria-labelledby="correction-reason-heading">
+                    <h2
+                      id="correction-reason-heading"
+                      className="text-xl font-semibold"
+                    >
+                      Correction reason
+                    </h2>
+                    <textarea
+                      value={correctionReason}
+                      disabled={correctionLocked}
+                      onChange={(event) => {
+                        setCorrectionReason(event.target.value);
+                        setDirty(true);
+                        setNotice(null);
+                      }}
+                      aria-label="Correction reason"
+                      placeholder="Required for the permanent revision history"
+                      className="mt-3 min-h-24 w-full rounded-md border border-neutral-400 bg-white px-3 py-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100"
+                    />
+                    {correctionLocked ? (
+                      <p className="mt-3 border-l-4 border-red-700 pl-4 text-sm text-red-800">
+                        This ballot is reopened for its assigned Judge and cannot
+                        be corrected through ADMIN paper entry.
+                      </p>
+                    ) : null}
+                  </section>
+                ) : null}
+
+                <section aria-labelledby="scoring-heading">
+                  <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+                    <div>
+                      <h2 id="scoring-heading" className="text-2xl font-semibold">
+                        Scoring
+                      </h2>
+                      <p className="mt-2 text-sm text-neutral-600">
+                        Enter every score as a whole number from 0 to 10.
+                      </p>
+                    </div>
+                    <p className="text-sm text-neutral-600">
+                      {scores.filter((field) => field.value !== "").length} of {scores.length} scores entered
+                    </p>
+                  </div>
+                  <div className="mt-6 grid gap-x-12 gap-y-8 lg:grid-cols-2">
+                    <TeamScoreSheet
+                      side="P"
+                      pairing={selectedPairing}
+                      format={format}
+                      fields={scores}
+                      total={preview.prosecutionTotal}
+                      disabled={Boolean(correctionLocked)}
+                      onChange={updateScore}
+                    />
+                    <TeamScoreSheet
+                      side="D"
+                      pairing={selectedPairing}
+                      format={format}
+                      fields={scores}
+                      total={preview.defenseTotal}
+                      disabled={Boolean(correctionLocked)}
+                      onChange={updateScore}
+                    />
+                  </div>
+                </section>
+
+                <AwardSection
+                  awards={awards}
+                  members={membersState}
+                  disabled={Boolean(correctionLocked)}
+                  onChange={updateAward}
+                />
+
+                <section className="sticky bottom-0 z-10 border-y border-neutral-300 bg-white/95 py-4 backdrop-blur-sm supports-[backdrop-filter]:bg-white/90">
+                  <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                    <div>
+                      <p className="text-sm font-semibold">
+                        P {preview.prosecutionTotal} · D {preview.defenseTotal}
+                      </p>
+                      <p className="mt-1 text-sm text-neutral-600">
+                        {resultLabel(preview)} · Differential {preview.differential}
+                      </p>
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={submitting || Boolean(correctionLocked)}
+                      className="min-h-11 rounded-md bg-[#0727bd] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#061f92] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {submitting
+                        ? editBallotId
+                          ? "Saving correction..."
+                          : "Submitting..."
+                        : editBallotId
+                          ? "Save audited correction"
+                          : "Submit paper ballot"}
+                    </button>
+                  </div>
+                  <div aria-live="polite" className={notice ? "pt-3" : "h-0"}>
+                    {notice ? (
+                      <p
+                        className={`text-sm font-medium ${
+                          notice.kind === "SUCCESS"
+                            ? "text-[#0727bd]"
+                            : "text-red-700"
+                        }`}
+                      >
+                        {notice.text}
+                        {editBallotId && notice.kind === "SUCCESS" ? (
+                          <>
+                            {" "}
+                            <Link
+                              href="/ballot-review"
+                              className="underline underline-offset-4"
+                            >
+                              Back to Ballot Review
+                            </Link>
+                          </>
+                        ) : null}
+                      </p>
+                    ) : null}
+                  </div>
+                </section>
+              </form>
+            </>
+          ) : null}
+
+          {selectedPairing && !format ? (
+            <section className="mt-8 border-y border-neutral-300 py-12 text-center">
+              <h2 className="text-lg font-semibold">
+                Unsupported scoring format
+              </h2>
+              <p className="mt-2 text-sm text-neutral-600">
+                TrialTab cannot safely build a ballot for this tournament format.
+              </p>
+            </section>
+          ) : null}
+        </div>
+      )}
+    </TournamentOperationsShell>
   );
 }

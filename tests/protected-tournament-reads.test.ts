@@ -342,8 +342,8 @@ test("ADMIN reads are tournament-scoped and return only current UI fields", () =
     assert.equal(ballotDetail.revisionNumber, 0);
     assert.deepEqual(ballotDetail.revisionHistory, []);
     assert.equal(
-      "comment" in (ballotDetail.scores as Array<Record<string, unknown>>)[0],
-      false
+      (ballotDetail.scores as Array<Record<string, unknown>>)[0].comment,
+      "private score note"
     );
     assert.deepEqual(ballotDetail.pairing, { tournamentId: "tournament-a" });
 

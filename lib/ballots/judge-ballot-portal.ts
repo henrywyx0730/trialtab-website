@@ -64,6 +64,7 @@ export type ScoreField = Readonly<{
   slot: number | null;
   label: string;
   value: string;
+  comment: string;
 }>;
 
 export type AwardField = Readonly<{
@@ -80,6 +81,7 @@ export type JudgeBallotContent = Readonly<{
     category: string;
     slot: number | null;
     value: number;
+    comment: string | null;
   }>[];
   awardNominations: readonly SavedAwardNomination[];
   generalComments: string | null;
@@ -315,10 +317,10 @@ export function buildScoreFields(
   const values = new Map(
     savedScores.map((score) => [
       fieldKey(score.side, score.category, score.slot),
-      String(score.value),
+      { value: String(score.value), comment: score.comment ?? "" },
     ])
   );
-  const fields: Omit<ScoreField, "key" | "value">[] = [
+  const fields: Omit<ScoreField, "key" | "value" | "comment">[] = [
     { side: "P", category: "opening", slot: null, label: "Opening Statement" },
     { side: "D", category: "opening", slot: null, label: "Opening Statement" },
   ];
@@ -338,7 +340,13 @@ export function buildScoreFields(
   );
   return fields.map((field) => {
     const key = fieldKey(field.side, field.category, field.slot);
-    return { ...field, key, value: values.get(key) ?? "" };
+    const saved = values.get(key);
+    return {
+      ...field,
+      key,
+      value: saved?.value ?? "",
+      comment: saved?.comment ?? "",
+    };
   });
 }
 
@@ -429,6 +437,7 @@ export function createJudgeBallotContent(input: Readonly<{
       category: field.category,
       slot: field.slot,
       value,
+      comment: field.comment.trim() || null,
     });
   }
   const awardNominations: SavedAwardNomination[] = [];

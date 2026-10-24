@@ -19,6 +19,7 @@ type ScoreRow = Readonly<{
   category: string;
   slot: number | null;
   value: number;
+  comment: string | null;
 }>;
 type JudgeBallotResponse = Readonly<{
   ballot: (BallotRow & { scores: ScoreRow[] }) | null;
@@ -201,12 +202,27 @@ test.describe.configure({ mode: "serial" });
 test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
   browser,
 }) => {
+  const standingsBeforeDraft = await standingsFor(browser);
+  const prosecutionWinsBeforeDraft = rawWins(
+    standingsBeforeDraft,
+    state.teams.prosecution.id,
+  );
+  const defenseWinsBeforeDraft = rawWins(
+    standingsBeforeDraft,
+    state.teams.defense.id,
+  );
   const context = await authenticatedContext(browser, state.users.judgeA.token);
   try {
     const page = await context.newPage();
     await openAssignedBallot(page);
     await expect(page.locator("form").getByText("Not started")).toBeVisible();
     await fillScores(page, 9);
+    await expect(page.locator("textarea[data-score-comment-key]")).toHaveCount(
+      20
+    );
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Judge A opening feedback");
     await expect(page.getByText("Prosecution wins")).toBeVisible();
     await expect(page.getByText(/P 81 · D 80 · Differential 1/)).toBeVisible();
 
@@ -222,14 +238,29 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
     expect(draft.lifecycleStatus).toBe("DRAFT");
     expect(draft.submitted).toBe(false);
     expect(draftScores).toHaveLength(20);
+    expect(
+      draftScores.find(
+        (score) =>
+          score.side === "P" &&
+          score.category === "opening" &&
+          score.slot === null
+      )?.comment
+    ).toBe("Judge A opening feedback");
 
     const draftStandings = await standingsFor(browser);
-    expect(rawWins(draftStandings, state.teams.prosecution.id)).toBe(0);
-    expect(rawWins(draftStandings, state.teams.defense.id)).toBe(0);
+    expect(rawWins(draftStandings, state.teams.prosecution.id)).toBe(
+      prosecutionWinsBeforeDraft,
+    );
+    expect(rawWins(draftStandings, state.teams.defense.id)).toBe(
+      defenseWinsBeforeDraft,
+    );
 
     await page.reload();
     await openAssignedBallot(page);
     await expect(page.locator('input[type="number"]').first()).toHaveValue("9");
+    await expect(
+      page.getByLabel("Prosecution Opening Statement comments")
+    ).toHaveValue("Judge A opening feedback");
     await expect(page.getByText(/P 81 · D 80 · Differential 1/)).toBeVisible();
 
     const stale = await browserMutation(page, "/api/judge/ballots", "PATCH", {
@@ -267,11 +298,23 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
 test("scoring Judge owns a separate tied Ballot with equal ranking weight", async ({
   browser,
 }) => {
+  const standingsBeforeSubmission = await standingsFor(browser);
+  const prosecutionWinsBeforeSubmission = rawWins(
+    standingsBeforeSubmission,
+    state.teams.prosecution.id,
+  );
+  const defenseWinsBeforeSubmission = rawWins(
+    standingsBeforeSubmission,
+    state.teams.defense.id,
+  );
   const context = await authenticatedContext(browser, state.users.judgeB.token);
   try {
     const page = await context.newPage();
     await openAssignedBallot(page);
     await fillScores(page, 8);
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Judge B independent opening feedback");
     await expect(page.getByText("Tie · 0.5 ballot wins each")).toBeVisible();
     await expect(page.getByText(/P 80 · D 80 · Differential 0/)).toBeVisible();
     await page.getByRole("button", { name: "Save Draft" }).click();
@@ -287,14 +330,26 @@ test("scoring Judge owns a separate tied Ballot with equal ranking weight", asyn
     expect(ballot.prosecutionTotal).toBe(80);
     expect(ballot.defenseTotal).toBe(80);
     expect(ballot.winnerTeamId).toBeNull();
+    expect(
+      ballot.scores.find(
+        (score) =>
+          score.side === "P" &&
+          score.category === "opening" &&
+          score.slot === null
+      )?.comment
+    ).toBe("Judge B independent opening feedback");
     await assertRevisionHistory(browser, judgeBBallotId, [
       "DRAFT_SAVED",
       "SUBMITTED",
     ]);
 
     const standings = await standingsFor(browser);
-    expect(rawWins(standings, state.teams.prosecution.id)).toBe(1.5);
-    expect(rawWins(standings, state.teams.defense.id)).toBe(0.5);
+    expect(rawWins(standings, state.teams.prosecution.id)).toBe(
+      prosecutionWinsBeforeSubmission + 0.5,
+    );
+    expect(rawWins(standings, state.teams.defense.id)).toBe(
+      defenseWinsBeforeSubmission + 0.5,
+    );
   } finally {
     await context.close();
   }
@@ -303,6 +358,15 @@ test("scoring Judge owns a separate tied Ballot with equal ranking weight", asyn
 test("ADMIN reopens one Ballot and its Judge resubmits without changing the other", async ({
   browser,
 }) => {
+  const standingsBeforeReopen = await standingsFor(browser);
+  const prosecutionWinsBeforeReopen = rawWins(
+    standingsBeforeReopen,
+    state.teams.prosecution.id,
+  );
+  const defenseWinsBeforeReopen = rawWins(
+    standingsBeforeReopen,
+    state.teams.defense.id,
+  );
   const adminContext = await authenticatedContext(browser, state.users.admin.token);
   try {
     const page = await adminContext.newPage();
@@ -355,15 +419,25 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
   await untouchedContext.close();
 
   const reopenedStandings = await standingsFor(browser);
-  expect(rawWins(reopenedStandings, state.teams.prosecution.id)).toBe(0.5);
-  expect(rawWins(reopenedStandings, state.teams.defense.id)).toBe(0.5);
+  expect(rawWins(reopenedStandings, state.teams.prosecution.id)).toBe(
+    prosecutionWinsBeforeReopen - 1,
+  );
+  expect(rawWins(reopenedStandings, state.teams.defense.id)).toBe(
+    defenseWinsBeforeReopen,
+  );
 
   const judgeContext = await authenticatedContext(browser, state.users.judgeA.token);
   try {
     const page = await judgeContext.newPage();
     await openAssignedBallot(page);
     await expect(page.getByText("This Ballot was reopened by an administrator.")).toBeVisible();
+    await expect(
+      page.getByLabel("Prosecution Opening Statement comments")
+    ).toHaveValue("Judge A opening feedback");
     await page.locator('input[type="number"]').first().fill("10");
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Judge A revised opening feedback");
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText("Draft saved.")).toBeVisible();
     await submitVisibleBallot(page);
@@ -387,9 +461,25 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
   expect(resubmitted.lifecycleStatus).toBe("SUBMITTED");
   expect(resubmitted.prosecutionTotal).toBe(82);
   expect(resubmitted.defenseTotal).toBe(80);
+  expect(
+    resubmitted.scores.find(
+      (score) =>
+        score.side === "P" &&
+        score.category === "opening" &&
+        score.slot === null
+    )?.comment
+  ).toBe("Judge A revised opening feedback");
   expect(stillUntouched.lifecycleStatus).toBe("SUBMITTED");
   expect(stillUntouched.prosecutionTotal).toBe(80);
   expect(stillUntouched.defenseTotal).toBe(80);
+  expect(
+    stillUntouched.scores.find(
+      (score) =>
+        score.side === "P" &&
+        score.category === "opening" &&
+        score.slot === null
+    )?.comment
+  ).toBe("Judge B independent opening feedback");
   await finalAContext.close();
   await finalBContext.close();
   await assertRevisionHistory(browser, judgeABallotId, [
@@ -405,8 +495,12 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
   ]);
 
   const finalStandings = await standingsFor(browser);
-  expect(rawWins(finalStandings, state.teams.prosecution.id)).toBe(1.5);
-  expect(rawWins(finalStandings, state.teams.defense.id)).toBe(0.5);
+  expect(rawWins(finalStandings, state.teams.prosecution.id)).toBe(
+    prosecutionWinsBeforeReopen,
+  );
+  expect(rawWins(finalStandings, state.teams.defense.id)).toBe(
+    defenseWinsBeforeReopen,
+  );
 
   const judgeBContext = await authenticatedContext(browser, state.users.judgeB.token);
   try {
@@ -476,10 +570,13 @@ test("6v6 scoring and award nominations persist through the real Judge API", asy
     ).toBeVisible();
 
     const scoreInputs = page.locator('input[type="number"]');
+    const commentInputs = page.locator("textarea[data-score-comment-key]");
     await expect(scoreInputs).toHaveCount(28);
+    await expect(commentInputs).toHaveCount(28);
     for (let index = 0; index < 28; index += 1) {
       await scoreInputs.nth(index).fill("8");
     }
+    await commentInputs.nth(27).fill("Clear closing comparison");
     await expect(page.getByText(/P 112 · D 112 · Differential 0/)).toBeVisible();
     await expect(page.getByText("Tie · 0.5 ballot wins each")).toBeVisible();
     await page.getByLabel("attorney rank 1 side").selectOption("P");
@@ -496,6 +593,14 @@ test("6v6 scoring and award nominations persist through the real Judge API", asy
     expect(saved.ballot?.prosecutionTotal).toBe(112);
     expect(saved.ballot?.defenseTotal).toBe(112);
     expect(saved.ballot?.winnerTeamId).toBeNull();
+    expect(
+      saved.ballot?.scores.find(
+        (score) =>
+          score.side === "D" &&
+          score.category === "closing" &&
+          score.slot === null
+      )?.comment
+    ).toBe("Clear closing comparison");
     const response = await browserGet(
       page,
       `/api/judge/ballots?pairingId=${encodeURIComponent(state.sixBySix.pairing.id)}`

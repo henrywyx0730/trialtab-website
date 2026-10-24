@@ -267,13 +267,19 @@ export default function JudgePortal() {
     applyEditor(entry, selectedTournament);
   }
 
-  function updateScore(key: string, value: string) {
-    if (value !== "") {
+  function updateScore(
+    key: string,
+    field: "value" | "comment",
+    value: string
+  ) {
+    if (field === "value" && value !== "") {
       const number = Number(value);
       if (!Number.isInteger(number) || number < 0 || number > 10) return;
     }
     setScoreFields((current) =>
-      current.map((field) => (field.key === key ? { ...field, value } : field))
+      current.map((item) =>
+        item.key === key ? { ...item, [field]: value } : item
+      )
     );
   }
 
@@ -792,7 +798,7 @@ function TeamScoreSheet(props: Readonly<{
   fields: readonly ScoreField[];
   total: number;
   disabled: boolean;
-  onChange: (key: string, value: string) => void;
+  onChange: (key: string, field: "value" | "comment", value: string) => void;
 }>) {
   const team =
     props.side === "P"
@@ -844,6 +850,7 @@ function TeamScoreSheet(props: Readonly<{
                       <ScoreInput
                         key={field.key}
                         field={field}
+                        witnessSide={props.side}
                         disabled={props.disabled}
                         onChange={props.onChange}
                       />
@@ -872,13 +879,22 @@ function TeamScoreSheet(props: Readonly<{
 
 function ScoreInput(props: Readonly<{
   field: ScoreField;
+  witnessSide?: "P" | "D";
   disabled: boolean;
-  onChange: (key: string, value: string) => void;
+  onChange: (key: string, field: "value" | "comment", value: string) => void;
 }>) {
+  const side = props.field.side === "P" ? "Prosecution" : "Defense";
+  const witnessContext = props.witnessSide
+    ? ` for ${props.witnessSide === "P" ? "Prosecution" : "Defense"} Witness ${props.field.slot}`
+    : "";
+  const inputId = `judge-score-${props.field.key.replaceAll(":", "-")}`;
+  const commentId = `${inputId}-comment`;
   return (
-    <label className="block text-sm font-medium">
-      {props.field.label}
+    <div className="text-sm font-medium">
+      <label htmlFor={inputId}>{props.field.label}</label>
       <input
+        id={inputId}
+        aria-label={`${side} ${props.field.label} score${witnessContext}`}
         type="number"
         inputMode="numeric"
         min={0}
@@ -886,11 +902,33 @@ function ScoreInput(props: Readonly<{
         step={1}
         value={props.field.value}
         disabled={props.disabled}
-        onChange={(event) => props.onChange(props.field.key, event.target.value)}
+        data-score-key={props.field.key}
+        onChange={(event) =>
+          props.onChange(props.field.key, "value", event.target.value)
+        }
         className="mt-1 min-h-12 w-full border border-neutral-500 bg-white px-3 text-lg font-semibold tabular-nums disabled:bg-neutral-100"
         placeholder="0–10"
       />
-    </label>
+      <label
+        htmlFor={commentId}
+        className="mt-2 block text-xs font-medium text-neutral-700"
+      >
+        Comments
+      </label>
+      <textarea
+        id={commentId}
+        aria-label={`${side} ${props.field.label} comments${witnessContext}`}
+        rows={2}
+        value={props.field.comment}
+        disabled={props.disabled}
+        data-score-comment-key={props.field.key}
+        onChange={(event) =>
+          props.onChange(props.field.key, "comment", event.target.value)
+        }
+        placeholder="Optional"
+        className="mt-1 min-h-16 w-full resize-y border border-neutral-500 bg-white px-3 py-2 text-sm font-normal leading-5 disabled:bg-neutral-100"
+      />
+    </div>
   );
 }
 

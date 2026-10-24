@@ -421,6 +421,7 @@ export function createProtectedTournamentReadHandlers(options: {
                 category: true,
                 slot: true,
                 value: true,
+                comment: true,
               },
             },
             awardNominations: {

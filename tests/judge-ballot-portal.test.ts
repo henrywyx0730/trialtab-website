@@ -61,6 +61,8 @@ test("official score fields preserve 4v4 and 6v6 scoring structures", () => {
 
   assert.equal(four.length, 20);
   assert.equal(six.length, 28);
+  assert.ok(four.every((field) => field.comment === ""));
+  assert.ok(six.every((field) => field.comment === ""));
   assert.deepEqual(
     four.filter((field) => field.category === "opening").map((field) => field.side),
     ["P", "D"]
@@ -78,10 +80,22 @@ test("official score fields preserve 4v4 and 6v6 scoring structures", () => {
   );
 });
 
-test("draft restoration retains saved scores and award nominations", () => {
+test("draft restoration retains saved scores, per-score comments, and award nominations", () => {
   const scores = buildScoreFields("4v4", [
-    { side: "P", category: "opening", slot: null, value: 9, comment: null },
-    { side: "D", category: "cross_exam", slot: 2, value: 7, comment: null },
+    {
+      side: "P",
+      category: "opening",
+      slot: null,
+      value: 9,
+      comment: "Strong case framing",
+    },
+    {
+      side: "D",
+      category: "cross_exam",
+      slot: 2,
+      value: 7,
+      comment: "Good control",
+    },
   ]);
   const awards = buildAwardFields([
     {
@@ -97,8 +111,16 @@ test("draft restoration retains saved scores and award nominations", () => {
     "9"
   );
   assert.equal(
+    scores.find((field) => field.key === "P:opening:none")?.comment,
+    "Strong case framing"
+  );
+  assert.equal(
     scores.find((field) => field.key === "D:cross_exam:2")?.value,
     "7"
+  );
+  assert.equal(
+    scores.find((field) => field.key === "D:cross_exam:2")?.comment,
+    "Good control"
   );
   assert.deepEqual(awards[0], {
     key: "attorney:1",
@@ -133,6 +155,15 @@ test("live calculations report winners, differential, and exact ties", () => {
     defenseBallotWins: 0.5,
   });
   assert.equal(calculateBallotPreview(buildScoreFields("4v4")).complete, false);
+
+  const withComments = completeFields("4v4", 8).map((field, index) => ({
+    ...field,
+    comment: `Independent note ${index + 1}`,
+  }));
+  assert.deepEqual(
+    calculateBallotPreview(withComments),
+    calculateBallotPreview(completeFields("4v4", 8))
+  );
 });
 
 test("submission payload requires every official score and preserves awards", () => {
@@ -149,8 +180,12 @@ test("submission payload requires every official score and preserves awards", ()
       ? { ...award, side: "D" as const, studentName: "Wendy Witness" }
       : award
   );
+  const scoreFields = completeFields("4v4").map((field, index) => ({
+    ...field,
+    comment: index === 0 ? "  Specific opening feedback.  " : "",
+  }));
   const complete = createJudgeBallotContent({
-    scoreFields: completeFields("4v4"),
+    scoreFields,
     awardFields: awards,
     generalComments: "  Deliberated carefully.  ",
     requireComplete: true,
@@ -158,6 +193,8 @@ test("submission payload requires every official score and preserves awards", ()
   assert.equal(complete.kind, "READY");
   if (complete.kind !== "READY") return;
   assert.equal(complete.content.scores.length, 20);
+  assert.equal(complete.content.scores[0].comment, "Specific opening feedback.");
+  assert.equal(complete.content.scores[1].comment, null);
   assert.deepEqual(complete.content.awardNominations, [
     {
       category: "witness",

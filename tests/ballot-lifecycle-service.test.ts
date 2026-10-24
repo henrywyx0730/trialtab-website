@@ -38,6 +38,13 @@ function completeScores(offset = 0): BallotScoreInput[] {
   return scores;
 }
 
+function commentedScores(prefix: string, offset = 0): BallotScoreInput[] {
+  return completeScores(offset).map((score) => ({
+    ...score,
+    comment: `${prefix} ${score.side} ${score.category} ${score.slot ?? "none"}`,
+  }));
+}
+
 async function makeFixture() {
   const temporary = createDisposableTestDatabase("numt-ballot-lifecycle-");
   deployCommittedMigrations(process.cwd(), temporary);
@@ -269,6 +276,94 @@ test("Judge draft, save, and submit use live assignment ownership and durable re
     );
   }));
 
+test("per-score comments remain ballot-owned through draft, reopen, and resubmission", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const judgeA = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: commentedScores("Judge A draft"),
+      awardNominations: [],
+    });
+    const judgeB = await lifecycle.createJudgeDraft({
+      userId: "other-judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge Other",
+      scores: commentedScores("Judge B draft"),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "other-judge-user",
+      ballotId: judgeB.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge Other",
+      scores: commentedScores("Judge B draft"),
+      awardNominations: [],
+    });
+
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: judgeA.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: commentedScores("Judge A submitted"),
+      awardNominations: [],
+    });
+    await lifecycle.reopenSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: judgeA.ballot.id,
+      expectedRevisionNumber: 2,
+      reason: "Judge requested a comment correction",
+    });
+    await lifecycle.saveJudgeBallot({
+      userId: "judge-user",
+      ballotId: judgeA.ballot.id,
+      expectedRevisionNumber: 3,
+      judgeName: "Judge A",
+      scores: commentedScores("Judge A reopened"),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: judgeA.ballot.id,
+      expectedRevisionNumber: 4,
+      judgeName: "Judge A",
+      scores: commentedScores("Judge A final"),
+      awardNominations: [],
+    });
+
+    const [storedA, storedB, latestARevision] = await Promise.all([
+      database.ballot.findUniqueOrThrow({
+        where: { id: judgeA.ballot.id },
+        include: { scores: true },
+      }),
+      database.ballot.findUniqueOrThrow({
+        where: { id: judgeB.ballot.id },
+        include: { scores: true },
+      }),
+      database.ballotRevision.findFirstOrThrow({
+        where: { ballotId: judgeA.ballot.id },
+        orderBy: { revisionNumber: "desc" },
+      }),
+    ]);
+
+    assert.equal(storedA.lifecycleStatus, "SUBMITTED");
+    assert.ok(
+      storedA.scores.every((score) => score.comment?.startsWith("Judge A final"))
+    );
+    assert.ok(
+      storedB.scores.every((score) => score.comment?.startsWith("Judge B draft"))
+    );
+    const snapshot = JSON.parse(latestARevision.snapshotJson);
+    assert.ok(
+      snapshot.scores.every((score: { comment: string | null }) =>
+        score.comment?.startsWith("Judge A final")
+      )
+    );
+    assert.equal(storedA.prosecutionTotal, storedB.prosecutionTotal);
+    assert.equal(storedA.defenseTotal, storedB.defenseTotal);
+  }));
+
 test("Judge submission requires a complete valid score structure", () =>
   fixture(async ({ lifecycle }) => {
     const draft = await lifecycle.createJudgeDraft({
@@ -381,7 +476,7 @@ test("ADMIN direct correction requires a reason and records complete before and 
       userId: "admin-user",
       pairingId: "pairing-a",
       judgeName: "Paper Judge",
-      scores: completeScores(),
+      scores: commentedScores("Paper original"),
       awardNominations: [],
     });
     assert.equal(created.ballot.lifecycleStatus, "SUBMITTED");
@@ -394,7 +489,7 @@ test("ADMIN direct correction requires a reason and records complete before and 
         expectedRevisionNumber: 1,
         reason: "   ",
         judgeName: "Paper Judge",
-        scores: completeScores(1),
+        scores: commentedScores("Rejected correction", 1),
         awardNominations: [],
       }),
       "REASON_REQUIRED"
@@ -406,7 +501,7 @@ test("ADMIN direct correction requires a reason and records complete before and 
       expectedRevisionNumber: 1,
       reason: "Correct score copied from the signed paper ballot",
       judgeName: "Paper Judge",
-      scores: completeScores(1),
+      scores: commentedScores("Paper corrected", 1),
       awardNominations: [],
     });
     assert.equal(corrected.ballot.lifecycleStatus, "SUBMITTED");
@@ -416,6 +511,16 @@ test("ADMIN direct correction requires a reason and records complete before and 
     assert.equal(envelope.before.ballot.prosecutionTotal + 1, envelope.after.ballot.prosecutionTotal);
     assert.equal(envelope.before.scores.length, completeScores().length);
     assert.equal(envelope.after.scores.length, completeScores().length);
+    assert.ok(
+      envelope.before.scores.every((score: { comment: string | null }) =>
+        score.comment?.startsWith("Paper original")
+      )
+    );
+    assert.ok(
+      envelope.after.scores.every((score: { comment: string | null }) =>
+        score.comment?.startsWith("Paper corrected")
+      )
+    );
     assert.equal(await database.ballotRevision.count({ where: { ballotId: created.ballot.id } }), 2);
   }));
 
