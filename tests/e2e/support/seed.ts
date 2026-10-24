@@ -48,6 +48,7 @@ export type BrowserTestState = Readonly<{
       defense: Readonly<{ id: string; teamNumber: string }>;
     }>;
   }>;
+  emptyTournament: Readonly<{ id: string; name: string }>;
   foreign: Readonly<{
     tournament: Readonly<{ id: string }>;
     pairing: Readonly<{ id: string }>;
@@ -70,7 +71,12 @@ export function createBrowserTestFixtureIds(
   }
   const id = (suffix: string) => `${fixtureId}-${suffix}`;
   return {
-    tournaments: [id("tournament"), id("tournament-6v6"), id("tournament-foreign")],
+    tournaments: [
+      id("tournament"),
+      id("tournament-6v6"),
+      id("tournament-foreign"),
+      id("tournament-empty"),
+    ],
     teams: [
       id("team-101"),
       id("team-202"),
@@ -94,6 +100,7 @@ export function createBrowserTestFixtureIds(
       id("membership-admin"),
       id("membership-judge-a-6v6"),
       id("membership-admin-6v6"),
+      id("membership-admin-empty"),
     ],
     identities: [
       id("identity-judge-a"),
@@ -136,6 +143,10 @@ export async function seedBrowserTestDatabase(input: {
     id: id("tournament-6v6"),
     name: "TrialTab E2E 6v6 Invitational",
   };
+  const emptyTournament = {
+    id: id("tournament-empty"),
+    name: "TrialTab E2E Empty Invitational",
+  };
   const sixPairing = { id: id("pairing-6v6") };
   const sixProsecution = { id: id("team-301"), teamNumber: "301" };
   const sixDefense = { id: id("team-302"), teamNumber: "302" };
@@ -156,6 +167,7 @@ export async function seedBrowserTestDatabase(input: {
     id("membership-admin"),
     id("membership-judge-a-6v6"),
     id("membership-admin-6v6"),
+    id("membership-admin-empty"),
   ];
   const identityIds = [
     id("identity-judge-a"),
@@ -182,6 +194,12 @@ export async function seedBrowserTestDatabase(input: {
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "legacy_v1",
+      }, {
+        id: emptyTournament.id,
+        name: emptyTournament.name,
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
       }],
     });
     await database.team.createMany({
@@ -343,6 +361,12 @@ export async function seedBrowserTestDatabase(input: {
           tournamentId: sixTournament.id,
           role: "ADMIN",
         },
+        {
+          id: membershipIds[5],
+          userId: admin.id,
+          tournamentId: emptyTournament.id,
+          role: "ADMIN",
+        },
       ],
     });
     await database.tournamentIdentity.createMany({
@@ -466,6 +490,7 @@ export async function seedBrowserTestDatabase(input: {
         assignmentId: sixAssignmentId,
         teams: { prosecution: sixProsecution, defense: sixDefense },
       },
+      emptyTournament,
       foreign: {
         tournament: foreignTournament,
         pairing: foreignPairing,

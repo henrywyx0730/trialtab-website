@@ -528,7 +528,13 @@ test("protected route families preserve scope, CSRF, and bounded public failures
     expect(tournaments.status).toBe(200);
     expect(
       (tournaments.body as Array<{ id: string }>).map(({ id }) => id).sort()
-    ).toEqual([state.tournament.id, state.sixBySix.tournament.id].sort());
+    ).toEqual(
+      [
+        state.tournament.id,
+        state.sixBySix.tournament.id,
+        state.emptyTournament.id,
+      ].sort()
+    );
 
     for (const path of [
       `/api/teams?tournamentId=${encodeURIComponent(state.tournament.id)}`,
