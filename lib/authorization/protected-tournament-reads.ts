@@ -212,6 +212,7 @@ export function createProtectedTournamentReadHandlers(options: {
       const memberships = await database.tournamentMembership.findMany({
         where: { userId },
         select: {
+          role: true,
           tournament: {
             select: {
               id: true,
@@ -225,14 +226,18 @@ export function createProtectedTournamentReadHandlers(options: {
         },
       });
       const tournaments = memberships
-        .map(({ tournament }) => tournament)
-        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-        .map((tournament) => ({
+        .sort(
+          (a, b) =>
+            b.tournament.createdAt.getTime() -
+            a.tournament.createdAt.getTime()
+        )
+        .map(({ role, tournament }) => ({
           id: tournament.id,
           name: tournament.name,
           rounds: tournament.rounds,
           format: tournament.format,
           rankingFormulaVersion: tournament.rankingFormulaVersion,
+          role,
         }));
       return privateJson(tournaments);
     });

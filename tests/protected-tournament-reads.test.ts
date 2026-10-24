@@ -233,9 +233,14 @@ test("tournament listing is live-membership scoped and minimally projected", () 
         "id",
         "name",
         "rankingFormulaVersion",
+        "role",
         "rounds",
       ]);
     }
+    assert.deepEqual(
+      Object.fromEntries(tournaments.map((entry) => [entry.id, entry.role])),
+      { "tournament-a": "ADMIN", "tournament-b": "JUDGE" }
+    );
 
     const outsider = await handlers.listTournaments(
       request("/api/tournaments", "outsider")

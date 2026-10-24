@@ -1,0 +1,162 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+import { loadAdminDashboard } from "../lib/authorization/admin-dashboard-client";
+
+type FetchCall = {
+  input: RequestInfo | URL;
+  init: RequestInit | undefined;
+};
+
+function json(body: unknown, status = 200) {
+  return Response.json(body, { status });
+}
+
+function queuedFetch(...responses: Array<Response | Error>) {
+  const calls: FetchCall[] = [];
+  const implementation = (async (
+    input: RequestInfo | URL,
+    init?: RequestInit
+  ) => {
+    calls.push({ input, init });
+    const next = responses.shift();
+    if (!next) throw new Error("Unexpected fetch call");
+    if (next instanceof Error) throw next;
+    return next;
+  }) as typeof fetch;
+  return { calls, implementation };
+}
+
+const authenticated = {
+  authenticated: true,
+  user: { id: "user-a" },
+  csrfToken: "csrf-token",
+};
+
+const tournament = {
+  id: "tournament-a",
+  name: "TrialTab Invitational",
+  rounds: 4,
+  format: "4v4",
+  rankingFormulaVersion: "opponent_adjusted_v2",
+  role: "ADMIN",
+};
+
+test("Admin dashboard loads only live ADMIN tournaments", async () => {
+  const fetcher = queuedFetch(
+    json(authenticated),
+    json([
+      tournament,
+      { ...tournament, id: "tournament-b", role: "JUDGE" },
+      { ...tournament, id: "tournament-c", role: "PARTICIPANT" },
+    ])
+  );
+
+  assert.deepEqual(await loadAdminDashboard(fetcher.implementation), {
+    kind: "AUTHORIZED",
+    tournaments: [
+      {
+        id: tournament.id,
+        name: tournament.name,
+        rounds: tournament.rounds,
+        format: tournament.format,
+        rankingFormulaVersion: tournament.rankingFormulaVersion,
+      },
+    ],
+  });
+  assert.equal(fetcher.calls[0].input, "/api/auth/me");
+  assert.equal(fetcher.calls[1].input, "/api/tournaments");
+  assert.equal(fetcher.calls[1].init?.cache, "no-store");
+  assert.equal(fetcher.calls[1].init?.credentials, "same-origin");
+});
+
+test("Admin dashboard distinguishes anonymous, forbidden, and unavailable states", async () => {
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(json({ authenticated: false }, 401)).implementation
+    ),
+    { kind: "ANONYMOUS" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(
+        json(authenticated),
+        json([{ ...tournament, role: "JUDGE" }])
+      ).implementation
+    ),
+    { kind: "FORBIDDEN" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(json(authenticated), json([])).implementation
+    ),
+    { kind: "EMPTY" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(
+        json(authenticated),
+        json({ error: "SERVICE_UNAVAILABLE" }, 503)
+      ).implementation
+    ),
+    { kind: "UNAVAILABLE" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(
+        json(authenticated),
+        json([{ ...tournament, rounds: "four" }])
+      ).implementation
+    ),
+    { kind: "UNAVAILABLE" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(
+        json(authenticated),
+        json([{ ...tournament, role: "SUPERADMIN" }])
+      ).implementation
+    ),
+    { kind: "UNAVAILABLE" }
+  );
+  assert.deepEqual(
+    await loadAdminDashboard(
+      queuedFetch(json(authenticated), new Error("offline")).implementation
+    ),
+    { kind: "UNAVAILABLE" }
+  );
+});
+
+test("Admin dashboard presents the operational workflow without legacy authority", () => {
+  const page = readFileSync("app/admin/page.tsx", "utf8");
+
+  for (const destination of [
+    "/setup",
+    "/teams",
+    "/pairings",
+    "/rosters",
+    "/ballots",
+    "/standings",
+    "/courtrooms",
+    "/ballot-review",
+    "/awards",
+    "/championship",
+  ]) {
+    assert.ok(page.includes(`\"${destination}\"`), destination);
+  }
+
+  assert.match(page, /loadAdminDashboard/);
+  assert.match(page, /selectedTournament\.name/);
+  assert.match(page, /Admin access required/);
+  assert.match(page, /No tournaments available/);
+  assert.match(
+    page,
+    /Tournament creation remains a separate operator-controlled/
+  );
+  assert.doesNotMatch(page, /numtAccount|accessCode|\/api\/login/);
+  assert.doesNotMatch(
+    page,
+    /<h[1-6][^>]*className="[^"]*(?:uppercase|tracking-\[)/i
+  );
+});

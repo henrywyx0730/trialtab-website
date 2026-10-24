@@ -1,56 +1,441 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+
 import TrialTabBrand from "@/components/trialtab-brand";
+import {
+  loadAdminDashboard,
+  type AdminDashboardResult,
+  type AdminTournament,
+} from "@/lib/authorization/admin-dashboard-client";
 
-type Account = {
-  role: string;
-  name: string;
-  tournamentId: string;
-};
+type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 
-const adminLinks = [
-  { href: "/setup", title: "Setup Tournament", description: "Create tournament and format." },
-  { href: "/teams", title: "Teams", description: "Manage team numbers and schools." },
-  { href: "/pairings", title: "Pairings", description: "Create round matchups." },
-  { href: "/rosters", title: "Roster Review", description: "Review or fill official rosters." },
-  { href: "/ballots", title: "Ballot Entry", description: "Enter or check judge ballots." },
-  { href: "/standings", title: "Standings", description: "View rankings and tab results." },
-];
+const workflowLinks = [
+  {
+    href: "/teams",
+    title: "Teams",
+    description: "Manage team numbers, school names, and team members.",
+  },
+  {
+    href: "/pairings",
+    title: "Pairings",
+    description: "Build round matchups for the selected tournament.",
+  },
+  {
+    href: "/ballots",
+    title: "Ballots",
+    description: "Enter paper Ballots and review submitted scoring.",
+  },
+  {
+    href: "/standings",
+    title: "Standings",
+    description: "Calculate, review, and export tournament results.",
+  },
+] as const;
+
+const roundTools = [
+  {
+    href: "/rosters",
+    title: "Roster review",
+    description: "Review official round rosters and role assignments.",
+  },
+  {
+    href: "/courtrooms",
+    title: "Courtroom schedule",
+    description: "Manage rooms and legacy display assignments.",
+  },
+  {
+    href: "/ballot-review",
+    title: "Ballot review",
+    description: "Inspect Ballot details and audited correction history.",
+  },
+] as const;
+
+const resultsTools = [
+  {
+    href: "/awards",
+    title: "Awards",
+    description: "Review individual award nominations.",
+  },
+  {
+    href: "/championship",
+    title: "Championship",
+    description: "Manage the championship round workflow.",
+  },
+] as const;
+
+function rankingFormulaLabel(value: AdminTournament["rankingFormulaVersion"]) {
+  return value === "legacy_v1"
+    ? "Legacy ranking"
+    : "Opponent-adjusted ranking";
+}
+
+function rememberTournament(tournament: AdminTournament) {
+  window.localStorage.setItem("activeTournamentId", tournament.id);
+  window.localStorage.setItem("activeTournamentName", tournament.name);
+}
+
+function DashboardLink({
+  href,
+  title,
+  description,
+  tournament,
+}: Readonly<{
+  href: string;
+  title: string;
+  description: string;
+  tournament: AdminTournament;
+}>) {
+  return (
+    <Link
+      href={href}
+      onClick={() => rememberTournament(tournament)}
+      className="group flex min-h-24 items-start justify-between gap-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-[#0727bd] focus-visible:ring-offset-4"
+    >
+      <div>
+        <h3 className="font-semibold text-black group-hover:text-[#0727bd]">
+          {title}
+        </h3>
+        <p className="mt-1 max-w-xl text-sm leading-6 text-neutral-600">
+          {description}
+        </p>
+      </div>
+      <span
+        aria-hidden="true"
+        className="mt-0.5 text-lg text-neutral-400 transition group-hover:translate-x-1 group-hover:text-[#0727bd] motion-reduce:transform-none"
+      >
+        →
+      </span>
+    </Link>
+  );
+}
 
 export default function AdminPage() {
-  const [account, setAccount] = useState<Account | null>(null);
+  const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
+  const [selectedTournamentId, setSelectedTournamentId] = useState("");
 
-  useEffect(() => {
-    const raw = localStorage.getItem("numtAccount");
-    if (raw) setAccount(JSON.parse(raw));
+  const refresh = useCallback(async () => {
+    setPageState({ kind: "LOADING" });
+    const result = await loadAdminDashboard();
+    setPageState(result);
+    if (result.kind !== "AUTHORIZED") return;
+
+    const rememberedId = window.localStorage.getItem("activeTournamentId");
+    const selected =
+      result.tournaments.find(({ id }) => id === rememberedId) ??
+      result.tournaments[0];
+    setSelectedTournamentId(selected.id);
+    rememberTournament(selected);
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    void loadAdminDashboard().then((result) => {
+      if (!active) return;
+      setPageState(result);
+      if (result.kind !== "AUTHORIZED") return;
+
+      const rememberedId = window.localStorage.getItem("activeTournamentId");
+      const selected =
+        result.tournaments.find(({ id }) => id === rememberedId) ??
+        result.tournaments[0];
+      setSelectedTournamentId(selected.id);
+      rememberTournament(selected);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const selectedTournament = useMemo(() => {
+    if (pageState.kind !== "AUTHORIZED") return null;
+    return (
+      pageState.tournaments.find(({ id }) => id === selectedTournamentId) ??
+      pageState.tournaments[0]
+    );
+  }, [pageState, selectedTournamentId]);
+
+  function selectTournament(id: string) {
+    if (pageState.kind !== "AUTHORIZED") return;
+    const tournament = pageState.tournaments.find((item) => item.id === id);
+    if (!tournament) return;
+    setSelectedTournamentId(tournament.id);
+    rememberTournament(tournament);
+  }
+
   return (
-    <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-10">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <header className="border-b-2 border-black pb-6">
-          <TrialTabBrand context="Admin Portal" />
-          <h1 className="mt-6 text-4xl font-semibold">Admin Portal</h1>
-          <p className="mt-2 text-black">
-            {account?.name ? `Logged in as ${account.name}.` : "Tournament management dashboard."}
-          </p>
+    <main className="min-h-screen bg-white px-5 py-5 text-black sm:px-8 lg:px-12">
+      <div className="mx-auto max-w-6xl">
+        <header className="flex items-center justify-between border-b border-neutral-300 py-3">
+          <TrialTabBrand />
+          <nav
+            aria-label="Admin account"
+            className="flex items-center gap-5 text-sm font-semibold"
+          >
+            <Link
+              href="/"
+              className="hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+            >
+              Home
+            </Link>
+            <Link
+              href="/login"
+              className="hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+            >
+              Account
+            </Link>
+          </nav>
         </header>
 
-        <section className="grid gap-4 md:grid-cols-3">
-          {adminLinks.map((link) => (
-            <Link
-              key={link.href}
-              href={link.href}
-              className="rounded-2xl border border-neutral-300 bg-white p-6 text-black transition hover:border-black hover:bg-neutral-50"
-            >
-              <h2 className="text-xl font-semibold">{link.title}</h2>
-              <p className="mt-3 text-sm leading-6">{link.description}</p>
-              <p className="mt-5 text-sm font-medium">Open →</p>
-            </Link>
-          ))}
-        </section>
+        {pageState.kind === "LOADING" ? (
+          <section
+            className="flex min-h-[65vh] items-center justify-center"
+            role="status"
+          >
+            <div className="text-center">
+              <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-neutral-300 border-t-black motion-reduce:animate-none" />
+              <p className="mt-4 text-sm font-medium">Loading Admin access...</p>
+            </div>
+          </section>
+        ) : null}
+
+        {pageState.kind === "ANONYMOUS" ? (
+          <section className="flex min-h-[65vh] items-center py-16">
+            <div className="max-w-xl border-l-4 border-black pl-6">
+              <h1 className="text-3xl font-semibold">Sign in to continue</h1>
+              <p className="mt-4 leading-7 text-neutral-700">
+                The Admin dashboard requires a current TrialTab Session and live
+                tournament authorization.
+              </p>
+              <Link
+                href="/login"
+                className="mt-6 inline-flex rounded-md bg-black px-5 py-3 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+              >
+                Sign in
+              </Link>
+            </div>
+          </section>
+        ) : null}
+
+        {pageState.kind === "FORBIDDEN" ? (
+          <section className="flex min-h-[65vh] items-center py-16">
+            <div className="max-w-xl border-l-4 border-black pl-6">
+              <h1 className="text-3xl font-semibold">Admin access required</h1>
+              <p className="mt-4 leading-7 text-neutral-700">
+                Your account does not currently have ADMIN membership in an
+                available tournament. No tournament operations were displayed.
+              </p>
+              <Link
+                href="/"
+                className="mt-6 inline-block text-sm font-semibold underline"
+              >
+                Return home
+              </Link>
+            </div>
+          </section>
+        ) : null}
+
+        {pageState.kind === "EMPTY" ? (
+          <section className="flex min-h-[65vh] items-center py-16">
+            <div className="max-w-xl border-l-4 border-black pl-6">
+              <h1 className="text-3xl font-semibold">
+                No tournaments available
+              </h1>
+              <p className="mt-4 leading-7 text-neutral-700">
+                Your account is active, but it has no current tournament
+                memberships. An invitation can add access without changing your
+                global account.
+              </p>
+              <Link
+                href="/activate"
+                className="mt-6 inline-block text-sm font-semibold underline"
+              >
+                Use an invitation
+              </Link>
+            </div>
+          </section>
+        ) : null}
+
+        {pageState.kind === "UNAVAILABLE" ? (
+          <section className="flex min-h-[65vh] items-center py-16">
+            <div className="max-w-xl border-l-4 border-black pl-6">
+              <h1 className="text-3xl font-semibold">
+                Admin dashboard unavailable
+              </h1>
+              <p className="mt-4 leading-7 text-neutral-700">
+                TrialTab could not verify the current Session and tournament
+                access. No cached authority was used.
+              </p>
+              <button
+                type="button"
+                onClick={() => void refresh()}
+                className="mt-6 rounded-md bg-black px-5 py-3 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+              >
+                Try again
+              </button>
+            </div>
+          </section>
+        ) : null}
+
+        {pageState.kind === "AUTHORIZED" && selectedTournament ? (
+          <div className="py-8 sm:py-10">
+            <section className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-end">
+              <div>
+                <p className="text-sm font-medium text-neutral-600">
+                  Admin dashboard
+                </p>
+                <h1 className="mt-2 max-w-4xl text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
+                  {selectedTournament.name}
+                </h1>
+              </div>
+
+              {pageState.tournaments.length > 1 ? (
+                <label className="block text-sm font-medium">
+                  Tournament
+                  <select
+                    value={selectedTournament.id}
+                    onChange={(event) => selectTournament(event.target.value)}
+                    className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  >
+                    {pageState.tournaments.map((tournament) => (
+                      <option key={tournament.id} value={tournament.id}>
+                        {tournament.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
+            </section>
+
+            <dl className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-3">
+              <div>
+                <dt className="text-neutral-600">Format</dt>
+                <dd className="mt-1 font-semibold">
+                  {selectedTournament.format}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-600">Rounds</dt>
+                <dd className="mt-1 font-semibold">
+                  {selectedTournament.rounds}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-neutral-600">Ranking method</dt>
+                <dd className="mt-1 font-semibold">
+                  {rankingFormulaLabel(
+                    selectedTournament.rankingFormulaVersion
+                  )}
+                </dd>
+              </div>
+            </dl>
+
+            <div className="mt-10 grid gap-10 lg:grid-cols-[minmax(0,1.55fr)_minmax(17rem,0.75fr)] lg:gap-14">
+              <section aria-labelledby="workflow-heading">
+                <div className="max-w-2xl">
+                  <h2
+                    id="workflow-heading"
+                    className="text-2xl font-semibold"
+                  >
+                    Tournament workflow
+                  </h2>
+                  <p className="mt-2 text-sm leading-6 text-neutral-600">
+                    Move through the core tab-room sequence. Every destination
+                    revalidates your ADMIN membership against current data.
+                  </p>
+                </div>
+
+                <ol className="mt-5 divide-y divide-neutral-300 border-y border-neutral-300">
+                  {workflowLinks.map((link, index) => (
+                    <li
+                      key={link.href}
+                      className="grid grid-cols-[2rem_minmax(0,1fr)] gap-3"
+                    >
+                      <span
+                        className="pt-5 text-sm font-semibold text-[#0727bd]"
+                        aria-hidden="true"
+                      >
+                        {index + 1}
+                      </span>
+                      <DashboardLink
+                        {...link}
+                        tournament={selectedTournament}
+                      />
+                    </li>
+                  ))}
+                </ol>
+              </section>
+
+              <div className="space-y-9 lg:border-l lg:border-neutral-300 lg:pl-9">
+                <section aria-labelledby="round-tools-heading">
+                  <h2
+                    id="round-tools-heading"
+                    className="text-lg font-semibold"
+                  >
+                    Round operations
+                  </h2>
+                  <div className="mt-2 divide-y divide-neutral-200">
+                    {roundTools.map((link) => (
+                      <DashboardLink
+                        key={link.href}
+                        {...link}
+                        tournament={selectedTournament}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                <section aria-labelledby="results-tools-heading">
+                  <h2
+                    id="results-tools-heading"
+                    className="text-lg font-semibold"
+                  >
+                    Results and awards
+                  </h2>
+                  <div className="mt-2 divide-y divide-neutral-200">
+                    {resultsTools.map((link) => (
+                      <DashboardLink
+                        key={link.href}
+                        {...link}
+                        tournament={selectedTournament}
+                      />
+                    ))}
+                  </div>
+                </section>
+
+                <section
+                  className="border-t border-neutral-300 pt-6"
+                  aria-labelledby="configuration-heading"
+                >
+                  <h2
+                    id="configuration-heading"
+                    className="text-lg font-semibold"
+                  >
+                    Tournament configuration
+                  </h2>
+                  <p className="mt-2 text-sm leading-6 text-neutral-600">
+                    Review the active tournament and its saved ranking method.
+                    Tournament creation remains a separate operator-controlled
+                    action.
+                  </p>
+                  <Link
+                    href="/setup"
+                    onClick={() => rememberTournament(selectedTournament)}
+                    className="mt-4 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+                  >
+                    Review tournament setup
+                  </Link>
+                </section>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        <footer className="border-t border-neutral-300 py-5 text-xs text-neutral-600">
+          TrialTab · Secure tournament operations
+        </footer>
       </div>
     </main>
   );
