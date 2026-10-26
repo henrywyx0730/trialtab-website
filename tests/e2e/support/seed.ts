@@ -33,8 +33,13 @@ export type BrowserTestState = Readonly<{
   }>;
   tournament: Readonly<{ id: string; name: string }>;
   pairing: Readonly<{ id: string }>;
+  additionalPairing: Readonly<{ id: string }>;
   unassignedPairing: Readonly<{ id: string }>;
-  assignments: Readonly<{ judgeA: string; judgeB: string }>;
+  assignments: Readonly<{
+    judgeA: string;
+    judgeAAdditional: string;
+    judgeB: string;
+  }>;
   teams: Readonly<{
     prosecution: Readonly<{ id: string; teamNumber: string }>;
     defense: Readonly<{ id: string; teamNumber: string }>;
@@ -56,6 +61,7 @@ export type BrowserTestState = Readonly<{
   users: Readonly<{
     judgeA: Readonly<{ id: string; name: string; token: string }>;
     judgeB: Readonly<{ id: string; name: string; token: string }>;
+    judgeC: Readonly<{ id: string; name: string; token: string }>;
     admin: Readonly<{ id: string; token: string }>;
   }>;
   invalidSessionToken: string;
@@ -87,13 +93,29 @@ export function createBrowserTestFixtureIds(
     ],
     pairings: [
       id("pairing-assigned"),
+      id("pairing-assigned-additional"),
       id("pairing-unassigned"),
       id("pairing-6v6"),
       id("pairing-foreign"),
     ],
-    judges: [id("judge-a"), id("judge-b"), id("judge-a-6v6")],
-    users: [id("user-judge-a"), id("user-judge-b"), id("user-admin")],
-    userEmails: [id("email-judge-a"), id("email-judge-b"), id("email-admin")],
+    judges: [
+      id("judge-a"),
+      id("judge-b"),
+      id("judge-a-6v6"),
+      id("judge-c-empty"),
+    ],
+    users: [
+      id("user-judge-a"),
+      id("user-judge-b"),
+      id("user-judge-c"),
+      id("user-admin"),
+    ],
+    userEmails: [
+      id("email-judge-a"),
+      id("email-judge-b"),
+      id("email-judge-c"),
+      id("email-admin"),
+    ],
     memberships: [
       id("membership-judge-a"),
       id("membership-judge-b"),
@@ -101,14 +123,17 @@ export function createBrowserTestFixtureIds(
       id("membership-judge-a-6v6"),
       id("membership-admin-6v6"),
       id("membership-admin-empty"),
+      id("membership-judge-c-empty"),
     ],
     identities: [
       id("identity-judge-a"),
       id("identity-judge-b"),
       id("identity-judge-a-6v6"),
+      id("identity-judge-c-empty"),
     ],
     assignments: [
       id("assignment-judge-a"),
+      id("assignment-judge-a-additional"),
       id("assignment-judge-b"),
       id("assignment-judge-a-6v6"),
     ],
@@ -133,11 +158,13 @@ export async function seedBrowserTestDatabase(input: {
   const id = (suffix: string) => `${input.fixtureId}-${suffix}`;
   const tournament = { id: id("tournament"), name: "TrialTab E2E Invitational" };
   const pairing = { id: id("pairing-assigned") };
+  const additionalPairing = { id: id("pairing-assigned-additional") };
   const unassignedPairing = { id: id("pairing-unassigned") };
   const prosecution = { id: id("team-101"), teamNumber: "101" };
   const defense = { id: id("team-202"), teamNumber: "202" };
   const judgeA = { id: id("user-judge-a"), name: "Presiding Judge" };
   const judgeB = { id: id("user-judge-b"), name: "Scoring Judge" };
+  const judgeC = { id: id("user-judge-c"), name: "Unassigned Judge" };
   const admin = { id: id("user-admin") };
   const sixTournament = {
     id: id("tournament-6v6"),
@@ -157,10 +184,17 @@ export async function seedBrowserTestDatabase(input: {
   const judgeAId = id("judge-a");
   const judgeBId = id("judge-b");
   const judgeAAssignmentId = id("assignment-judge-a");
+  const judgeAAdditionalAssignmentId = id("assignment-judge-a-additional");
   const judgeBAssignmentId = id("assignment-judge-b");
   const sixJudgeId = id("judge-a-6v6");
   const sixAssignmentId = id("assignment-judge-a-6v6");
-  const emailIds = [id("email-judge-a"), id("email-judge-b"), id("email-admin")];
+  const emptyJudgeId = id("judge-c-empty");
+  const emailIds = [
+    id("email-judge-a"),
+    id("email-judge-b"),
+    id("email-judge-c"),
+    id("email-admin"),
+  ];
   const membershipIds = [
     id("membership-judge-a"),
     id("membership-judge-b"),
@@ -168,11 +202,13 @@ export async function seedBrowserTestDatabase(input: {
     id("membership-judge-a-6v6"),
     id("membership-admin-6v6"),
     id("membership-admin-empty"),
+    id("membership-judge-c-empty"),
   ];
   const identityIds = [
     id("identity-judge-a"),
     id("identity-judge-b"),
     id("identity-judge-a-6v6"),
+    id("identity-judge-c-empty"),
   ];
 
     await database.tournament.createMany({
@@ -259,6 +295,14 @@ export async function seedBrowserTestDatabase(input: {
           defenseId: prosecution.id,
         },
         {
+          id: additionalPairing.id,
+          tournamentId: tournament.id,
+          roundNumber: 4,
+          room: "Courtroom 4",
+          prosecutionId: prosecution.id,
+          defenseId: defense.id,
+        },
+        {
           id: sixPairing.id,
           tournamentId: sixTournament.id,
           roundNumber: 1,
@@ -296,10 +340,21 @@ export async function seedBrowserTestDatabase(input: {
           name: judgeA.name,
           accessCode: id("legacy-judge-a-6v6"),
         },
+        {
+          id: emptyJudgeId,
+          tournamentId: emptyTournament.id,
+          name: judgeC.name,
+          accessCode: id("legacy-judge-c-empty"),
+        },
       ],
     });
     await database.user.createMany({
-      data: [{ id: judgeA.id }, { id: judgeB.id }, { id: admin.id }],
+      data: [
+        { id: judgeA.id },
+        { id: judgeB.id },
+        { id: judgeC.id },
+        { id: admin.id },
+      ],
     });
     await database.userEmail.createMany({
       data: [
@@ -321,6 +376,14 @@ export async function seedBrowserTestDatabase(input: {
         },
         {
           id: emailIds[2],
+          userId: judgeC.id,
+          displayEmail: "judge-c@example.test",
+          normalizedEmail: "judge-c@example.test",
+          verifiedAt: now,
+          isPrimary: true,
+        },
+        {
+          id: emailIds[3],
           userId: admin.id,
           displayEmail: "admin@example.test",
           normalizedEmail: "admin@example.test",
@@ -367,6 +430,12 @@ export async function seedBrowserTestDatabase(input: {
           tournamentId: emptyTournament.id,
           role: "ADMIN",
         },
+        {
+          id: membershipIds[6],
+          userId: judgeC.id,
+          tournamentId: emptyTournament.id,
+          role: "JUDGE",
+        },
       ],
     });
     await database.tournamentIdentity.createMany({
@@ -395,6 +464,14 @@ export async function seedBrowserTestDatabase(input: {
           judgeId: sixJudgeId,
           claimedAt: now,
         },
+        {
+          id: identityIds[3],
+          tournamentId: emptyTournament.id,
+          type: "JUDGE",
+          claimedByUserId: judgeC.id,
+          judgeId: emptyJudgeId,
+          claimedAt: now,
+        },
       ],
     });
     await database.judgeAssignment.createMany({
@@ -411,6 +488,13 @@ export async function seedBrowserTestDatabase(input: {
           pairingId: pairing.id,
           judgeId: judgeBId,
           position: "SCORING",
+          status: "assigned",
+        },
+        {
+          id: judgeAAdditionalAssignmentId,
+          pairingId: additionalPairing.id,
+          judgeId: judgeAId,
+          position: "PRESIDING",
           status: "assigned",
         },
         {
@@ -443,9 +527,10 @@ export async function seedBrowserTestDatabase(input: {
     });
 
     const sessions = createSessionLifecycleService({ database });
-    const [judgeASession, judgeBSession, adminSession] = await Promise.all([
+    const [judgeASession, judgeBSession, judgeCSession, adminSession] = await Promise.all([
       sessions.createForUser({ userId: judgeA.id, now }),
       sessions.createForUser({ userId: judgeB.id, now }),
+      sessions.createForUser({ userId: judgeC.id, now }),
       sessions.createForUser({ userId: admin.id, now }),
     ]);
 
@@ -478,9 +563,11 @@ export async function seedBrowserTestDatabase(input: {
       },
       tournament,
       pairing,
+      additionalPairing,
       unassignedPairing,
       assignments: {
         judgeA: judgeAAssignmentId,
+        judgeAAdditional: judgeAAdditionalAssignmentId,
         judgeB: judgeBAssignmentId,
       },
       teams: { prosecution, defense },
@@ -498,6 +585,7 @@ export async function seedBrowserTestDatabase(input: {
       users: {
         judgeA: { ...judgeA, token: judgeASession.token },
         judgeB: { ...judgeB, token: judgeBSession.token },
+        judgeC: { ...judgeC, token: judgeCSession.token },
         admin: { ...admin, token: adminSession.token },
       },
       invalidSessionToken: randomBytes(32).toString("base64url"),
@@ -507,6 +595,7 @@ export async function seedBrowserTestDatabase(input: {
         sessions: [
           judgeASession.session.id,
           judgeBSession.session.id,
+          judgeCSession.session.id,
           adminSession.session.id,
           id("session-expired"),
         ],

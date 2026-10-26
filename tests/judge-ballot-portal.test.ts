@@ -215,6 +215,23 @@ test("assigned pairing and own-ballot reads use only scoped production endpoints
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "legacy_v1",
+        role: "JUDGE",
+      },
+      {
+        id: "tournament-admin",
+        name: "ADMIN-only Tournament",
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
+        role: "ADMIN",
+      },
+      {
+        id: "tournament-future-role",
+        name: "Future-role Tournament",
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
+        role: "OBSERVER",
       },
     ])
   );

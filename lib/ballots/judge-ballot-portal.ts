@@ -10,6 +10,9 @@ export type TournamentOption = Readonly<{
   format: "4v4" | "6v6";
 }>;
 
+type TournamentMembershipOption = TournamentOption &
+  Readonly<{ role: string }>;
+
 export type TeamSummary = Readonly<{
   id: string;
   teamNumber: string;
@@ -163,13 +166,14 @@ function parseTeam(value: unknown): TeamSummary | null {
   return { id: value.id, teamNumber: value.teamNumber, name: value.name };
 }
 
-function parseTournament(value: unknown): TournamentOption | null {
+function parseTournament(value: unknown): TournamentMembershipOption | null {
   if (
     !isObject(value) ||
     !stringValue(value.id) ||
     !stringValue(value.name) ||
     !Number.isSafeInteger(value.rounds) ||
-    (value.format !== "4v4" && value.format !== "6v6")
+    (value.format !== "4v4" && value.format !== "6v6") ||
+    !stringValue(value.role)
   ) {
     return null;
   }
@@ -178,6 +182,7 @@ function parseTournament(value: unknown): TournamentOption | null {
     name: value.name,
     rounds: value.rounds as number,
     format: value.format,
+    role: value.role,
   };
 }
 
@@ -477,7 +482,12 @@ export async function loadJudgeTournaments(
     if (tournaments.some((tournament) => !tournament)) {
       return { kind: "UNAVAILABLE" };
     }
-    return { kind: "OK", tournaments: tournaments as TournamentOption[] };
+    return {
+      kind: "OK",
+      tournaments: (tournaments as TournamentMembershipOption[])
+        .filter(({ role }) => role === "JUDGE")
+        .map(({ id, name, rounds, format }) => ({ id, name, rounds, format })),
+    };
   } catch {
     return { kind: "UNAVAILABLE" };
   }

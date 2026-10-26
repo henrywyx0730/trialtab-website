@@ -1,6 +1,15 @@
 import { readFileSync } from "node:fs";
 
-import { expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type BrowserContextOptions,
+  type Page,
+  type Request,
+  type Route,
+} from "@playwright/test";
 
 import type { BrowserTestState } from "./support/seed";
 
@@ -42,8 +51,12 @@ if (state.database.backend !== process.env.TRIALTAB_DATABASE_BACKEND) {
 let judgeABallotId = "";
 let judgeBBallotId = "";
 
-async function authenticatedContext(browser: Browser, token: string) {
-  const context = await browser.newContext();
+async function authenticatedContext(
+  browser: Browser,
+  token: string,
+  options?: BrowserContextOptions
+) {
+  const context = await browser.newContext(options);
   await context.addCookies([
     {
       name: state.cookieName,
@@ -59,9 +72,14 @@ async function authenticatedContext(browser: Browser, token: string) {
 
 async function openAssignedBallot(page: Page) {
   await page.goto("/judge");
-  const tournamentSelector = page.getByLabel("Tournament");
-  await expect(tournamentSelector).toBeVisible();
-  await tournamentSelector.selectOption(state.tournament.id);
+  await expect(page.getByRole("heading", { name: "Judge Portal" })).toBeVisible({
+    timeout: 15000,
+  });
+  const tournamentSelector = page.locator("#judge-tournament");
+  if (await tournamentSelector.count()) {
+    await expect(tournamentSelector).toBeVisible();
+    await tournamentSelector.selectOption(state.tournament.id);
+  }
   const pairingButton = page.getByRole("button", { name: /Round 1/ });
   await expect(pairingButton).toBeVisible();
   await expect(page.getByRole("button", { name: /Round 2/ })).toHaveCount(0);
@@ -75,6 +93,85 @@ async function fillScores(page: Page, firstScore: number) {
   for (let index = 0; index < 20; index += 1) {
     await scoreInputs.nth(index).fill(String(index === 0 ? firstScore : 8));
   }
+}
+
+async function holdNextBallotRequest(
+  page: Page,
+  matches: (request: Request) => boolean,
+  respond?: (route: Route) => Promise<void>
+) {
+  let releaseRequest!: () => void;
+  let markStarted!: () => void;
+  let held = false;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    releaseRequest = resolve;
+  });
+  const handler = async (route: Route) => {
+    if (held || !matches(route.request())) {
+      await route.continue();
+      return;
+    }
+    held = true;
+    markStarted();
+    await released;
+    if (respond) await respond(route);
+    else await route.continue();
+  };
+  await page.route("**/api/judge/ballots*", handler);
+  return {
+    started,
+    release: releaseRequest,
+    stop: () => page.unroute("**/api/judge/ballots*", handler),
+  };
+}
+
+function fakeBallotResponse(
+  request: Request,
+  pairingId: string,
+  lifecycleStatus: "DRAFT" | "SUBMITTED",
+  revisionNumber: number
+) {
+  const body = request.postDataJSON() as {
+    scores: ScoreRow[];
+    awardNominations?: unknown[];
+    generalComments?: string | null;
+  };
+  const prosecutionTotal = body.scores
+    .filter((score) => score.side === "P")
+    .reduce((total, score) => total + score.value, 0);
+  const defenseTotal = body.scores
+    .filter((score) => score.side === "D")
+    .reduce((total, score) => total + score.value, 0);
+  return {
+    ballot: {
+      id: `${state.fixtureId}-synthetic-race-ballot`,
+      pairingId,
+      judgeName: state.users.judgeA.name,
+      prosecutionTotal:
+        lifecycleStatus === "SUBMITTED" ? prosecutionTotal : null,
+      defenseTotal: lifecycleStatus === "SUBMITTED" ? defenseTotal : null,
+      winnerTeamId:
+        lifecycleStatus !== "SUBMITTED" || prosecutionTotal === defenseTotal
+          ? null
+          : prosecutionTotal > defenseTotal
+            ? state.teams.prosecution.id
+            : state.teams.defense.id,
+      margin:
+        lifecycleStatus === "SUBMITTED"
+          ? Math.abs(prosecutionTotal - defenseTotal)
+          : null,
+      generalComments: body.generalComments ?? null,
+      provenance: "JUDGE_ONLINE",
+      lifecycleStatus,
+      submitted: lifecycleStatus === "SUBMITTED",
+      scores: body.scores,
+      awardNominations: body.awardNominations ?? [],
+    },
+    revisionNumber,
+  };
 }
 
 async function submitVisibleBallot(page: Page) {
@@ -198,6 +295,355 @@ async function assertRevisionHistory(
 }
 
 test.describe.configure({ mode: "serial" });
+
+test("Judge Portal distinguishes membership and assignment states across viewports", async ({
+  browser,
+}, testInfo) => {
+  const adminContext = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await adminContext.newPage();
+    await page.goto("/judge");
+    await expect(
+      page.getByRole("heading", { name: "No Judge tournaments available" })
+    ).toBeVisible();
+    await expect(page.locator("#judge-tournament")).toHaveCount(0);
+  } finally {
+    await adminContext.close();
+  }
+
+  const unassignedContext = await authenticatedContext(
+    browser,
+    state.users.judgeC.token
+  );
+  try {
+    const page = await unassignedContext.newPage();
+    await page.goto("/judge");
+    await expect(page.getByText(state.emptyTournament.name, { exact: true })).toBeVisible();
+    await expect(page.locator("#judge-tournament")).toHaveCount(0);
+    await expect(
+      page.getByText("No current pairings are assigned to you in this tournament.")
+    ).toBeVisible();
+    await expect(
+      page.getByRole("heading", { name: "Select an assigned pairing" })
+    ).toHaveCount(0);
+  } finally {
+    await unassignedContext.close();
+  }
+
+  const desktopContext = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await desktopContext.newPage();
+    await page.goto("/judge");
+    const tournamentSelector = page.locator("#judge-tournament");
+    await expect(tournamentSelector).toBeVisible();
+    await expect(tournamentSelector.locator("option")).toHaveCount(2);
+    await tournamentSelector.selectOption(state.tournament.id);
+    await expect(page.getByRole("button", { name: /Round 1/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Round 4/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Round 2/ })).toHaveCount(0);
+    await page.getByRole("button", { name: /Round 4/ }).click();
+    await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
+    const desktopScreenshot = "/tmp/trialtab-judge-portal-desktop.png";
+    await page.screenshot({ path: desktopScreenshot, fullPage: true });
+    await testInfo.attach("judge-portal-desktop", {
+      path: desktopScreenshot,
+      contentType: "image/png",
+    });
+  } finally {
+    await desktopContext.close();
+  }
+
+  const mobileContext = await authenticatedContext(browser, state.users.judgeA.token, {
+    viewport: { width: 390, height: 844 },
+  });
+  try {
+    const page = await mobileContext.newPage();
+    await page.goto("/judge");
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    await page.getByRole("button", { name: /Round 1/ }).click();
+    await expect(page.getByRole("heading", { name: "Round 1 Ballot" })).toBeVisible();
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+      )
+    ).toBe(true);
+    const mobileScreenshot = "/tmp/trialtab-judge-portal-mobile.png";
+    await page.screenshot({ path: mobileScreenshot, fullPage: true });
+    await testInfo.attach("judge-portal-mobile", {
+      path: mobileScreenshot,
+      contentType: "image/png",
+    });
+  } finally {
+    await mobileContext.close();
+  }
+});
+
+test("Judge Portal guards unsaved work during browser history traversal", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    await page.getByRole("link", { name: "Open Judge Portal" }).click();
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    await page.getByRole("button", { name: /Round 4/ }).click();
+    const comment = page.getByLabel("Prosecution Opening Statement comments");
+    await comment.fill("Unsaved browser history feedback");
+
+    const canceledTraversal = page.waitForEvent("dialog").then((dialog) =>
+      dialog.dismiss()
+    );
+    await page.evaluate(() => history.back());
+    await canceledTraversal;
+    await expect(page).toHaveURL(/\/judge$/);
+    await expect(comment).toHaveValue("Unsaved browser history feedback");
+
+    const confirmedTraversal = page.waitForEvent("dialog").then((dialog) =>
+      dialog.accept()
+    );
+    await page.evaluate(() => history.back());
+    await confirmedTraversal;
+    await expect(page).toHaveURL(/\/$/);
+
+    await page.goForward();
+    await expect(page).toHaveURL(/\/judge$/);
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    await page.getByRole("button", { name: /Round 4/ }).click();
+    await expect(
+      page.getByLabel("Prosecution Opening Statement comments")
+    ).toHaveValue("");
+
+    let unexpectedDialog = false;
+    page.on("dialog", async (dialog) => {
+      unexpectedDialog = true;
+      await dialog.accept();
+    });
+    await page.goBack();
+    await expect(page).toHaveURL(/\/$/);
+    await page.goForward();
+    await expect(page).toHaveURL(/\/judge$/);
+    expect(unexpectedDialog).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judge Portal reports session expiry without claiming an unsaved draft is recoverable", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/judge");
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    await page.getByRole("button", { name: /Round 4/ }).click();
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Unsaved session-expiry feedback");
+
+    await context.clearCookies();
+    await page.getByRole("button", { name: "Save Draft" }).click();
+
+    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByText(/Unsaved changes were not saved/)).toBeVisible();
+    await expect(page.getByText("Draft saved.")).toHaveCount(0);
+    await expect(
+      page.getByLabel("Prosecution Opening Statement comments")
+    ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judge Portal isolates delayed Ballot requests and keeps submission keyboard-safe", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await page.goto("/judge");
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    const roundOne = page.getByRole("button", { name: /Round 1/ });
+    const roundFour = page.getByRole("button", { name: /Round 4/ });
+    await roundFour.click();
+    await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
+    await fillScores(page, 9);
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Round 4 delayed request feedback");
+    await expect(page.getByText("Defense score", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("Prosecution score", { exact: true })).toHaveCount(2);
+
+    let syntheticDraft: ReturnType<typeof fakeBallotResponse> | null = null;
+    const delayedSave = await holdNextBallotRequest(
+      page,
+      (request) => {
+        if (request.method() === "POST") return true;
+        return (
+          request.method() === "PATCH" &&
+          (request.postDataJSON() as { action?: string }).action === "SAVE"
+        );
+      },
+      async (route) => {
+        syntheticDraft = fakeBallotResponse(
+          route.request(),
+          state.additionalPairing.id,
+          "DRAFT",
+          1
+        );
+        await route.fulfill({ json: syntheticDraft });
+      }
+    );
+    const saveRequest = page.getByRole("button", { name: "Save Draft" }).click();
+    await delayedSave.started;
+    await expect(roundOne).toBeDisabled();
+    await roundOne.evaluate((button) => {
+      button.removeAttribute("disabled");
+      (button as HTMLButtonElement).click();
+    });
+    await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
+    delayedSave.release();
+    await saveRequest;
+    await expect(page.getByText("Draft saved.")).toBeVisible();
+    await expect(page.locator('[data-notice-kind="SUCCESS"]')).toBeVisible();
+    await delayedSave.stop();
+
+    const delayedRefresh = await holdNextBallotRequest(
+      page,
+      (request) => request.method() === "GET",
+      async (route) => {
+        if (!syntheticDraft) throw new Error("Missing synthetic draft response.");
+        await route.fulfill({ json: syntheticDraft });
+      }
+    );
+    const refreshRequest = page.getByRole("button", { name: "Refresh" }).click();
+    await delayedRefresh.started;
+    await expect(roundOne).toBeDisabled();
+    await roundOne.evaluate((button) => {
+      button.removeAttribute("disabled");
+      (button as HTMLButtonElement).click();
+    });
+    await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
+    delayedRefresh.release();
+    await refreshRequest;
+    await expect(page.getByRole("button", { name: "Refresh" })).toBeEnabled();
+    await delayedRefresh.stop();
+
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Unsaved navigation guard feedback");
+    page.once("dialog", (dialog) => dialog.dismiss());
+    await page.getByRole("link", { name: "Home", exact: true }).click();
+    await expect(page).toHaveURL(/\/judge$/);
+    await expect(
+      page.getByLabel("Prosecution Opening Statement comments")
+    ).toHaveValue("Unsaved navigation guard feedback");
+
+    const reviewButton = page.getByRole("button", { name: "Review & Submit" });
+    await reviewButton.click();
+    const dialog = page.getByRole("dialog", { name: "Submit this Ballot?" });
+    const continueEditing = dialog.getByRole("button", {
+      name: "Continue editing",
+    });
+    await expect(continueEditing).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(
+      dialog.getByRole("button", { name: "Submit Ballot" })
+    ).toBeFocused();
+    await roundOne.evaluate((button) => (button as HTMLButtonElement).focus());
+    await expect(
+      dialog.getByRole("button", { name: "Submit Ballot" })
+    ).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(reviewButton).toBeFocused();
+
+    let failedSubmit = false;
+    const failSubmitHandler = async (route: Route) => {
+      const request = route.request();
+      const body =
+        request.method() === "PATCH"
+          ? (request.postDataJSON() as { action?: string })
+          : null;
+      if (
+        request.method() === "PATCH" &&
+        body?.action === "SAVE"
+      ) {
+        syntheticDraft = fakeBallotResponse(
+          request,
+          state.additionalPairing.id,
+          "DRAFT",
+          2
+        );
+        await route.fulfill({ json: syntheticDraft });
+        return;
+      }
+      if (
+        !failedSubmit &&
+        request.method() === "PATCH" &&
+        body?.action === "SUBMIT"
+      ) {
+        failedSubmit = true;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "UNAVAILABLE" }),
+        });
+        return;
+      }
+      await route.continue();
+    };
+    await page.route("**/api/judge/ballots*", failSubmitHandler);
+    await reviewButton.click();
+    await dialog.getByRole("button", { name: "Submit Ballot" }).click();
+    await expect(page.locator('[data-notice-kind="ERROR"]')).toContainText(
+      "TrialTab could not complete the request"
+    );
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
+    await expect(reviewButton).toBeFocused();
+    await page.unroute("**/api/judge/ballots*", failSubmitHandler);
+
+    await reviewButton.click();
+    const delayedSubmit = await holdNextBallotRequest(
+      page,
+      (request) =>
+        request.method() === "PATCH" &&
+        (request.postDataJSON() as { action?: string }).action === "SUBMIT",
+      async (route) => {
+        await route.fulfill({
+          json: fakeBallotResponse(
+            route.request(),
+            state.additionalPairing.id,
+            "SUBMITTED",
+            3
+          ),
+        });
+      }
+    );
+    const submitRequest = dialog
+      .getByRole("button", { name: "Submit Ballot" })
+      .click();
+    await delayedSubmit.started;
+    await expect(dialog).toBeVisible();
+    await expect(continueEditing).toBeDisabled();
+    await expect(roundOne).toBeDisabled();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeVisible();
+    await roundOne.evaluate((button) => {
+      button.removeAttribute("disabled");
+      (button as HTMLButtonElement).click();
+    });
+    await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
+    delayedSubmit.release();
+    await submitRequest;
+    await expect(page.getByText("Ballot submitted. It is now locked.")).toBeVisible();
+    await expect(page.locator('[data-notice-kind="SUCCESS"]')).toBeFocused();
+    await delayedSubmit.stop();
+  } finally {
+    await context.close();
+  }
+});
 
 test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
   browser,
@@ -562,7 +1008,7 @@ test("6v6 scoring and award nominations persist through the real Judge API", asy
   try {
     const page = await context.newPage();
     await page.goto("/judge");
-    const tournamentSelector = page.getByLabel("Tournament");
+    const tournamentSelector = page.locator("#judge-tournament");
     await tournamentSelector.selectOption(state.sixBySix.tournament.id);
     await page.getByRole("button", { name: /Round 1/ }).click();
     await expect(
@@ -618,6 +1064,58 @@ test("6v6 scoring and award nominations persist through the real Judge API", asy
     ]);
   } finally {
     await context.close();
+  }
+});
+
+test("removed JudgeAssignment clears an open Ballot and disappears on the next read", async ({
+  browser,
+}) => {
+  const judgeContext = await authenticatedContext(browser, state.users.judgeA.token);
+  const judgePage = await judgeContext.newPage();
+  await judgePage.goto("/judge");
+  await judgePage.locator("#judge-tournament").selectOption(state.tournament.id);
+  await judgePage.getByRole("button", { name: /Round 4/ }).click();
+  await judgePage
+    .getByLabel("Prosecution Opening Statement comments")
+    .fill("Unsaved revoked-assignment feedback");
+
+  const adminContext = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await adminContext.newPage();
+    await page.goto("/");
+    const deleted = await browserMutation(
+      page,
+      "/api/judge-assignments",
+      "DELETE",
+      { assignmentId: state.assignments.judgeAAdditional }
+    );
+    expect(deleted.status).toBe(200);
+  } finally {
+    await adminContext.close();
+  }
+
+  await judgePage.getByRole("button", { name: "Save Draft" }).click();
+  await expect(
+    judgePage.getByText("Judge access is not available for this tournament.")
+  ).toBeVisible();
+  await expect(judgePage.getByText("Draft saved.")).toHaveCount(0);
+  await expect(
+    judgePage.getByLabel("Prosecution Opening Statement comments")
+  ).toHaveCount(0);
+  await judgeContext.close();
+
+  const refreshedJudgeContext = await authenticatedContext(
+    browser,
+    state.users.judgeA.token
+  );
+  try {
+    const page = await refreshedJudgeContext.newPage();
+    await page.goto("/judge");
+    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    await expect(page.getByRole("button", { name: /Round 1/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: /Round 4/ })).toHaveCount(0);
+  } finally {
+    await refreshedJudgeContext.close();
   }
 });
 
