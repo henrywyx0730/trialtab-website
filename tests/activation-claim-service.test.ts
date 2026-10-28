@@ -235,7 +235,7 @@ test("new account establishment atomically consumes both proofs and creates mini
     const issued = await fixture.issue("judge-identity");
     const challenge = await fixture.challenges.issue({
       purpose: "ACCOUNT_ESTABLISHMENT",
-      normalizedEmail: "person@example.test",
+      normalizedEmail: "judge-invite@example.test",
       now,
     });
     const completed = await fixture.claims.completeAccountEstablishment({
@@ -259,8 +259,8 @@ test("new account establishment atomically consumes both proofs and creates mini
       })),
       [
         {
-          displayEmail: "person@example.test",
-          normalizedEmail: "person@example.test",
+          displayEmail: "judge-invite@example.test",
+          normalizedEmail: "judge-invite@example.test",
           isPrimary: true,
         },
       ]
@@ -292,15 +292,55 @@ test("new account establishment atomically consumes both proofs and creates mini
     );
   }));
 
+test("Judge account establishment rejects a verified email that does not match the invitation", () =>
+  withFixture(async (fixture) => {
+    const issued = await fixture.issue("judge-identity");
+    const challenge = await fixture.challenges.issue({
+      purpose: "ACCOUNT_ESTABLISHMENT",
+      normalizedEmail: "forwarded-to@example.test",
+      now,
+    });
+
+    await assert.rejects(
+      fixture.claims.completeAccountEstablishment({
+        activationId: issued.activationId,
+        challengeSelector: challenge.selector,
+        otp: challenge.otp,
+        presentedSession: null,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "CLAIM_CONFLICT"
+    );
+
+    assert.equal(await fixture.database.user.count(), 0);
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(
+      (await fixture.database.authenticationChallenge.findUniqueOrThrow({
+        where: { id: challenge.challenge.id },
+      })).status,
+      "ACTIVE"
+    );
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+  }));
+
 test("account establishment reuses an active email owner race and rejects a different browser account", () =>
   withFixture(async (fixture) => {
     const issued = await fixture.issue("judge-identity");
     const challenge = await fixture.challenges.issue({
       purpose: "ACCOUNT_ESTABLISHMENT",
-      normalizedEmail: "race@example.test",
+      normalizedEmail: "judge-invite@example.test",
       now,
     });
-    await createUser(fixture, "owner", "race@example.test");
+    await createUser(fixture, "owner", "judge-invite@example.test");
     const ownerSession = await fixture.sessions.createForUser({ userId: "owner", now });
     const completed = await fixture.claims.completeAccountEstablishment({
       activationId: issued.activationId,
@@ -327,7 +367,7 @@ test("account-context conflict rolls back challenge and activation consumption",
     const issued = await fixture.issue("judge-identity");
     const challenge = await fixture.challenges.issue({
       purpose: "ACCOUNT_ESTABLISHMENT",
-      normalizedEmail: "new@example.test",
+      normalizedEmail: "judge-invite@example.test",
       now,
     });
     await createUser(fixture, "other");
@@ -364,7 +404,7 @@ test("account-context conflict rolls back challenge and activation consumption",
 
 test("authenticated claim creates matching membership and rotates only the presented session", () =>
   withFixture(async (fixture) => {
-    await createUser(fixture, "judge-user");
+    await createUser(fixture, "judge-user", "judge-invite@example.test");
     const issued = await fixture.issue("judge-identity");
     await fixture.database.invitationDeliveryAttempt.create({
       data: {
@@ -426,6 +466,50 @@ test("authenticated claim creates matching membership and rotates only the prese
     assert.equal(delivery.status, "ACCEPTED");
     assert.equal(delivery.providerEvents.length, 1);
     assert.equal(delivery.providerEvents[0].processingOutcome, "APPLIED");
+  }));
+
+test("authenticated Judge claim requires ownership of the invited verified email", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "judge-user", "different@example.test");
+    const issued = await fixture.issue("judge-identity");
+    const session = await fixture.sessions.createForUser({
+      userId: "judge-user",
+      now,
+    });
+
+    await assert.rejects(
+      fixture.claims.claimAuthenticated({
+        activationId: issued.activationId,
+        userId: "judge-user",
+        sessionId: session.session.id,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "CLAIM_CONFLICT"
+    );
+
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(
+      (await fixture.database.tournamentIdentity.findUniqueOrThrow({
+        where: { id: "judge-identity" },
+      })).claimedByUserId,
+      null
+    );
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: session.session.id },
+      })).revokedAt,
+      null
+    );
   }));
 
 test("cross-role, ADMIN, and same-type identity conflicts preserve the credential and session", () =>
@@ -638,7 +722,7 @@ test("a session-creation failure rolls back challenge, account, membership, iden
     const issued = await fixture.issue("judge-identity");
     const challenge = await fixture.challenges.issue({
       purpose: "ACCOUNT_ESTABLISHMENT",
-      normalizedEmail: "rollback@example.test",
+      normalizedEmail: "judge-invite@example.test",
       now,
     });
     const failingClaims = createActivationClaimService({
@@ -688,10 +772,9 @@ test("a session-creation failure rolls back challenge, account, membership, iden
 
 test("competing claims cannot consume the same credential twice", () =>
   withFixture(async (fixture) => {
-    await createUser(fixture, "user-a");
-    await createUser(fixture, "user-b");
+    await createUser(fixture, "user-a", "judge-invite@example.test");
     const sessionA = await fixture.sessions.createForUser({ userId: "user-a", now });
-    const sessionB = await fixture.sessions.createForUser({ userId: "user-b", now });
+    const sessionB = await fixture.sessions.createForUser({ userId: "user-a", now });
     const issued = await fixture.issue("judge-identity");
     const outcomes = await Promise.allSettled([
       fixture.claims.claimAuthenticated({
@@ -702,7 +785,7 @@ test("competing claims cannot consume the same credential twice", () =>
       }),
       fixture.claims.claimAuthenticated({
         activationId: issued.activationId,
-        userId: "user-b",
+        userId: "user-a",
         sessionId: sessionB.session.id,
         now,
       }),

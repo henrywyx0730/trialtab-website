@@ -31,7 +31,7 @@ type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
 
 const navigation = [
   { href: "/admin", label: "Dashboard" },
-  { href: "/login", label: "Account" },
+  { action: "SIGN_OUT", label: "Sign out" },
 ] as const;
 
 function compareTeamNumbers(a: string, b: string) {

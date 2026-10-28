@@ -22,6 +22,7 @@ import {
   loadJudgeBallot,
   loadJudgeTournaments,
   saveJudgeBallot,
+  selectAuthorizedJudgeTournament,
   submitJudgeBallot,
   type AwardField,
   type JudgeBallot,
@@ -113,6 +114,7 @@ export default function JudgePortal() {
   const noticeRef = useRef<HTMLParagraphElement>(null);
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const focusNextNotice = useRef(false);
+  const allowUnloadRef = useRef(false);
 
   const selectedTournament = tournaments.find(
     (tournament) => tournament.id === selectedTournamentId
@@ -217,6 +219,15 @@ export default function JudgePortal() {
       }
 
       const generation = ++loadGeneration.current;
+      if (!options?.skipWarning) {
+        const url = new URL(window.location.href);
+        url.searchParams.set("tournamentId", tournamentId);
+        window.history.replaceState(
+          null,
+          "",
+          `${url.pathname}${url.search}${url.hash}`
+        );
+      }
       setSelectedTournamentId(tournamentId);
       setEntries([]);
       setAssignmentError(null);
@@ -307,11 +318,17 @@ export default function JudgePortal() {
         return;
       }
       setTournaments(tournamentResult.tournaments);
-      const firstTournament = tournamentResult.tournaments[0];
-      setSelectedTournamentId(firstTournament?.id ?? "");
+      const requestedTournamentId = new URLSearchParams(
+        window.location.search
+      ).get("tournamentId");
+      const initialTournament = selectAuthorizedJudgeTournament(
+        tournamentResult.tournaments,
+        requestedTournamentId
+      );
+      setSelectedTournamentId(initialTournament?.id ?? "");
       setPageState("READY");
-      if (firstTournament) {
-        void loadTournamentRef.current(firstTournament.id, {
+      if (initialTournament) {
+        void loadTournamentRef.current(initialTournament.id, {
           skipWarning: true,
         });
       } else {
@@ -326,6 +343,7 @@ export default function JudgePortal() {
   useEffect(() => {
     if (!dirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (allowUnloadRef.current) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -719,9 +737,19 @@ export default function JudgePortal() {
     <TournamentOperationsShell
       navigation={[
         { href: "/", label: "Home" },
-        { href: "/login", label: "Account" },
+        { action: "SIGN_OUT", label: "Sign out" },
       ]}
       onNavigate={guardUnsavedNavigation}
+      onBeforeSignOut={() =>
+        requestState === "IDLE" &&
+        (!dirty ||
+          window.confirm(
+            "You have unsaved Ballot changes. Discard them and sign out?"
+          ))
+      }
+      onSignOutSuccess={() => {
+        allowUnloadRef.current = true;
+      }}
     >
       <div className="py-8 sm:py-10">
         <header className="flex flex-col gap-6 border-b border-neutral-300 pb-7 lg:flex-row lg:items-end lg:justify-between">

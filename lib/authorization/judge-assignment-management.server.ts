@@ -15,3 +15,4 @@ const handlers = createJudgeAssignmentManagementHandlers({
 export const handleJudgeAssignmentList = handlers.listAssignments;
 export const handleJudgeAssignmentCreation = handlers.createAssignment;
 export const handleJudgeAssignmentDeletion = handlers.deleteAssignment;
+export const handleJudgeAssignmentReactivation = handlers.reactivateAssignment;

@@ -18,3 +18,10 @@ export async function DELETE(request: Request) {
   );
   return handleJudgeAssignmentDeletion(request);
 }
+
+export async function PATCH(request: Request) {
+  const { handleJudgeAssignmentReactivation } = await import(
+    "@/lib/authorization/judge-assignment-management.server"
+  );
+  return handleJudgeAssignmentReactivation(request);
+}

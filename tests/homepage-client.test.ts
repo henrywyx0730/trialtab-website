@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { loadHomepage } from "../lib/identity/homepage-client";
+import {
+  homepageTournamentDestination,
+  loadHomepage,
+} from "../lib/identity/homepage-client";
 
 type FetchCall = {
   input: RequestInfo | URL;
@@ -40,7 +43,26 @@ const tournament = {
   rounds: 4,
   format: "4v4",
   rankingFormulaVersion: "legacy_v1",
-};
+  role: "ADMIN",
+} as const;
+
+test("homepage destinations derive only from validated live membership roles", () => {
+  assert.deepEqual(homepageTournamentDestination(tournament), {
+    href: "/admin?tournamentId=tournament-a",
+    label: "Manage tournament",
+  });
+  assert.deepEqual(
+    homepageTournamentDestination({ ...tournament, role: "JUDGE" }),
+    {
+      href: "/judge?tournamentId=tournament-a",
+      label: "Open Judge Portal",
+    }
+  );
+  assert.equal(
+    homepageTournamentDestination({ ...tournament, role: "PARTICIPANT" }),
+    null
+  );
+});
 
 test("homepage remains public when there is no modern Session", async () => {
   const fetcher = queuedFetch(json({ authenticated: false }, 401));
@@ -135,10 +157,25 @@ test("homepage uses modern authentication and contains no browser-stored authori
   const source = readFileSync("app/page.tsx", "utf8");
 
   assert.match(source, /loadHomepage/);
+  assert.match(source, /logoutAuthenticatedUser/);
+  assert.match(source, /Signing out\.\.\.[\s\S]*Sign out/);
+  assert.match(source, /homepageTournamentDestination/);
+  assert.match(source, /cursor-pointer/);
+  assert.match(source, /hover:bg-neutral-50/);
+  assert.match(source, /focus-visible:ring-2 focus-visible:ring-\[#0727bd\]/);
+  assert.doesNotMatch(source, />\s*Open Judge Portal\s*<\/Link>/);
   assert.match(source, /href="\/login"/);
   assert.match(source, /pageState\.tournaments\.map/);
-  assert.doesNotMatch(
+  assert.match(
     source,
+    /localStorage\.removeItem\("activeTournamentId"\)/
+  );
+  assert.match(
+    source,
+    /localStorage\.removeItem\("activeTournamentName"\)/
+  );
+  assert.doesNotMatch(
+    source.replaceAll(/window\.localStorage\.removeItem\([^\n]+\);/g, ""),
     /localStorage|sessionStorage|numtAccount|accessCode|\/api\/login/
   );
 });

@@ -357,9 +357,9 @@ export default function ActivatePage() {
               to your global TrialTab account.
             </p>
             <div className="mt-9 border-y border-neutral-300 py-4 text-sm leading-6 text-neutral-700">
-              Your account email does not need to match the address that received the
-              invitation. Possession of an email address alone never proves this
-              tournament identity.
+              Judge invitations must be activated with the verified email address
+              that received the invitation. The invitation remains a separate,
+              one-time credential.
             </div>
           </div>
 
@@ -497,7 +497,9 @@ export default function ActivatePage() {
               <form onSubmit={sendEstablishmentCode}>
                 <h2 className="text-2xl font-semibold">Choose your account email</h2>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  This may be different from the email that received the invitation.
+                  {preview?.type === "JUDGE"
+                    ? "Use the email address that received this Judge invitation."
+                    : "Choose the verified email for your TrialTab account."}
                 </p>
                 <label htmlFor="account-email" className="mt-6 block text-sm font-semibold">
                   Email address

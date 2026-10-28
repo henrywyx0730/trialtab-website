@@ -49,7 +49,7 @@ for (const viewport of [
         page.getByRole("heading", { name: "Tournament workflow" })
       ).toBeVisible();
 
-      for (const name of ["Teams", "Pairings", "Ballots", "Standings"]) {
+      for (const name of ["Teams", "Judges", "Pairings", "Ballots", "Standings"]) {
         await expect(
           page.getByRole("link", { name: new RegExp(`^${name}`) })
         ).toBeVisible();

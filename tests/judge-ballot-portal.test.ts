@@ -11,6 +11,7 @@ import {
   loadJudgeBallot,
   loadJudgeTournaments,
   saveJudgeBallot,
+  selectAuthorizedJudgeTournament,
   submitJudgeBallot,
 } from "../lib/ballots/judge-ballot-portal";
 
@@ -268,6 +269,21 @@ test("assigned pairing and own-ballot reads use only scoped production endpoints
   assert.equal(
     ballotFetch.calls[0].input,
     "/api/judge/ballots?pairingId=pairing-a"
+  );
+});
+
+test("Judge navigation accepts only a tournament in the live JUDGE projection", () => {
+  const tournaments = [
+    { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" as const },
+    { id: "tournament-b", name: "Tournament B", rounds: 4, format: "6v6" as const },
+  ];
+  assert.equal(
+    selectAuthorizedJudgeTournament(tournaments, "tournament-b")?.id,
+    "tournament-b"
+  );
+  assert.equal(
+    selectAuthorizedJudgeTournament(tournaments, "foreign-tournament")?.id,
+    "tournament-a"
   );
 });
 

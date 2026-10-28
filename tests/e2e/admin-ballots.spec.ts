@@ -11,13 +11,14 @@ const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
 
 async function authenticatedAdminContext(
   browser: Browser,
-  viewport: Readonly<{ width: number; height: number }>
+  viewport: Readonly<{ width: number; height: number }>,
+  token = state.users.admin.token
 ) {
   const context = await browser.newContext({ viewport });
   await context.addCookies([
     {
       name: state.cookieName,
-      value: state.users.admin.token,
+      value: token,
       url: state.baseURL,
       httpOnly: true,
       secure: false,
@@ -100,7 +101,40 @@ test("ADMIN paper-ballot workspace records one complete tied 4v4 ballot", async 
       await route.continue();
     });
     const submit = page.getByRole("button", { name: "Submit paper ballot" });
-    await submit.evaluate((button) => {
+    await submit.click();
+    const confirmation = page.getByRole("dialog", {
+      name: "Submit committed paper Ballot?",
+    });
+    await expect(confirmation).toBeVisible();
+    await expect(
+      confirmation.getByText(/cannot currently be removed/)
+    ).toBeVisible();
+    await expect(confirmation.getByText(state.tournament.name)).toBeVisible();
+    await expect(confirmation.getByText(/Round 2/)).toBeVisible();
+    await expect(confirmation.getByText("Paper Judge")).toBeVisible();
+    const confirmSubmission = confirmation.getByRole("button", {
+      name: "Submit committed paper Ballot",
+    });
+    await expect(confirmSubmission).toBeDisabled();
+    await testInfo.attach("admin-paper-ballot-confirmation-desktop", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth > window.innerWidth
+      )
+    ).toBe(false);
+    await testInfo.attach("admin-paper-ballot-confirmation-mobile", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await confirmation
+      .getByLabel(/A second person independently checked/)
+      .check();
+    await confirmSubmission.evaluate((button) => {
       (button as HTMLButtonElement).click();
       (button as HTMLButtonElement).click();
     });
@@ -164,12 +198,66 @@ test("ADMIN paper-ballot workspace records one complete tied 4v4 ballot", async 
           score.slot === null
       )?.comment
     ).toBe("Clear paper-ballot opening feedback");
+
+    const deleteResult = await page.evaluate(async (ballotId) => {
+      const session = await fetch("/api/auth/me", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const sessionBody = (await session.json()) as { csrfToken: string };
+      const response = await fetch(
+        `/api/ballots?id=${encodeURIComponent(ballotId)}`,
+        {
+          method: "DELETE",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "x-numt-csrf": sessionBody.csrfToken,
+          },
+          body: JSON.stringify({}),
+        }
+      );
+      return { status: response.status, body: await response.json() };
+    }, created!.id);
+    expect(deleteResult).toEqual({
+      status: 409,
+      body: { error: "COMMITTED_HISTORY" },
+    });
+    await testInfo.attach("admin-ballot-entry-desktop", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+
+    await page.goto(
+      `/ballot-review?tournamentId=${encodeURIComponent(state.tournament.id)}`
+    );
+    const paperCard = page
+      .getByText("Judge metadata: Paper Judge", { exact: true })
+      .locator("xpath=ancestor::div[@data-ballot-id][1]");
+    await expect(paperCard).toBeVisible();
+    await expect(paperCard.getByText("Paper Ballot", { exact: true })).toBeVisible();
+    await expect(
+      paperCard.getByText("Submitted · counted", { exact: true })
+    ).toBeVisible();
+    await expect(paperCard.getByRole("button", { name: "Delete Draft" })).toHaveCount(0);
+    await expect(paperCard.getByText(/Deletion is unavailable/)).toBeVisible();
+    await expect(
+      page.getByRole("combobox", { name: "Filter Ballots by round" })
+    ).toBeVisible();
+    await expect(
+      page.getByRole("combobox", { name: "Filter Ballots by pairing" })
+    ).toBeVisible();
+    await testInfo.attach("ballot-review-paper-desktop", {
+      body: await page.screenshot({ fullPage: true }),
+      contentType: "image/png",
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth
       )
     ).toBe(false);
-    await testInfo.attach("admin-ballot-entry-desktop", {
+    await testInfo.attach("ballot-review-paper-mobile", {
       body: await page.screenshot({ fullPage: true }),
       contentType: "image/png",
     });
@@ -251,6 +339,59 @@ test("ADMIN paper-ballot workspace keeps 4v4 scoring sequential on mobile", asyn
       body: await page.screenshot({ fullPage: true }),
       contentType: "image/png",
     });
+  } finally {
+    await context.close();
+  }
+});
+
+test("ADMIN Ballot Entry warns before invalidating a Session with unsaved work", async ({
+  browser,
+}) => {
+  const context = await authenticatedAdminContext(
+    browser,
+    { width: 1280, height: 900 },
+    state.users.admin.ballotSignOutToken
+  );
+  try {
+    const page = await context.newPage();
+    await page.goto("/ballots");
+    await page
+      .getByRole("combobox", { name: "Selected tournament" })
+      .selectOption(state.tournament.id);
+    await page
+      .getByRole("combobox", { name: "Selected pairing" })
+      .selectOption(state.additionalPairing.id);
+    await page.getByLabel("Judge name on paper ballot").fill("Unsaved Judge");
+    await page.locator("input[data-score-key]").first().fill("9");
+    const comment = page.getByLabel("Prosecution Opening Statement comments");
+    await comment.fill("Keep this unsaved comment");
+
+    const messages: string[] = [];
+    page.on("dialog", async (dialog) => {
+      messages.push(dialog.message());
+      if (messages.length === 1) await dialog.dismiss();
+      else await dialog.accept();
+    });
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL(/\/ballots$/);
+    await expect(comment).toHaveValue("Keep this unsaved comment");
+    const stillAuthenticated = await page.evaluate(async () => {
+      const response = await fetch("/api/auth/me", {
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      return response.status;
+    });
+    expect(stillAuthenticated).toBe(200);
+
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page).toHaveURL("/");
+    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    expect(messages).toHaveLength(2);
+    expect(messages.every((message) => message.includes("unsaved ballot changes"))).toBe(
+      true
+    );
   } finally {
     await context.close();
   }

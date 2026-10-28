@@ -45,6 +45,7 @@ async function makeFixture() {
       { id: "admin-a" },
       { id: "admin-b" },
       { id: "judge-user-a" },
+      { id: "judge-user-a2" },
       { id: "participant-a" },
     ],
   });
@@ -53,6 +54,7 @@ async function makeFixture() {
       { id: "membership-admin-a", userId: "admin-a", tournamentId: "tournament-a", role: "ADMIN" },
       { id: "membership-admin-b", userId: "admin-b", tournamentId: "tournament-b", role: "ADMIN" },
       { id: "membership-judge-a", userId: "judge-user-a", tournamentId: "tournament-a", role: "JUDGE" },
+      { id: "membership-judge-a2", userId: "judge-user-a2", tournamentId: "tournament-a", role: "JUDGE" },
       { id: "membership-participant-a", userId: "participant-a", tournamentId: "tournament-a", role: "PARTICIPANT" },
     ],
   });
@@ -68,6 +70,7 @@ async function makeFixture() {
     data: [
       { id: "pairing-a1", tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a1", defenseId: "team-a2", room: "A101" },
       { id: "pairing-a2", tournamentId: "tournament-a", roundNumber: 2, prosecutionId: "team-a2", defenseId: "team-a1", room: "A102" },
+      { id: "pairing-a3", tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a2", defenseId: "team-a1", room: "A103" },
       { id: "pairing-b1", tournamentId: "tournament-b", roundNumber: 1, prosecutionId: "team-b1", defenseId: "team-b2", room: "B201" },
     ],
   });
@@ -80,8 +83,28 @@ async function makeFixture() {
   });
   await database.judgeAssignment.createMany({
     data: [
-      { id: "assignment-a", pairingId: "pairing-a1", judgeId: "judge-a" },
-      { id: "assignment-b", pairingId: "pairing-b1", judgeId: "judge-b" },
+      { id: "assignment-a", pairingId: "pairing-a1", judgeId: "judge-a", position: "PRESIDING" },
+      { id: "assignment-b", pairingId: "pairing-b1", judgeId: "judge-b", position: "SCORING" },
+    ],
+  });
+  await database.tournamentIdentity.createMany({
+    data: [
+      {
+        id: "identity-a",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        judgeId: "judge-a",
+        claimedByUserId: "judge-user-a",
+        claimedAt: now,
+      },
+      {
+        id: "identity-a2",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        judgeId: "judge-a2",
+        claimedByUserId: "judge-user-a2",
+        claimedAt: now,
+      },
     ],
   });
 
@@ -134,7 +157,7 @@ async function makeFixture() {
   }
 
   function request(
-    method: "GET" | "POST" | "DELETE",
+    method: "GET" | "POST" | "PATCH" | "DELETE",
     options: {
       userId?: string;
       tournamentId?: string;
@@ -194,6 +217,7 @@ test("ADMIN lists only minimized assignments in the exact tournament", () =>
         roundNumber: 1,
         room: "A101",
         status: "assigned",
+        position: "PRESIDING",
       },
     ]);
     assert.doesNotMatch(
@@ -207,13 +231,14 @@ test("ADMIN creates and deletes exact-tournament assignments", () =>
     const created = await handlers.createAssignment(
       request("POST", {
         userId: "admin-a",
-        body: { judgeId: "judge-a", pairingId: "pairing-a2" },
+        body: { judgeId: "judge-a", pairingId: "pairing-a2", position: "SCORING" },
       })
     );
     assert.equal(created.status, 201);
     const createdBody = (await json(created)) as Record<string, unknown>;
     assert.equal(createdBody.judgeId, "judge-a");
     assert.equal(createdBody.pairingId, "pairing-a2");
+    assert.equal(createdBody.position, "SCORING");
 
     const deleted = await handlers.deleteAssignment(
       request("DELETE", {
@@ -226,6 +251,29 @@ test("ADMIN creates and deletes exact-tournament assignments", () =>
     assert.equal(
       await database.judgeAssignment.count({
         where: { id: String(createdBody.id) },
+      }),
+      0
+    );
+  }));
+
+test("assignment creation requires a distinct Presiding or Scoring position", () =>
+  fixture(async ({ database, handlers, request }) => {
+    for (const position of [undefined, "assigned", "PRESIDING_JUDGE"]) {
+      const response = await handlers.createAssignment(
+        request("POST", {
+          userId: "admin-a",
+          body: {
+            judgeId: "judge-a2",
+            pairingId: "pairing-a2",
+            position,
+          },
+        })
+      );
+      assert.equal(response.status, 400);
+    }
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { judgeId: "judge-a2", pairingId: "pairing-a2" },
       }),
       0
     );
@@ -247,7 +295,7 @@ test("assignment management denies wrong roles and cross-tournament substitution
           await handlers.createAssignment(
             request("POST", {
               userId,
-              body: { judgeId: "judge-a2", pairingId: "pairing-a2" },
+              body: { judgeId: "judge-a2", pairingId: "pairing-a2", position: "PRESIDING" },
             })
           )
         ).status,
@@ -274,13 +322,13 @@ test("assignment management denies wrong roles and cross-tournament substitution
       await handlers.createAssignment(
         request("POST", {
           userId: "admin-a",
-          body: { judgeId: "judge-b", pairingId: "pairing-a2" },
+          body: { judgeId: "judge-b", pairingId: "pairing-a2", position: "PRESIDING" },
         })
       ),
       await handlers.createAssignment(
         request("POST", {
           userId: "admin-a",
-          body: { judgeId: "judge-a2", pairingId: "pairing-b1" },
+          body: { judgeId: "judge-a2", pairingId: "pairing-b1", position: "SCORING" },
         })
       ),
       await handlers.deleteAssignment(
@@ -299,7 +347,7 @@ test("duplicate and concurrent assignment creation produce one authority row", (
     const duplicate = await handlers.createAssignment(
       request("POST", {
         userId: "admin-a",
-        body: { judgeId: "judge-a", pairingId: "pairing-a1" },
+        body: { judgeId: "judge-a", pairingId: "pairing-a1", position: "PRESIDING" },
       })
     );
     assert.equal(duplicate.status, 409);
@@ -308,13 +356,13 @@ test("duplicate and concurrent assignment creation produce one authority row", (
       handlers.createAssignment(
         request("POST", {
           userId: "admin-a",
-          body: { judgeId: "judge-a2", pairingId: "pairing-a2" },
+          body: { judgeId: "judge-a2", pairingId: "pairing-a2", position: "PRESIDING" },
         })
       ),
       handlers.createAssignment(
         request("POST", {
           userId: "admin-a",
-          body: { judgeId: "judge-a2", pairingId: "pairing-a2" },
+          body: { judgeId: "judge-a2", pairingId: "pairing-a2", position: "PRESIDING" },
         })
       ),
     ]);
@@ -330,9 +378,381 @@ test("duplicate and concurrent assignment creation produce one authority row", (
     );
   }));
 
+test("each Pairing position accepts only one active Judge, including concurrent attempts", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const occupied = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a1",
+          position: "PRESIDING",
+        },
+      })
+    );
+    assert.equal(occupied.status, 409);
+
+    const responses = await Promise.all([
+      handlers.createAssignment(
+        request("POST", {
+          userId: "admin-a",
+          body: {
+            judgeId: "judge-a",
+            pairingId: "pairing-a2",
+            position: "SCORING",
+          },
+        })
+      ),
+      handlers.createAssignment(
+        request("POST", {
+          userId: "admin-a",
+          body: {
+            judgeId: "judge-a2",
+            pairingId: "pairing-a2",
+            position: "SCORING",
+          },
+        })
+      ),
+    ]);
+    assert.deepEqual(
+      responses.map(({ status }) => status).sort(),
+      [201, 409]
+    );
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { pairingId: "pairing-a2", position: "SCORING" },
+      }),
+      1
+    );
+  }));
+
+test("a Judge cannot be assigned to two Pairings in the same round", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const response = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a",
+          pairingId: "pairing-a3",
+          position: "SCORING",
+        },
+      })
+    );
+
+    assert.equal(response.status, 409);
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { judgeId: "judge-a", pairingId: "pairing-a3" },
+      }),
+      0
+    );
+  }));
+
+test("assignment creation requires a claimed active Judge membership", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.tournamentMembership.delete({
+      where: { id: "membership-judge-a2" },
+    });
+    const revoked = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a2",
+          position: "SCORING",
+        },
+      })
+    );
+    assert.equal(revoked.status, 409);
+
+    await database.tournamentMembership.create({
+      data: {
+        id: "membership-judge-a2-restored",
+        userId: "judge-user-a2",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+    });
+    await database.user.update({
+      where: { id: "judge-user-a2" },
+      data: { status: "DISABLED", disabledAt: now },
+    });
+    const disabled = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a2",
+          position: "SCORING",
+        },
+      })
+    );
+    assert.equal(disabled.status, 409);
+  }));
+
+test("assignments with any Ballot cannot be removed or silently reassigned", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.ballot.create({
+      data: {
+        id: "ballot-a",
+        pairingId: "pairing-a1",
+        judgeAssignmentId: "assignment-a",
+        judgeName: "Judge A",
+        provenance: "JUDGE_ONLINE",
+        lifecycleStatus: "DRAFT",
+        submitted: false,
+      },
+    });
+
+    const response = await handlers.deleteAssignment(
+      request("DELETE", {
+        userId: "admin-a",
+        body: { assignmentId: "assignment-a" },
+      })
+    );
+    assert.equal(response.status, 409);
+    assert.ok(
+      await database.judgeAssignment.findUnique({
+        where: { id: "assignment-a" },
+      })
+    );
+    assert.ok(await database.ballot.findUnique({ where: { id: "ballot-a" } }));
+  }));
+
+test("a membership-revoked assignment can be removed only before Ballot activity", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+    const removed = await handlers.deleteAssignment(
+      request("DELETE", {
+        userId: "admin-a",
+        body: { assignmentId: "assignment-a" },
+      })
+    );
+    assert.equal(removed.status, 200);
+    assert.equal(
+      await database.judgeAssignment.count({ where: { id: "assignment-a" } }),
+      0
+    );
+  }));
+
+test("ADMIN explicitly reactivates a restored Judge assignment without changing its Draft", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.ballot.create({
+      data: {
+        id: "ballot-reactivate",
+        pairingId: "pairing-a1",
+        judgeAssignmentId: "assignment-a",
+        judgeName: "Judge A",
+        provenance: "JUDGE_ONLINE",
+        lifecycleStatus: "DRAFT",
+        submitted: false,
+        scores: {
+          create: {
+            side: "P",
+            category: "opening",
+            value: 9,
+            comment: "Preserve this Draft comment",
+          },
+        },
+        revisions: {
+          create: {
+            revisionNumber: 1,
+            actorUserId: "judge-user-a",
+            actorRole: "JUDGE",
+            action: "DRAFT_SAVED",
+            lifecycleStatus: "DRAFT",
+            snapshotJson: '{"preserved":true}',
+          },
+        },
+      },
+    });
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+    await database.tournamentMembership.delete({
+      where: { id: "membership-judge-a" },
+    });
+
+    const withoutMembership = await handlers.reactivateAssignment(
+      request("PATCH", {
+        userId: "admin-a",
+        body: { assignmentId: "assignment-a" },
+      })
+    );
+    assert.equal(withoutMembership.status, 409);
+
+    await database.tournamentMembership.create({
+      data: {
+        id: "membership-judge-a-restored",
+        userId: "judge-user-a",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+      },
+    });
+    const reactivated = await handlers.reactivateAssignment(
+      request("PATCH", {
+        userId: "admin-a",
+        body: { assignmentId: "assignment-a" },
+      })
+    );
+
+    assert.equal(reactivated.status, 200);
+    assert.deepEqual(await json(reactivated), { reactivated: true });
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "assignment-a" },
+        })
+      ).status,
+      "assigned"
+    );
+    const preserved = await database.ballot.findUniqueOrThrow({
+      where: { id: "ballot-reactivate" },
+      include: { scores: true, revisions: true },
+    });
+    assert.equal(preserved.lifecycleStatus, "DRAFT");
+    assert.equal(preserved.scores[0].comment, "Preserve this Draft comment");
+    assert.equal(preserved.revisions[0].snapshotJson, '{"preserved":true}');
+  }));
+
+test("reactivation requires exact ADMIN scope, CSRF, and trusted Origin", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+
+    const attempts = [
+      request("PATCH", {
+        userId: "judge-user-a",
+        body: { assignmentId: "assignment-a" },
+      }),
+      request("PATCH", {
+        userId: "admin-b",
+        body: { assignmentId: "assignment-a" },
+      }),
+      request("PATCH", {
+        userId: "admin-a",
+        csrf: "invalid",
+        body: { assignmentId: "assignment-a" },
+      }),
+      request("PATCH", {
+        userId: "admin-a",
+        requestOrigin: "https://attacker.example",
+        body: { assignmentId: "assignment-a" },
+      }),
+    ];
+    const statuses = [];
+    for (const attempt of attempts) {
+      statuses.push((await handlers.reactivateAssignment(attempt)).status);
+    }
+    assert.deepEqual(statuses, [403, 404, 403, 403]);
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "assignment-a" },
+        })
+      ).status,
+      "membership_revoked"
+    );
+  }));
+
+test("reactivation rejects submitted, superseded, and concurrent assignment changes", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+    const concurrent = await Promise.all([
+      handlers.reactivateAssignment(
+        request("PATCH", {
+          userId: "admin-a",
+          body: { assignmentId: "assignment-a" },
+        })
+      ),
+      handlers.reactivateAssignment(
+        request("PATCH", {
+          userId: "admin-a",
+          body: { assignmentId: "assignment-a" },
+        })
+      ),
+    ]);
+    assert.deepEqual(
+      concurrent.map(({ status }) => status).sort(),
+      [200, 409]
+    );
+
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+    await database.judgeAssignment.create({
+      data: {
+        id: "assignment-superseding",
+        pairingId: "pairing-a1",
+        judgeId: "judge-a2",
+        position: "PRESIDING",
+        status: "assigned",
+      },
+    });
+    assert.equal(
+      (
+        await handlers.reactivateAssignment(
+          request("PATCH", {
+            userId: "admin-a",
+            body: { assignmentId: "assignment-a" },
+          })
+        )
+      ).status,
+      409
+    );
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "assignment-a" },
+        })
+      ).status,
+      "membership_revoked"
+    );
+    await database.judgeAssignment.delete({
+      where: { id: "assignment-superseding" },
+    });
+
+    await database.ballot.create({
+      data: {
+        id: "submitted-ballot",
+        pairingId: "pairing-a1",
+        judgeAssignmentId: "assignment-a",
+        judgeName: "Judge A",
+        provenance: "JUDGE_ONLINE",
+        lifecycleStatus: "SUBMITTED",
+        submitted: true,
+      },
+    });
+    assert.equal(
+      (
+        await handlers.reactivateAssignment(
+          request("PATCH", {
+            userId: "admin-a",
+            body: { assignmentId: "assignment-a" },
+          })
+        )
+      ).status,
+      409
+    );
+  }));
+
 test("ADMIN mutations require modern Session, CSRF, trusted origin, metadata, and JSON", () =>
   fixture(async ({ database, handlers, request }) => {
-    const body = { judgeId: "judge-a2", pairingId: "pairing-a2" };
+    const body = {
+      judgeId: "judge-a2",
+      pairingId: "pairing-a2",
+      position: "PRESIDING",
+    };
     const attempts = [
       request("POST", { body }),
       request("POST", { userId: "admin-a", csrf: "invalid", body }),
@@ -401,10 +821,39 @@ test("storage and authentication infrastructure failures remain bounded", async 
         new Request(`${origin}/api/judge-assignments`, {
           method: "POST",
           headers: { "content-type": "application/json" },
-          body: JSON.stringify({ judgeId: "judge-a", pairingId: "pairing-a1" }),
+          body: JSON.stringify({
+            judgeId: "judge-a",
+            pairingId: "pairing-a1",
+            position: "PRESIDING",
+          }),
         })
       )
     ).status,
     503
   );
+
+  const conflict = createJudgeAssignmentManagementHandlers({
+    database: {
+      async $transaction() {
+        throw Object.assign(new Error("serialization failure"), {
+          code: "P2034",
+        });
+      },
+    } as never,
+    async authenticateRead() {
+      return { userId: "admin-a", sessionId: "session-a" };
+    },
+    async authenticateMutation() {
+      return { userId: "admin-a", sessionId: "session-a" };
+    },
+  });
+  const conflicted = await conflict.reactivateAssignment(
+    new Request(`${origin}/api/judge-assignments`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ assignmentId: "assignment-a" }),
+    })
+  );
+  assert.equal(conflicted.status, 409);
+  assert.deepEqual(await json(conflicted), { error: "ASSIGNMENT_CONFLICT" });
 });

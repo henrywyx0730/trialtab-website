@@ -107,6 +107,16 @@ test("production JudgeAssignment route enforces ADMIN scope and modern mutation 
         { id: "membership-judge-a", userId: "judge-user-a", tournamentId: "tournament-a", role: "JUDGE" },
       ],
     });
+    await prisma.tournamentIdentity.create({
+      data: {
+        id: "judge-identity-a",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        judgeId: "judge-a",
+        claimedByUserId: "judge-user-a",
+        claimedAt: now,
+      },
+    });
 
     const sessions = createSessionLifecycleService({ database: prisma });
     const adminSession = await sessions.createForUser({ userId: "admin-a", now });
@@ -143,7 +153,11 @@ test("production JudgeAssignment route enforces ADMIN scope and modern mutation 
       new Request(`${origin}/api/judge-assignments`, {
         method: "POST",
         headers: headers(adminSession, true),
-        body: JSON.stringify({ judgeId: "judge-a", pairingId: "pairing-a" }),
+        body: JSON.stringify({
+          judgeId: "judge-a",
+          pairingId: "pairing-a",
+          position: "PRESIDING",
+        }),
       })
     );
     assert.equal(created.status, 201);
@@ -165,10 +179,35 @@ test("production JudgeAssignment route enforces ADMIN scope and modern mutation 
       new Request(`${origin}/api/judge-assignments`, {
         method: "POST",
         headers: headers(judgeSession, true),
-        body: JSON.stringify({ judgeId: "judge-a", pairingId: "pairing-a" }),
+        body: JSON.stringify({
+          judgeId: "judge-a",
+          pairingId: "pairing-a",
+          position: "PRESIDING",
+        }),
       })
     );
     assert.equal(denied.status, 403);
+
+    await prisma.judgeAssignment.update({
+      where: { id: createdBody.id },
+      data: { status: "membership_revoked" },
+    });
+    const reactivated = await route.PATCH(
+      new Request(`${origin}/api/judge-assignments`, {
+        method: "PATCH",
+        headers: headers(adminSession, true),
+        body: JSON.stringify({ assignmentId: createdBody.id }),
+      })
+    );
+    assert.equal(reactivated.status, 200);
+    assert.equal(
+      (
+        await prisma.judgeAssignment.findUniqueOrThrow({
+          where: { id: createdBody.id },
+        })
+      ).status,
+      "assigned"
+    );
 
     const deleted = await route.DELETE(
       new Request(`${origin}/api/judge-assignments`, {

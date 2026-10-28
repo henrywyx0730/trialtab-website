@@ -259,7 +259,7 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
     const valid = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
-        email: "Person@Example.test",
+        email: "Invite@Example.test",
       })
     );
     assert.equal(valid.status, 202);
@@ -279,7 +279,7 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
     assert.equal(fixture.messages.length, 0);
     assert.equal(fixture.deferred.length, 1);
     await fixture.deferred.shift()?.();
-    assert.equal(fixture.messages[0].recipientEmail, "Person@Example.test");
+    assert.equal(fixture.messages[0].recipientEmail, "Invite@Example.test");
     assert.equal(fixture.messages[0].purpose, "ACCOUNT_ESTABLISHMENT");
 
     await fixture.database.user.create({ data: { id: "existing" } });
@@ -325,6 +325,13 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
         email: "unused@example.test",
       })
     );
+    const mismatched =
+      await fixture.handlers.requestAccountEstablishmentChallenge(
+        post("/api/activate/account-establishment/challenges", {
+          activationId: fixture.issued.activationId,
+          email: "different@example.test",
+        })
+      );
     const disabled = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
@@ -333,12 +340,15 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
     );
     assert.equal(existing.status, 202);
     assert.equal(invalid.status, 202);
+    assert.equal(mismatched.status, 202);
     assert.equal(disabled.status, 202);
     const existingBody = await json(existing);
     const invalidBody = await json(invalid);
+    const mismatchedBody = await json(mismatched);
     const disabledBody = await json(disabled);
     const existingSelector = selectorFromResponse(existingBody);
     const invalidSelector = selectorFromResponse(invalidBody);
+    const mismatchedSelector = selectorFromResponse(mismatchedBody);
     const disabledSelector = selectorFromResponse(disabledBody);
     assert.equal(
       JSON.stringify(existingBody).length,
@@ -349,16 +359,26 @@ test("establishment challenge is activation-gated, enumeration-safe, and deferre
       JSON.stringify(validBody).length
     );
     assert.equal(
+      JSON.stringify(mismatchedBody).length,
+      JSON.stringify(validBody).length
+    );
+    assert.equal(
       JSON.stringify(disabledBody).length,
       JSON.stringify(validBody).length
     );
     assert.equal(existing.headers.get("cache-control"), "private, no-store");
     assert.equal(invalid.headers.get("cache-control"), "private, no-store");
+    assert.equal(
+      mismatched.headers.get("cache-control"),
+      "private, no-store"
+    );
     assert.equal(disabled.headers.get("cache-control"), "private, no-store");
     assert.notEqual(existingSelector, realSelector);
     assert.notEqual(invalidSelector, realSelector);
+    assert.notEqual(mismatchedSelector, realSelector);
     assert.notEqual(disabledSelector, realSelector);
     assert.notEqual(existingSelector, invalidSelector);
+    assert.notEqual(invalidSelector, mismatchedSelector);
     assert.notEqual(invalidSelector, disabledSelector);
     assert.deepEqual(
       {
@@ -397,7 +417,7 @@ test("account completion atomically establishes the claim then writes the cookie
     const challengeResponse = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
-        email: "person@example.test",
+        email: "invite@example.test",
       })
     );
     const selector = selectorFromResponse(await json(challengeResponse));
@@ -433,8 +453,8 @@ test("authenticated claim requires exact-session CSRF and rotates the session", 
       data: {
         id: "user-1-email",
         userId: "user-1",
-        displayEmail: "user@example.test",
-        normalizedEmail: "user@example.test",
+        displayEmail: "invite@example.test",
+        normalizedEmail: "invite@example.test",
         verifiedAt: now,
         isPrimary: true,
       },
@@ -550,7 +570,7 @@ test("a post-commit cookie failure revokes the newly created session", () =>
     const challengeResponse = await fixture.handlers.requestAccountEstablishmentChallenge(
       post("/api/activate/account-establishment/challenges", {
         activationId: fixture.issued.activationId,
-        email: "cookie-failure@example.test",
+        email: "invite@example.test",
       })
     );
     const selector = selectorFromResponse(await json(challengeResponse));

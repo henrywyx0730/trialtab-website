@@ -19,6 +19,18 @@ export type AdminDashboardResult =
   | Readonly<{ kind: "FORBIDDEN" }>
   | Readonly<{ kind: "UNAVAILABLE" }>;
 
+export function selectAuthorizedAdminTournament(
+  tournaments: readonly AdminTournament[],
+  requestedTournamentId: string | null,
+  rememberedTournamentId: string | null
+) {
+  return (
+    tournaments.find(({ id }) => id === requestedTournamentId) ??
+    tournaments.find(({ id }) => id === rememberedTournamentId) ??
+    tournaments[0]
+  );
+}
+
 type JsonObject = Record<string, unknown>;
 
 function isObject(value: unknown): value is JsonObject {

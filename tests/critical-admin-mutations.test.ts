@@ -580,7 +580,15 @@ test("ADMIN ballot mutations preserve scoring and atomically replace child rows"
     const correctionSnapshot = JSON.parse(correction.snapshotJson);
     assert.equal(correctionSnapshot.before.ballot.lifecycleStatus, "SUBMITTED");
     assert.equal(correctionSnapshot.after.ballot.lifecycleStatus, "SUBMITTED");
-    assert.equal((await handlers.deleteBallot(request({ method: "DELETE", path: `/api/ballots?id=${created.id}`, userId: "admin-a" }))).status, 409);
+    const deletion = await handlers.deleteBallot(
+      request({
+        method: "DELETE",
+        path: `/api/ballots?id=${created.id}`,
+        userId: "admin-a",
+      })
+    );
+    assert.equal(deletion.status, 409);
+    assert.deepEqual(await body(deletion), { error: "COMMITTED_HISTORY" });
     assert.equal(await database.ballot.count({ where: { id: created.id } }), 1);
   }));
 
@@ -603,6 +611,16 @@ test("ADMIN reopening is reasoned, revision-checked, and scoped to one online Ba
         tournamentId: "tournament-a",
         name: "Operational Judge A",
         accessCode: "legacy-operational-a",
+      },
+    });
+    await database.tournamentIdentity.create({
+      data: {
+        id: "operational-judge-identity-a",
+        tournamentId: "tournament-a",
+        type: "JUDGE",
+        claimedByUserId: "judge-a",
+        judgeId: "operational-judge-a",
+        claimedAt: now,
       },
     });
     await database.judgeAssignment.create({

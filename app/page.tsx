@@ -6,18 +6,23 @@ import { useCallback, useEffect, useState } from "react";
 
 import TrialTabBrand from "@/components/trialtab-brand";
 import {
+  homepageTournamentDestination,
   loadHomepage,
+  type HomepageTournament,
   type HomepageLoadResult,
 } from "@/lib/identity/homepage-client";
+import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-client";
 
 type PageState = HomepageLoadResult | Readonly<{ kind: "LOADING" }>;
 
-function formatRankingFormula(value: string) {
-  return value === "legacy_v1" ? "Legacy ranking" : "Opponent-adjusted ranking";
+function formatRankingFormula(value: HomepageTournament["rankingFormulaVersion"]) {
+  return value === "legacy_v1" ? "Legacy" : "Opponent-adjusted";
 }
 
 export default function Home() {
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
+  const [signingOut, setSigningOut] = useState(false);
+  const [accountMessage, setAccountMessage] = useState("");
 
   const refresh = useCallback(async () => {
     setPageState({ kind: "LOADING" });
@@ -34,6 +39,22 @@ export default function Home() {
     };
   }, []);
 
+  async function signOut() {
+    setSigningOut(true);
+    setAccountMessage("");
+    const result = await logoutAuthenticatedUser();
+    setSigningOut(false);
+    if (result.kind === "UNAVAILABLE") {
+      setAccountMessage(
+        "TrialTab could not sign you out. Check your connection and try again."
+      );
+      return;
+    }
+    window.localStorage.removeItem("activeTournamentId");
+    window.localStorage.removeItem("activeTournamentName");
+    setPageState({ kind: "ANONYMOUS" });
+  }
+
   return (
     <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-12">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-6xl flex-col">
@@ -45,9 +66,20 @@ export default function Home() {
                 Use invitation
               </Link>
             ) : null}
-            <Link href="/login" className="hover:underline">
-              {pageState.kind === "AUTHENTICATED" ? "Account" : "Sign in"}
-            </Link>
+            {pageState.kind === "AUTHENTICATED" ? (
+              <button
+                type="button"
+                onClick={() => void signOut()}
+                disabled={signingOut}
+                className="hover:underline disabled:cursor-not-allowed disabled:text-neutral-500"
+              >
+                {signingOut ? "Signing out..." : "Sign out"}
+              </button>
+            ) : (
+              <Link href="/login" className="hover:underline">
+                Sign in
+              </Link>
+            )}
           </nav>
         </header>
 
@@ -123,22 +155,22 @@ export default function Home() {
 
         {pageState.kind === "AUTHENTICATED" ? (
           <section className="flex-1 py-10 sm:py-14">
-            <div className="flex flex-col gap-6 border-b border-neutral-300 pb-8 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
-                  Your tournaments
-                </h1>
-                <p className="mt-4 max-w-2xl text-base leading-7 text-neutral-700">
-                  This list reflects your current tournament memberships. Each
-                  workflow verifies your role again when opened.
-                </p>
-              </div>
-              <Link
-                href="/judge"
-                className="rounded-md bg-black px-5 py-3 text-center text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+            {accountMessage ? (
+              <p
+                role="status"
+                aria-live="polite"
+                className="mb-6 border-l-2 border-black bg-neutral-100 px-4 py-3 text-sm leading-6"
               >
-                Open Judge Portal
-              </Link>
+                {accountMessage}
+              </p>
+            ) : null}
+            <div className="border-b border-neutral-300 pb-7">
+              <h1 className="text-4xl font-semibold tracking-tight sm:text-5xl">
+                Your tournaments
+              </h1>
+              <p className="mt-3 max-w-2xl text-base leading-7 text-neutral-700">
+                Manage the tournaments you&rsquo;re part of.
+              </p>
             </div>
 
             {pageState.tournaments.length === 0 ? (
@@ -153,23 +185,57 @@ export default function Home() {
                 </Link>
               </div>
             ) : (
-              <ul className="mt-8 divide-y divide-neutral-300 border-y border-neutral-300">
-                {pageState.tournaments.map((tournament) => (
-                  <li
-                    key={tournament.id}
-                    className="grid gap-3 py-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-                  >
-                    <div>
-                      <h2 className="text-lg font-semibold">{tournament.name}</h2>
-                      <p className="mt-1 text-sm text-neutral-600">
-                        {tournament.format} · {tournament.rounds} rounds
-                      </p>
-                    </div>
-                    <p className="text-sm font-medium text-neutral-700">
-                      {formatRankingFormula(tournament.rankingFormulaVersion)}
-                    </p>
-                  </li>
-                ))}
+              <ul className="mt-6 divide-y divide-neutral-300 border-b border-neutral-300">
+                {pageState.tournaments.map((tournament) => {
+                  const destination = homepageTournamentDestination(tournament);
+                  const details = (
+                    <>
+                      <div className="min-w-0">
+                        <h2 className="text-lg font-semibold text-black group-hover:text-[#0727bd]">
+                          {tournament.name}
+                        </h2>
+                        <p className="mt-1 text-sm leading-6 text-neutral-600">
+                          {tournament.format} · {tournament.rounds} rounds · Ranking:{" "}
+                          {formatRankingFormula(
+                            tournament.rankingFormulaVersion
+                          )}
+                        </p>
+                      </div>
+                      {destination ? (
+                        <span className="flex shrink-0 items-center gap-3 text-sm font-semibold text-[#0727bd]">
+                          {destination.label}
+                          <span
+                            aria-hidden="true"
+                            className="text-lg transition-transform group-hover:translate-x-1 motion-reduce:transform-none"
+                          >
+                            →
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="shrink-0 text-sm font-medium text-neutral-500">
+                          Participant membership
+                        </span>
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <li key={tournament.id}>
+                      {destination ? (
+                        <Link
+                          href={destination.href}
+                          className="group grid cursor-pointer gap-4 rounded-sm px-3 py-5 outline-none transition-colors hover:bg-neutral-50 focus-visible:ring-2 focus-visible:ring-[#0727bd] focus-visible:ring-offset-2 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
+                        >
+                          {details}
+                        </Link>
+                      ) : (
+                        <div className="grid gap-4 px-3 py-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                          {details}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </section>

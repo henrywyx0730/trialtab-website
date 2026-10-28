@@ -10,6 +10,15 @@ export type TournamentOption = Readonly<{
   format: "4v4" | "6v6";
 }>;
 
+export function selectAuthorizedJudgeTournament(
+  tournaments: readonly TournamentOption[],
+  requestedTournamentId: string | null
+) {
+  return (
+    tournaments.find(({ id }) => id === requestedTournamentId) ?? tournaments[0]
+  );
+}
+
 type TournamentMembershipOption = TournamentOption &
   Readonly<{ role: string }>;
 

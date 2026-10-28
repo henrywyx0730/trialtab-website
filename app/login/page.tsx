@@ -1,27 +1,25 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import TrialTabBrand from "@/components/trialtab-brand";
 import {
-  logoutAuthenticatedUser,
   requestSignInCode,
   restoreAuthenticationContext,
   verifySignInCode,
-  type AuthenticationContext,
   type AuthenticationContextResult,
 } from "@/lib/identity/authentication-entry-client";
 
-type PageState = "CHECKING" | "SIGNED_OUT" | "SIGNED_IN" | "UNAVAILABLE";
+type PageState = "CHECKING" | "SIGNED_OUT" | "UNAVAILABLE";
 type EntryStep = "EMAIL" | "OTP";
-type RequestState = "IDLE" | "REQUESTING" | "VERIFYING" | "SIGNING_OUT";
+type RequestState = "IDLE" | "REQUESTING" | "VERIFYING";
 
 export default function LoginPage() {
+  const router = useRouter();
   const [pageState, setPageState] = useState<PageState>("CHECKING");
   const [entryStep, setEntryStep] = useState<EntryStep>("EMAIL");
   const [requestState, setRequestState] = useState<RequestState>("IDLE");
-  const [authentication, setAuthentication] =
-    useState<AuthenticationContext | null>(null);
   const [email, setEmail] = useState("");
   const [selector, setSelector] = useState("");
   const [otp, setOtp] = useState("");
@@ -30,13 +28,10 @@ export default function LoginPage() {
   const applyAuthenticationResult = useCallback(
     (result: AuthenticationContextResult) => {
       if (result.kind === "AUTHENTICATED") {
-        setAuthentication(result.context);
-        setPageState("SIGNED_IN");
-        setMessage("");
+        router.replace("/");
         return result.kind;
       }
 
-      setAuthentication(null);
       if (result.kind === "ANONYMOUS") {
         setPageState("SIGNED_OUT");
         return result.kind;
@@ -48,7 +43,7 @@ export default function LoginPage() {
       );
       return result.kind;
     },
-    []
+    [router]
   );
 
   const restoreSession = useCallback(async () => {
@@ -141,26 +136,6 @@ export default function LoginPage() {
     }
   }
 
-  async function signOut() {
-    setRequestState("SIGNING_OUT");
-    setMessage("");
-    const result = await logoutAuthenticatedUser();
-    setRequestState("IDLE");
-
-    if (result.kind === "UNAVAILABLE") {
-      setMessage("TrialTab could not sign you out. Check your connection and try again.");
-      return;
-    }
-
-    setAuthentication(null);
-    setEmail("");
-    setSelector("");
-    setOtp("");
-    setEntryStep("EMAIL");
-    setPageState("SIGNED_OUT");
-    setMessage("You are signed out.");
-  }
-
   function changeEmail() {
     setSelector("");
     setOtp("");
@@ -238,45 +213,6 @@ export default function LoginPage() {
                 >
                   Try again
                 </button>
-              </div>
-            ) : null}
-
-            {pageState === "SIGNED_IN" && authentication ? (
-              <div>
-                <h2 className="text-2xl font-semibold">
-                  Your TrialTab session is active
-                </h2>
-                <p className="mt-4 text-sm leading-6 text-neutral-700">
-                  You are authenticated as a global TrialTab user. Tournament roles and
-                  permissions are checked by the server when you access each workflow.
-                </p>
-                <dl className="mt-6 border-y border-neutral-300 py-4 text-sm">
-                  <div className="flex items-center justify-between gap-4">
-                    <dt className="font-medium text-neutral-600">Account ID</dt>
-                    <dd
-                      className="max-w-[65%] truncate font-mono text-xs"
-                      title={authentication.user.id}
-                    >
-                      {authentication.user.id}
-                    </dd>
-                  </div>
-                </dl>
-                <div className="mt-6 grid gap-3 sm:grid-cols-2">
-                  <Link
-                    href="/"
-                    className="rounded-md border border-black px-4 py-3 text-center text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
-                  >
-                    Return home
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => void signOut()}
-                    disabled={busy}
-                    className="rounded-md bg-black px-4 py-3 text-sm font-semibold text-white hover:bg-neutral-800 disabled:cursor-not-allowed disabled:bg-neutral-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
-                  >
-                    {requestState === "SIGNING_OUT" ? "Signing out..." : "Sign out"}
-                  </button>
-                </div>
               </div>
             ) : null}
 

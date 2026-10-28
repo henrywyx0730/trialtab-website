@@ -69,6 +69,36 @@ function abortClaim(code: ActivationClaimErrorCode): never {
   throw new ActivationClaimChallengeAbort(code);
 }
 
+async function invitedJudgeEmail(
+  database: PrismaClient | Prisma.TransactionClient,
+  resolved: ClaimableActivationCredential
+) {
+  if (resolved.identity.type !== "JUDGE") return null;
+  const identity = await database.tournamentIdentity.findUnique({
+    where: { id: resolved.identity.id },
+    select: { type: true, contactEmail: true },
+  });
+  if (identity?.type !== "JUDGE" || !identity.contactEmail) {
+    abortClaim("CLAIM_CONFLICT");
+  }
+  try {
+    return normalizeAuthenticationEmail(identity.contactEmail).normalizedEmail;
+  } catch {
+    abortClaim("CLAIM_CONFLICT");
+  }
+}
+
+async function requireMatchingJudgeInvitationEmail(
+  database: PrismaClient | Prisma.TransactionClient,
+  resolved: ClaimableActivationCredential,
+  normalizedEmail: string
+) {
+  const invitedEmail = await invitedJudgeEmail(database, resolved);
+  if (invitedEmail !== null && invitedEmail !== normalizedEmail) {
+    abortClaim("CLAIM_CONFLICT");
+  }
+}
+
 function validNow(value: Date) {
   if (!(value instanceof Date) || !Number.isFinite(value.getTime())) {
     claimError("STORE_FAILED");
@@ -295,12 +325,20 @@ export function createActivationClaimService(options: {
     try {
       return await database.$transaction(async (transaction) => {
         try {
-          await resolveActivationCredentialForClaimInTransaction(transaction, {
+          const resolved = await resolveActivationCredentialForClaimInTransaction(transaction, {
             activationId: input.activationId,
             now: operationNow,
           });
+          await requireMatchingJudgeInvitationEmail(
+            transaction,
+            resolved,
+            normalized.normalizedEmail
+          );
         } catch (error) {
-          if (error instanceof ActivationCredentialLifecycleError) {
+          if (
+            error instanceof ActivationCredentialLifecycleError ||
+            error instanceof ActivationClaimChallengeAbort
+          ) {
             return { kind: "GENERIC_NOOP" as const };
           }
           throw error;
@@ -345,6 +383,12 @@ export function createActivationClaimService(options: {
             }
             throw error;
           });
+
+          await requireMatchingJudgeInvitationEmail(
+            transaction,
+            resolved,
+            challenge.normalizedEmail
+          );
 
           if (input.presentedSession) {
             await revalidatePresentedSession(
@@ -472,6 +516,17 @@ export function createActivationClaimService(options: {
           input.activationId,
           operationNow
         );
+        const invitedEmail = await invitedJudgeEmail(transaction, resolved);
+        if (invitedEmail !== null) {
+          const ownsInvitedEmail = await transaction.userEmail.findFirst({
+            where: {
+              userId: input.userId,
+              normalizedEmail: invitedEmail,
+            },
+            select: { id: true },
+          });
+          if (!ownsInvitedEmail) abortClaim("CLAIM_CONFLICT");
+        }
         const claim = await applyIdentityClaim(transaction, {
           userId: input.userId,
           resolved,

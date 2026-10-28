@@ -59,10 +59,21 @@ export type BrowserTestState = Readonly<{
     pairing: Readonly<{ id: string }>;
   }>;
   users: Readonly<{
-    judgeA: Readonly<{ id: string; name: string; token: string }>;
+    judgeA: Readonly<{
+      id: string;
+      name: string;
+      token: string;
+      signOutToken: string;
+    }>;
     judgeB: Readonly<{ id: string; name: string; token: string }>;
     judgeC: Readonly<{ id: string; name: string; token: string }>;
-    admin: Readonly<{ id: string; token: string }>;
+    judgeD: Readonly<{ id: string; name: string; token: string }>;
+    admin: Readonly<{
+      id: string;
+      token: string;
+      signOutToken: string;
+      ballotSignOutToken: string;
+    }>;
   }>;
   invalidSessionToken: string;
   expiredSessionToken: string;
@@ -101,19 +112,24 @@ export function createBrowserTestFixtureIds(
     judges: [
       id("judge-a"),
       id("judge-b"),
+      id("judge-pending"),
+      id("judge-legacy"),
       id("judge-a-6v6"),
       id("judge-c-empty"),
+      id("judge-revocable"),
     ],
     users: [
       id("user-judge-a"),
       id("user-judge-b"),
       id("user-judge-c"),
+      id("user-judge-revocable"),
       id("user-admin"),
     ],
     userEmails: [
       id("email-judge-a"),
       id("email-judge-b"),
       id("email-judge-c"),
+      id("email-judge-revocable"),
       id("email-admin"),
     ],
     memberships: [
@@ -124,12 +140,15 @@ export function createBrowserTestFixtureIds(
       id("membership-admin-6v6"),
       id("membership-admin-empty"),
       id("membership-judge-c-empty"),
+      id("membership-judge-revocable"),
     ],
     identities: [
       id("identity-judge-a"),
       id("identity-judge-b"),
+      id("identity-judge-pending"),
       id("identity-judge-a-6v6"),
       id("identity-judge-c-empty"),
+      id("identity-judge-revocable"),
     ],
     assignments: [
       id("assignment-judge-a"),
@@ -165,6 +184,7 @@ export async function seedBrowserTestDatabase(input: {
   const judgeA = { id: id("user-judge-a"), name: "Presiding Judge" };
   const judgeB = { id: id("user-judge-b"), name: "Scoring Judge" };
   const judgeC = { id: id("user-judge-c"), name: "Unassigned Judge" };
+  const judgeD = { id: id("user-judge-revocable"), name: "Revocable Judge" };
   const admin = { id: id("user-admin") };
   const sixTournament = {
     id: id("tournament-6v6"),
@@ -183,16 +203,20 @@ export async function seedBrowserTestDatabase(input: {
   const foreignDefense = { id: id("team-402"), teamNumber: "402" };
   const judgeAId = id("judge-a");
   const judgeBId = id("judge-b");
+  const pendingJudgeId = id("judge-pending");
+  const legacyJudgeId = id("judge-legacy");
   const judgeAAssignmentId = id("assignment-judge-a");
   const judgeAAdditionalAssignmentId = id("assignment-judge-a-additional");
   const judgeBAssignmentId = id("assignment-judge-b");
   const sixJudgeId = id("judge-a-6v6");
   const sixAssignmentId = id("assignment-judge-a-6v6");
   const emptyJudgeId = id("judge-c-empty");
+  const revocableJudgeId = id("judge-revocable");
   const emailIds = [
     id("email-judge-a"),
     id("email-judge-b"),
     id("email-judge-c"),
+    id("email-judge-revocable"),
     id("email-admin"),
   ];
   const membershipIds = [
@@ -203,12 +227,15 @@ export async function seedBrowserTestDatabase(input: {
     id("membership-admin-6v6"),
     id("membership-admin-empty"),
     id("membership-judge-c-empty"),
+    id("membership-judge-revocable"),
   ];
   const identityIds = [
     id("identity-judge-a"),
     id("identity-judge-b"),
+    id("identity-judge-pending"),
     id("identity-judge-a-6v6"),
     id("identity-judge-c-empty"),
+    id("identity-judge-revocable"),
   ];
 
     await database.tournament.createMany({
@@ -335,6 +362,19 @@ export async function seedBrowserTestDatabase(input: {
           accessCode: id("legacy-judge-b"),
         },
         {
+          id: pendingJudgeId,
+          tournamentId: tournament.id,
+          name: "Pending Judge",
+          accessCode: id("legacy-judge-pending"),
+        },
+        {
+          id: legacyJudgeId,
+          tournamentId: tournament.id,
+          name: "Legacy Judge",
+          email: "legacy-contact@example.test",
+          accessCode: id("legacy-judge-only"),
+        },
+        {
           id: sixJudgeId,
           tournamentId: sixTournament.id,
           name: judgeA.name,
@@ -346,6 +386,12 @@ export async function seedBrowserTestDatabase(input: {
           name: judgeC.name,
           accessCode: id("legacy-judge-c-empty"),
         },
+        {
+          id: revocableJudgeId,
+          tournamentId: tournament.id,
+          name: judgeD.name,
+          accessCode: id("legacy-judge-revocable"),
+        },
       ],
     });
     await database.user.createMany({
@@ -353,6 +399,7 @@ export async function seedBrowserTestDatabase(input: {
         { id: judgeA.id },
         { id: judgeB.id },
         { id: judgeC.id },
+        { id: judgeD.id },
         { id: admin.id },
       ],
     });
@@ -384,6 +431,14 @@ export async function seedBrowserTestDatabase(input: {
         },
         {
           id: emailIds[3],
+          userId: judgeD.id,
+          displayEmail: "judge-revocable@example.test",
+          normalizedEmail: "judge-revocable@example.test",
+          verifiedAt: now,
+          isPrimary: true,
+        },
+        {
+          id: emailIds[4],
           userId: admin.id,
           displayEmail: "admin@example.test",
           normalizedEmail: "admin@example.test",
@@ -436,6 +491,12 @@ export async function seedBrowserTestDatabase(input: {
           tournamentId: emptyTournament.id,
           role: "JUDGE",
         },
+        {
+          id: membershipIds[7],
+          userId: judgeD.id,
+          tournamentId: tournament.id,
+          role: "JUDGE",
+        },
       ],
     });
     await database.tournamentIdentity.createMany({
@@ -458,6 +519,13 @@ export async function seedBrowserTestDatabase(input: {
         },
         {
           id: identityIds[2],
+          tournamentId: tournament.id,
+          type: "JUDGE",
+          judgeId: pendingJudgeId,
+          contactEmail: "pending-judge@example.test",
+        },
+        {
+          id: identityIds[3],
           tournamentId: sixTournament.id,
           type: "JUDGE",
           claimedByUserId: judgeA.id,
@@ -465,11 +533,19 @@ export async function seedBrowserTestDatabase(input: {
           claimedAt: now,
         },
         {
-          id: identityIds[3],
+          id: identityIds[4],
           tournamentId: emptyTournament.id,
           type: "JUDGE",
           claimedByUserId: judgeC.id,
           judgeId: emptyJudgeId,
+          claimedAt: now,
+        },
+        {
+          id: identityIds[5],
+          tournamentId: tournament.id,
+          type: "JUDGE",
+          claimedByUserId: judgeD.id,
+          judgeId: revocableJudgeId,
           claimedAt: now,
         },
       ],
@@ -527,10 +603,23 @@ export async function seedBrowserTestDatabase(input: {
     });
 
     const sessions = createSessionLifecycleService({ database });
-    const [judgeASession, judgeBSession, judgeCSession, adminSession] = await Promise.all([
+    const [
+      judgeASession,
+      judgeASignOutSession,
+      judgeBSession,
+      judgeCSession,
+      judgeDSession,
+      adminSession,
+      adminSignOutSession,
+      adminBallotSignOutSession,
+    ] = await Promise.all([
+      sessions.createForUser({ userId: judgeA.id, now }),
       sessions.createForUser({ userId: judgeA.id, now }),
       sessions.createForUser({ userId: judgeB.id, now }),
       sessions.createForUser({ userId: judgeC.id, now }),
+      sessions.createForUser({ userId: judgeD.id, now }),
+      sessions.createForUser({ userId: admin.id, now }),
+      sessions.createForUser({ userId: admin.id, now }),
       sessions.createForUser({ userId: admin.id, now }),
     ]);
 
@@ -583,10 +672,20 @@ export async function seedBrowserTestDatabase(input: {
         pairing: foreignPairing,
       },
       users: {
-        judgeA: { ...judgeA, token: judgeASession.token },
+        judgeA: {
+          ...judgeA,
+          token: judgeASession.token,
+          signOutToken: judgeASignOutSession.token,
+        },
         judgeB: { ...judgeB, token: judgeBSession.token },
         judgeC: { ...judgeC, token: judgeCSession.token },
-        admin: { ...admin, token: adminSession.token },
+        judgeD: { ...judgeD, token: judgeDSession.token },
+        admin: {
+          ...admin,
+          token: adminSession.token,
+          signOutToken: adminSignOutSession.token,
+          ballotSignOutToken: adminBallotSignOutSession.token,
+        },
       },
       invalidSessionToken: randomBytes(32).toString("base64url"),
       expiredSessionToken,
@@ -594,9 +693,13 @@ export async function seedBrowserTestDatabase(input: {
         ...fixtureIds,
         sessions: [
           judgeASession.session.id,
+          judgeASignOutSession.session.id,
           judgeBSession.session.id,
           judgeCSession.session.id,
+          judgeDSession.session.id,
           adminSession.session.id,
+          adminSignOutSession.session.id,
+          adminBallotSignOutSession.session.id,
           id("session-expired"),
         ],
       },

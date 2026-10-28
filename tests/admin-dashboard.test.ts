@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-import { loadAdminDashboard } from "../lib/authorization/admin-dashboard-client";
+import {
+  loadAdminDashboard,
+  selectAuthorizedAdminTournament,
+} from "../lib/authorization/admin-dashboard-client";
 
 type FetchCall = {
   input: RequestInfo | URL;
@@ -41,7 +44,31 @@ const tournament = {
   format: "4v4",
   rankingFormulaVersion: "opponent_adjusted_v2",
   role: "ADMIN",
-};
+} as const;
+
+test("Admin navigation prefers an authorized requested tournament over remembered state", () => {
+  const tournamentB = {
+    ...tournament,
+    id: "tournament-b",
+    name: "Tournament B",
+  };
+  assert.equal(
+    selectAuthorizedAdminTournament(
+      [tournament, tournamentB],
+      tournament.id,
+      tournamentB.id
+    )?.id,
+    tournament.id
+  );
+  assert.equal(
+    selectAuthorizedAdminTournament(
+      [tournament, tournamentB],
+      "foreign-tournament",
+      tournamentB.id
+    )?.id,
+    tournamentB.id
+  );
+});
 
 test("Admin dashboard loads only live ADMIN tournaments", async () => {
   const fetcher = queuedFetch(
@@ -134,6 +161,7 @@ test("Admin dashboard presents the operational workflow without legacy authority
   for (const destination of [
     "/setup",
     "/teams",
+    "/judges",
     "/pairings",
     "/rosters",
     "/ballots",
@@ -148,6 +176,9 @@ test("Admin dashboard presents the operational workflow without legacy authority
 
   assert.match(page, /loadAdminDashboard/);
   assert.match(page, /selectedTournament\.name/);
+  assert.match(page, /URLSearchParams\(window\.location\.search\)/);
+  assert.match(page, /selectAuthorizedAdminTournament/);
+  assert.match(page, /replaceTournamentPreference/);
   assert.match(page, /Admin access required/);
   assert.match(page, /No tournaments available/);
   assert.match(

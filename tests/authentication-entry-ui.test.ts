@@ -226,9 +226,11 @@ test("modern login UI keeps credentials in React memory and avoids legacy author
   assert.match(source, /requestSignInCode/);
   assert.match(source, /verifySignInCode/);
   assert.match(source, /restoreAuthenticationContext/);
-  assert.match(source, /logoutAuthenticatedUser/);
+  assert.match(source, /useRouter/);
+  assert.match(source, /router\.replace\("\/"\)/);
   assert.match(source, /setSelector\(result\.selector\)/);
   assert.match(source, /autoComplete="one-time-code"/);
+  assert.doesNotMatch(source, /Your TrialTab session is active|Return home/);
   assert.doesNotMatch(
     source,
     /localStorage|sessionStorage|numtAccount|accessCode|\/api\/login|judgeId|identityId|tournamentId|redirectTo/

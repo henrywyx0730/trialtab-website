@@ -7,6 +7,12 @@ export type HomepageTournament = Readonly<{
   rounds: number;
   format: string;
   rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
+  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
+}>;
+
+export type HomepageTournamentDestination = Readonly<{
+  href: string;
+  label: "Manage tournament" | "Open Judge Portal";
 }>;
 
 export type HomepageLoadResult =
@@ -37,7 +43,10 @@ function parseTournament(value: unknown): HomepageTournament | null {
     typeof value.format !== "string" ||
     value.format.length === 0 ||
     (value.rankingFormulaVersion !== "legacy_v1" &&
-      value.rankingFormulaVersion !== "opponent_adjusted_v2")
+      value.rankingFormulaVersion !== "opponent_adjusted_v2") ||
+    (value.role !== "ADMIN" &&
+      value.role !== "JUDGE" &&
+      value.role !== "PARTICIPANT")
   ) {
     return null;
   }
@@ -48,7 +57,27 @@ function parseTournament(value: unknown): HomepageTournament | null {
     rounds: value.rounds as number,
     format: value.format,
     rankingFormulaVersion: value.rankingFormulaVersion,
+    role: value.role,
   };
+}
+
+export function homepageTournamentDestination(
+  tournament: HomepageTournament
+): HomepageTournamentDestination | null {
+  const tournamentId = encodeURIComponent(tournament.id);
+  if (tournament.role === "ADMIN") {
+    return {
+      href: `/admin?tournamentId=${tournamentId}`,
+      label: "Manage tournament",
+    };
+  }
+  if (tournament.role === "JUDGE") {
+    return {
+      href: `/judge?tournamentId=${tournamentId}`,
+      label: "Open Judge Portal",
+    };
+  }
+  return null;
 }
 
 async function readJson(response: Response) {

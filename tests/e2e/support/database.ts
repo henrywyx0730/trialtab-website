@@ -163,13 +163,16 @@ export async function cleanupBrowserTestDatabase(input: {
     where: { judgeId: { in: [...state.fixtureIds.judges] } },
   });
   await database.judgeAssignment.deleteMany({
-    where: { id: { in: [...state.fixtureIds.assignments] } },
+    where: { pairingId: { in: [...state.fixtureIds.pairings] } },
   });
   await database.tournamentIdentity.deleteMany({
     where: { id: { in: [...state.fixtureIds.identities] } },
   });
   await database.tournamentMembership.deleteMany({
-    where: { id: { in: [...state.fixtureIds.memberships] } },
+    where: {
+      userId: { in: [...state.fixtureIds.users] },
+      tournamentId: { in: [...state.fixtureIds.tournaments] },
+    },
   });
   await database.session.deleteMany({
     where: { userId: { in: [...state.fixtureIds.users] } },

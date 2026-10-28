@@ -1,4 +1,4 @@
-import type { Prisma, PrismaClient } from "@/app/generated/prisma/client";
+import { Prisma, type PrismaClient } from "@/app/generated/prisma/client";
 
 import { AuthorizationError } from "@/lib/authorization/authorization";
 import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
@@ -93,6 +93,7 @@ function translateStoreError(error: unknown): never {
   const message = error instanceof Error ? error.message : "";
   if (
     code === "P2002" ||
+    code === "P2034" ||
     /unique constraint|database is locked|write conflict/i.test(message)
   ) {
     reject("CONCURRENT_MODIFICATION");
@@ -720,12 +721,46 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     }
     const assignment = await database.judgeAssignment.findUnique({
       where: { id: ballot.judgeAssignmentId },
-      select: { pairingId: true, status: true },
+      select: {
+        pairingId: true,
+        status: true,
+        pairing: { select: { tournamentId: true } },
+        judge: {
+          select: {
+            tournamentId: true,
+            tournamentIdentity: {
+              select: {
+                tournamentId: true,
+                type: true,
+                claimedByUserId: true,
+                claimedByUser: {
+                  select: {
+                    status: true,
+                    memberships: {
+                      where: { tournamentId: ballot.pairing.tournamentId },
+                      select: { role: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
     });
+    const identity = assignment?.judge.tournamentIdentity;
     if (
       !assignment ||
       assignment.pairingId !== ballot.pairingId ||
-      assignment.status !== "submitted"
+      assignment.status !== "submitted" ||
+      assignment.pairing.tournamentId !== ballot.pairing.tournamentId ||
+      assignment.judge.tournamentId !== ballot.pairing.tournamentId ||
+      identity?.tournamentId !== ballot.pairing.tournamentId ||
+      identity.type !== "JUDGE" ||
+      !identity.claimedByUserId ||
+      identity.claimedByUser?.status !== "ACTIVE" ||
+      identity.claimedByUser.memberships.length !== 1 ||
+      identity.claimedByUser.memberships[0].role !== "JUDGE"
     ) {
       reject("INVALID_TRANSITION");
     }
@@ -838,11 +873,13 @@ export function createBallotLifecycleService(input: { database: PrismaClient }) 
   const run = async <T>(
     operation: (
       service: ReturnType<typeof createTransactionOperations>
-    ) => Promise<T>
+    ) => Promise<T>,
+    isolationLevel?: Prisma.TransactionIsolationLevel
   ) => {
     try {
-      return await input.database.$transaction((transaction) =>
-        operation(createTransactionOperations(transaction))
+      return await input.database.$transaction(
+        (transaction) => operation(createTransactionOperations(transaction)),
+        isolationLevel ? { isolationLevel } : undefined
       );
     } catch (error) {
       translateStoreError(error);
@@ -867,7 +904,11 @@ export function createBallotLifecycleService(input: { database: PrismaClient }) 
     ) => run((service) => service.createAdminPaperBallot(value)),
     reopenSubmittedBallotAsAdmin: (
       value: Parameters<ReturnType<typeof createTransactionOperations>["reopenSubmittedBallotAsAdmin"]>[0]
-    ) => run((service) => service.reopenSubmittedBallotAsAdmin(value)),
+    ) =>
+      run(
+        (service) => service.reopenSubmittedBallotAsAdmin(value),
+        Prisma.TransactionIsolationLevel.Serializable
+      ),
     correctSubmittedBallotAsAdmin: (
       value: Parameters<ReturnType<typeof createTransactionOperations>["correctSubmittedBallotAsAdmin"]>[0]
     ) => run((service) => service.correctSubmittedBallotAsAdmin(value)),

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import {
   loadAdminDashboard,
+  selectAuthorizedAdminTournament,
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
@@ -17,6 +18,12 @@ const workflowLinks = [
     href: "/teams",
     title: "Teams",
     description: "Manage team numbers, school names, and team members.",
+  },
+  {
+    href: "/judges",
+    title: "Judges",
+    description: "Invite Judges and review access and round assignments.",
+    includeTournament: true,
   },
   {
     href: "/pairings",
@@ -77,20 +84,31 @@ function rememberTournament(tournament: AdminTournament) {
   window.localStorage.setItem("activeTournamentName", tournament.name);
 }
 
+function replaceTournamentPreference(tournamentId: string) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("tournamentId", tournamentId);
+  window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+}
+
 function DashboardLink({
   href,
   title,
   description,
   tournament,
+  includeTournament,
 }: Readonly<{
   href: string;
   title: string;
   description: string;
   tournament: AdminTournament;
+  includeTournament?: boolean;
 }>) {
+  const destination = includeTournament
+    ? `${href}?tournamentId=${encodeURIComponent(tournament.id)}`
+    : href;
   return (
     <Link
-      href={href}
+      href={destination}
       onClick={() => rememberTournament(tournament)}
       className="group flex min-h-24 items-start justify-between gap-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-[#0727bd] focus-visible:ring-offset-4"
     >
@@ -122,10 +140,14 @@ export default function AdminPage() {
     setPageState(result);
     if (result.kind !== "AUTHORIZED") return;
 
-    const rememberedId = window.localStorage.getItem("activeTournamentId");
-    const selected =
-      result.tournaments.find(({ id }) => id === rememberedId) ??
-      result.tournaments[0];
+    const requestedId = new URLSearchParams(window.location.search).get(
+      "tournamentId"
+    );
+    const selected = selectAuthorizedAdminTournament(
+      result.tournaments,
+      requestedId,
+      window.localStorage.getItem("activeTournamentId")
+    );
     setSelectedTournamentId(selected.id);
     rememberTournament(selected);
   }, []);
@@ -137,10 +159,14 @@ export default function AdminPage() {
       setPageState(result);
       if (result.kind !== "AUTHORIZED") return;
 
-      const rememberedId = window.localStorage.getItem("activeTournamentId");
-      const selected =
-        result.tournaments.find(({ id }) => id === rememberedId) ??
-        result.tournaments[0];
+      const requestedId = new URLSearchParams(window.location.search).get(
+        "tournamentId"
+      );
+      const selected = selectAuthorizedAdminTournament(
+        result.tournaments,
+        requestedId,
+        window.localStorage.getItem("activeTournamentId")
+      );
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
     });
@@ -163,13 +189,14 @@ export default function AdminPage() {
     if (!tournament) return;
     setSelectedTournamentId(tournament.id);
     rememberTournament(tournament);
+    replaceTournamentPreference(tournament.id);
   }
 
   return (
     <TournamentOperationsShell
       navigation={[
         { href: "/", label: "Home" },
-        { href: "/login", label: "Account" },
+        { action: "SIGN_OUT", label: "Sign out" },
       ]}
     >
 

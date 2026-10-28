@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 
-import { PrismaClient } from "../app/generated/prisma/client";
+import { Prisma, PrismaClient } from "../app/generated/prisma/client";
 import {
   BallotLifecycleError,
   createBallotLifecycleService,
@@ -43,6 +43,25 @@ function commentedScores(prefix: string, offset = 0): BallotScoreInput[] {
     ...score,
     comment: `${prefix} ${score.side} ${score.category} ${score.slot ?? "none"}`,
   }));
+}
+
+async function revokeJudgeAccess(database: PrismaClient) {
+  await database.$transaction(
+    async (transaction) => {
+      await transaction.judgeAssignment.updateMany({
+        where: { judgeId: "judge-a", status: "assigned" },
+        data: { status: "membership_revoked" },
+      });
+      await transaction.tournamentMembership.deleteMany({
+        where: {
+          userId: "judge-user",
+          tournamentId: "tournament-a",
+          role: "JUDGE",
+        },
+      });
+    },
+    { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+  );
 }
 
 async function makeFixture() {
@@ -468,6 +487,150 @@ test("ADMIN reopening excludes the Ballot until its owning Judge resubmits", () 
     assert.equal(resubmitted.ballot.lifecycleStatus, "SUBMITTED");
     assert.equal(resubmitted.revision.revisionNumber, 5);
     assert.equal(await database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }), 5);
+  }));
+
+test("ADMIN cannot reopen a submitted Ballot for a Judge without live access", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: commentedScores("Judge draft before revocation"),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: commentedScores("Judge submitted before revocation"),
+      awardNominations: [],
+    });
+    await database.tournamentMembership.delete({
+      where: { id: "judge-membership" },
+    });
+
+    await rejectsWithCode(
+      lifecycle.reopenSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 2,
+        reason: "Must not restore revoked Judge authority",
+      }),
+      "INVALID_TRANSITION"
+    );
+
+    const [ballot, assignment, revisionCount] = await Promise.all([
+      database.ballot.findUniqueOrThrow({ where: { id: draft.ballot.id } }),
+      database.judgeAssignment.findUniqueOrThrow({
+        where: { id: "assignment-a" },
+      }),
+      database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }),
+    ]);
+    assert.equal(ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(ballot.submitted, true);
+    assert.equal(assignment.status, "submitted");
+    assert.equal(revisionCount, 2);
+  }));
+
+test("reopen racing access revocation never restores editable Judge authority", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: commentedScores("Reopen race draft"),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: commentedScores("Reopen race submitted"),
+      awardNominations: [],
+    });
+
+    await Promise.allSettled([
+      lifecycle.reopenSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 2,
+        reason: "Race access revocation",
+      }),
+      revokeJudgeAccess(database),
+    ]);
+
+    const [membershipCount, assignment, ballot, revisions] = await Promise.all([
+      database.tournamentMembership.count({
+        where: {
+          userId: "judge-user",
+          tournamentId: "tournament-a",
+          role: "JUDGE",
+        },
+      }),
+      database.judgeAssignment.findUniqueOrThrow({
+        where: { id: "assignment-a" },
+      }),
+      database.ballot.findUniqueOrThrow({ where: { id: draft.ballot.id } }),
+      database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }),
+    ]);
+    if (membershipCount === 0) {
+      assert.notEqual(assignment.status, "assigned");
+    }
+    assert.ok(["SUBMITTED", "REOPENED"].includes(ballot.lifecycleStatus));
+    assert.ok(revisions === 2 || revisions === 3);
+  }));
+
+test("submit racing access revocation preserves a linearized Ballot state", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: commentedScores("Submit race draft"),
+      awardNominations: [],
+    });
+
+    await Promise.allSettled([
+      lifecycle.submitJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 1,
+        judgeName: "Judge A",
+        scores: commentedScores("Submit race final"),
+        awardNominations: [],
+      }),
+      revokeJudgeAccess(database),
+    ]);
+
+    const [membershipCount, assignment, ballot, revisions] = await Promise.all([
+      database.tournamentMembership.count({
+        where: {
+          userId: "judge-user",
+          tournamentId: "tournament-a",
+          role: "JUDGE",
+        },
+      }),
+      database.judgeAssignment.findUniqueOrThrow({
+        where: { id: "assignment-a" },
+      }),
+      database.ballot.findUniqueOrThrow({ where: { id: draft.ballot.id } }),
+      database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }),
+    ]);
+    if (membershipCount === 0) {
+      assert.notEqual(assignment.status, "assigned");
+    }
+    if (ballot.lifecycleStatus === "SUBMITTED") {
+      assert.equal(ballot.submitted, true);
+      assert.equal(assignment.status, "submitted");
+      assert.equal(revisions, 2);
+    } else {
+      assert.equal(ballot.lifecycleStatus, "DRAFT");
+      assert.equal(ballot.submitted, false);
+      assert.equal(assignment.status, "membership_revoked");
+      assert.equal(revisions, 1);
+    }
   }));
 
 test("ADMIN direct correction requires a reason and records complete before and after snapshots", () =>

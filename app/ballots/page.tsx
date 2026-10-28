@@ -18,6 +18,7 @@ import {
   loadAdminEditableBallot,
   updateAdminPairingAllLoss,
   type AdminBallotAward,
+  type AdminBallotContent,
   type AdminBallotMutationResult,
   type AdminBallotPairing,
   type AdminBallotTeamMember,
@@ -56,7 +57,7 @@ type JudgeOption = Readonly<{
 
 const navigation = [
   { href: "/admin", label: "Dashboard" },
-  { href: "/login", label: "Account" },
+  { action: "SIGN_OUT", label: "Sign out" },
 ] as const;
 const manualJudgeSelection = "__manual__";
 
@@ -516,6 +517,126 @@ function AwardSection({
   );
 }
 
+function PaperSubmissionConfirmation(props: Readonly<{
+  tournament: AdminTournament;
+  pairing: AdminBallotPairing;
+  judgeName: string;
+  preview: ReturnType<typeof calculateBallotPreview>;
+  submitting: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}>) {
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelButton = useRef<HTMLButtonElement>(null);
+  const [reconciled, setReconciled] = useState(false);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    if (!dialog) return;
+    if (!dialog.open) dialog.showModal();
+    cancelButton.current?.focus();
+    return () => {
+      if (dialog.open) dialog.close();
+    };
+  }, []);
+
+  return (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby="paper-ballot-confirmation-title"
+      onCancel={(event) => {
+        if (props.submitting) {
+          event.preventDefault();
+          return;
+        }
+        props.onCancel();
+      }}
+      className="m-auto w-[min(94vw,38rem)] rounded-md border border-black bg-white p-0 text-black shadow-2xl backdrop:bg-black/45"
+    >
+      <div className="p-6">
+        <h2
+          id="paper-ballot-confirmation-title"
+          className="text-2xl font-semibold"
+        >
+          Submit committed paper Ballot?
+        </h2>
+        <p className="mt-3 border-l-4 border-red-700 pl-4 text-sm font-medium leading-6 text-red-800">
+          Submission creates a committed scoring record that cannot currently
+          be removed through the TrialTab interface.
+        </p>
+        <dl className="mt-5 grid gap-3 border-y border-neutral-300 py-4 text-sm sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <dt className="text-neutral-600">Tournament</dt>
+            <dd className="font-semibold">{props.tournament.name}</dd>
+          </div>
+          <div>
+            <dt className="text-neutral-600">Round and room</dt>
+            <dd className="font-semibold">
+              Round {props.pairing.roundNumber} · {props.pairing.room || "Room not assigned"}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-neutral-600">Judge metadata</dt>
+            <dd className="font-semibold">{props.judgeName}</dd>
+          </div>
+          <div className="sm:col-span-2">
+            <dt className="text-neutral-600">Pairing</dt>
+            <dd className="font-semibold">
+              P {teamLabel(props.pairing.prosecutionTeam)} vs D {teamLabel(props.pairing.defenseTeam)}
+            </dd>
+          </div>
+          <div>
+            <dt className="text-neutral-600">P total</dt>
+            <dd className="font-semibold">{props.preview.prosecutionTotal}</dd>
+          </div>
+          <div>
+            <dt className="text-neutral-600">D total</dt>
+            <dd className="font-semibold">{props.preview.defenseTotal}</dd>
+          </div>
+        </dl>
+        <label className="mt-5 flex items-start gap-3 text-sm leading-6">
+          <input
+            type="checkbox"
+            checked={reconciled}
+            onChange={(event) => setReconciled(event.target.checked)}
+            className="mt-1 h-5 w-5 shrink-0 accent-[#0727bd]"
+          />
+          <span>
+            A second person independently checked the tournament, pairing,
+            Judge metadata, and Ballot Review and found no submitted online or
+            paper Ballot that would duplicate this scoring position.
+          </span>
+        </label>
+        {props.error ? (
+          <p role="alert" className="mt-4 border-l-4 border-red-700 pl-3 text-sm font-medium text-red-800">
+            {props.error}
+          </p>
+        ) : null}
+        <div className="mt-6 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <button
+            ref={cancelButton}
+            type="button"
+            onClick={props.onCancel}
+            disabled={props.submitting}
+            className="min-h-11 rounded-md border border-black px-4 py-2 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+          >
+            Continue reviewing
+          </button>
+          <button
+            type="button"
+            onClick={props.onConfirm}
+            disabled={props.submitting || !reconciled}
+            className="min-h-11 rounded-md bg-red-800 px-4 py-2 text-sm font-semibold text-white hover:bg-red-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800 disabled:cursor-not-allowed disabled:bg-neutral-500"
+          >
+            {props.submitting ? "Submitting..." : "Submit committed paper Ballot"}
+          </button>
+        </div>
+      </div>
+    </dialog>
+  );
+}
+
 export default function BallotsPage() {
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
@@ -539,10 +660,17 @@ export default function BallotsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [allLossSaving, setAllLossSaving] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [pendingPaperContent, setPendingPaperContent] =
+    useState<AdminBallotContent | null>(null);
+  const [paperConfirmationError, setPaperConfirmationError] = useState<
+    string | null
+  >(null);
+  const allowUnloadRef = useRef(false);
   const workspaceRequestId = useRef(0);
   const membersRequestId = useRef(0);
   const submissionInFlight = useRef(false);
   const editContextApplied = useRef(false);
+  const paperSubmitButton = useRef<HTMLButtonElement>(null);
 
   const selectedTournament = useMemo(
     () =>
@@ -598,6 +726,8 @@ export default function BallotsPage() {
       setCorrectionReason("");
       setDirty(false);
       setNotice(null);
+      setPendingPaperContent(null);
+      setPaperConfirmationError(null);
     },
     []
   );
@@ -742,6 +872,7 @@ export default function BallotsPage() {
   useEffect(() => {
     if (!dirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (allowUnloadRef.current) return;
       event.preventDefault();
       event.returnValue = "";
     };
@@ -759,6 +890,8 @@ export default function BallotsPage() {
     setCorrectionReason("");
     setDirty(false);
     setNotice(null);
+    setPendingPaperContent(null);
+    setPaperConfirmationError(null);
   }
 
   function selectTournament(tournamentId: string) {
@@ -931,6 +1064,67 @@ export default function BallotsPage() {
     };
   }
 
+  async function persistBallot(
+    content: AdminBallotContent,
+    confirmedPaperSubmission: boolean
+  ) {
+    if (submissionInFlight.current || !selectedPairing) return;
+    submissionInFlight.current = true;
+    setSubmitting(true);
+    if (confirmedPaperSubmission) setPaperConfirmationError(null);
+    else setNotice(null);
+    const result = editBallotId
+      ? await correctAdminPaperBallot({
+          ballotId: editBallotId,
+          expectedRevisionNumber: editBallot?.revisionNumber ?? 0,
+          reason: correctionReason,
+          content,
+        })
+      : await createAdminPaperBallot({
+          pairingId: selectedPairing.id,
+          content,
+        });
+    submissionInFlight.current = false;
+    setSubmitting(false);
+
+    if (result.kind === "ANONYMOUS") {
+      setPendingPaperContent(null);
+      setPageState({ kind: "ANONYMOUS" });
+      return;
+    }
+    if (result.kind === "FORBIDDEN") {
+      setPendingPaperContent(null);
+      setPageState({ kind: "FORBIDDEN" });
+      return;
+    }
+    if (result.kind !== "SUCCESS") {
+      const text = mutationMessage(result);
+      if (confirmedPaperSubmission) setPaperConfirmationError(text);
+      else setNotice({ kind: "ERROR", text });
+      return;
+    }
+
+    const summary = `${result.prosecutionTotal}–${result.defenseTotal}, differential ${result.margin}`;
+    if (editBallotId) {
+      setEditBallot(result.ballot);
+      setCorrectionReason("");
+      setDirty(false);
+      setNotice({
+        kind: "SUCCESS",
+        text: `Ballot correction saved (${summary}).`,
+      });
+      return;
+    }
+
+    setPendingPaperContent(null);
+    setPaperConfirmationError(null);
+    applyPairingEditor(selectedPairing, format!);
+    setNotice({
+      kind: "SUCCESS",
+      text: `Paper ballot submitted (${summary}).`,
+    });
+  }
+
   async function submitBallot(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (submissionInFlight.current || !selectedPairing) return;
@@ -950,58 +1144,34 @@ export default function BallotsPage() {
     }
     const content = ballotContent();
     if (!content) return;
-
-    submissionInFlight.current = true;
-    setSubmitting(true);
-    setNotice(null);
-    const result = editBallotId
-      ? await correctAdminPaperBallot({
-          ballotId: editBallotId,
-          expectedRevisionNumber: editBallot?.revisionNumber ?? 0,
-          reason: correctionReason,
-          content,
-        })
-      : await createAdminPaperBallot({
-          pairingId: selectedPairing.id,
-          content,
-        });
-    submissionInFlight.current = false;
-    setSubmitting(false);
-
-    if (result.kind === "ANONYMOUS") {
-      setPageState({ kind: "ANONYMOUS" });
+    if (!editBallotId) {
+      setPaperConfirmationError(null);
+      setPendingPaperContent(content);
       return;
     }
-    if (result.kind === "FORBIDDEN") {
-      setPageState({ kind: "FORBIDDEN" });
-      return;
-    }
-    if (result.kind !== "SUCCESS") {
-      setNotice({ kind: "ERROR", text: mutationMessage(result) });
-      return;
-    }
+    await persistBallot(content, false);
+  }
 
-    const summary = `${result.prosecutionTotal}–${result.defenseTotal}, differential ${result.margin}`;
-    if (editBallotId) {
-      setEditBallot(result.ballot);
-      setCorrectionReason("");
-      setDirty(false);
-      setNotice({
-        kind: "SUCCESS",
-        text: `Ballot correction saved (${summary}).`,
-      });
-      return;
-    }
-
-    applyPairingEditor(selectedPairing, format!);
-    setNotice({
-      kind: "SUCCESS",
-      text: `Paper ballot submitted (${summary}).`,
-    });
+  function cancelPaperConfirmation() {
+    if (submitting) return;
+    setPendingPaperContent(null);
+    setPaperConfirmationError(null);
+    requestAnimationFrame(() => paperSubmitButton.current?.focus());
   }
 
   return (
-    <TournamentOperationsShell navigation={navigation}>
+    <TournamentOperationsShell
+      navigation={navigation}
+      onBeforeSignOut={() =>
+        !dirty ||
+        window.confirm(
+          "You have unsaved ballot changes. Discard them and sign out?"
+        )
+      }
+      onSignOutSuccess={() => {
+        allowUnloadRef.current = true;
+      }}
+    >
       {pageState.kind !== "AUTHORIZED" || !selectedTournament ? (
         <AccessState state={pageState} />
       ) : (
@@ -1366,8 +1536,16 @@ export default function BallotsPage() {
                       <p className="mt-1 text-sm text-neutral-600">
                         {resultLabel(preview)} · Differential {preview.differential}
                       </p>
+                      {!editBallotId ? (
+                        <p className="mt-2 max-w-xl text-xs leading-5 text-red-800">
+                          Submitted paper Ballots become committed scoring
+                          records and cannot currently be removed through the
+                          TrialTab interface.
+                        </p>
+                      ) : null}
                     </div>
                     <button
+                      ref={paperSubmitButton}
                       type="submit"
                       disabled={submitting || Boolean(correctionLocked)}
                       className="min-h-11 rounded-md bg-[#0727bd] px-5 py-2.5 text-sm font-semibold text-white hover:bg-[#061f92] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60"
@@ -1408,6 +1586,21 @@ export default function BallotsPage() {
                 </section>
               </form>
             </>
+          ) : null}
+
+          {pendingPaperContent && selectedTournament && selectedPairing ? (
+            <PaperSubmissionConfirmation
+              tournament={selectedTournament}
+              pairing={selectedPairing}
+              judgeName={pendingPaperContent.judgeName}
+              preview={preview}
+              submitting={submitting}
+              error={paperConfirmationError}
+              onCancel={cancelPaperConfirmation}
+              onConfirm={() =>
+                void persistBallot(pendingPaperContent, true)
+              }
+            />
           ) : null}
 
           {selectedPairing && !format ? (

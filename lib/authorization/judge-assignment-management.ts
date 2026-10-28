@@ -1,4 +1,7 @@
-import type { PrismaClient } from "@/app/generated/prisma/client";
+import {
+  Prisma,
+  type PrismaClient,
+} from "@/app/generated/prisma/client";
 import {
   AuthenticationHttpError,
   readBoundedJsonObject,
@@ -46,6 +49,13 @@ function requiredString(value: unknown) {
     reject("INVALID_REQUEST");
   }
   return value.trim();
+}
+
+function requiredPosition(value: unknown) {
+  if (value !== "PRESIDING" && value !== "SCORING") {
+    reject("INVALID_REQUEST");
+  }
+  return value;
 }
 
 function databaseErrorCode(error: unknown) {
@@ -129,6 +139,7 @@ export function createJudgeAssignmentManagementHandlers(
           select: {
             id: true,
             status: true,
+            position: true,
             judgeId: true,
             pairingId: true,
             judge: { select: { name: true, tournamentId: true } },
@@ -159,6 +170,7 @@ export function createJudgeAssignmentManagementHandlers(
           roundNumber: row.pairing.roundNumber,
           room: row.pairing.room,
           status: row.status,
+          position: row.position,
         }));
       });
       return jsonResponse(assignments, 200);
@@ -176,6 +188,7 @@ export function createJudgeAssignmentManagementHandlers(
       const input = await readBoundedJsonObject(request, 32 * 1024);
       const judgeId = requiredString(input.judgeId);
       const pairingId = requiredString(input.pairingId);
+      const position = requiredPosition(input.position);
       const assignment = await dependencies.database.$transaction(async (tx) => {
         const policy = createAuthorizationPolicyService({ database: tx });
         const authorized = await policy.requireResourceTournamentAdmin({
@@ -185,13 +198,33 @@ export function createJudgeAssignmentManagementHandlers(
         const [judge, pairing] = await Promise.all([
           tx.judge.findUnique({
             where: { id: judgeId },
-            select: { id: true, tournamentId: true },
+            select: {
+              id: true,
+              tournamentId: true,
+              tournamentIdentity: {
+                select: {
+                  tournamentId: true,
+                  type: true,
+                  claimedByUserId: true,
+                  claimedByUser: {
+                    select: {
+                      status: true,
+                      memberships: {
+                        where: { tournamentId: authorized.tournamentId },
+                        select: { role: true },
+                      },
+                    },
+                  },
+                },
+              },
+            },
           }),
           tx.pairing.findUnique({
             where: { id: pairingId },
-            select: { id: true, tournamentId: true },
+            select: { id: true, tournamentId: true, roundNumber: true },
           }),
         ]);
+        const identity = judge?.tournamentIdentity;
         if (
           !judge ||
           !pairing ||
@@ -200,22 +233,48 @@ export function createJudgeAssignmentManagementHandlers(
         ) {
           reject("RESOURCE_NOT_FOUND");
         }
-        const existing = await tx.judgeAssignment.findUnique({
-          where: { judgeId_pairingId: { judgeId, pairingId } },
+        if (
+          !identity?.claimedByUserId ||
+          identity.tournamentId !== authorized.tournamentId ||
+          identity.type !== "JUDGE" ||
+          identity.claimedByUser?.status !== "ACTIVE" ||
+          identity.claimedByUser.memberships.length !== 1 ||
+          identity.claimedByUser.memberships[0].role !== "JUDGE"
+        ) {
+          reject("ASSIGNMENT_CONFLICT");
+        }
+        const existing = await tx.judgeAssignment.findFirst({
+          where: {
+            OR: [
+              { pairingId, judgeId },
+              { pairingId, position },
+              {
+                judgeId,
+                status: {
+                  in: ["assigned", "submitted", "membership_revoked"],
+                },
+                pairing: {
+                  tournamentId: authorized.tournamentId,
+                  roundNumber: pairing.roundNumber,
+                },
+              },
+            ],
+          },
           select: { id: true },
         });
         if (existing) reject("ASSIGNMENT_CONFLICT");
         return tx.judgeAssignment.create({
-          data: { judgeId, pairingId },
+          data: { judgeId, pairingId, position },
           select: {
             id: true,
             judgeId: true,
             pairingId: true,
             status: true,
+            position: true,
             createdAt: true,
           },
         });
-      });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
       return jsonResponse(assignment, 201);
     } catch (error) {
       return errorResponse(error);
@@ -237,16 +296,138 @@ export function createJudgeAssignmentManagementHandlers(
           userId: actor.userId,
           resource: { type: "JUDGE_ASSIGNMENT", id: assignmentId },
         });
+        const assignment = await tx.judgeAssignment.findUnique({
+          where: { id: assignmentId },
+          select: { id: true, status: true, ballot: { select: { id: true } } },
+        });
+        if (!assignment) reject("RESOURCE_NOT_FOUND");
+        if (
+          !["assigned", "membership_revoked"].includes(assignment.status) ||
+          assignment.ballot
+        ) {
+          reject("ASSIGNMENT_CONFLICT");
+        }
         const deleted = await tx.judgeAssignment.deleteMany({
           where: { id: assignmentId },
         });
         if (deleted.count !== 1) reject("ASSIGNMENT_CONFLICT");
-      });
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
       return jsonResponse({ deleted: true }, 200);
     } catch (error) {
       return errorResponse(error);
     }
   }
 
-  return { listAssignments, createAssignment, deleteAssignment };
+  async function reactivateAssignment(request: Request) {
+    try {
+      const actor = await dependencies.authenticateMutation(
+        request,
+        operationNow()
+      );
+      const input = await readBoundedJsonObject(request, 32 * 1024);
+      const assignmentId = requiredString(input.assignmentId);
+      await dependencies.database.$transaction(async (tx) => {
+        const authorized = await createAuthorizationPolicyService({
+          database: tx,
+        }).requireResourceTournamentAdmin({
+          userId: actor.userId,
+          resource: { type: "JUDGE_ASSIGNMENT", id: assignmentId },
+        });
+        const assignment = await tx.judgeAssignment.findUnique({
+          where: { id: assignmentId },
+          select: {
+            id: true,
+            judgeId: true,
+            pairingId: true,
+            position: true,
+            status: true,
+            ballot: { select: { lifecycleStatus: true } },
+            pairing: {
+              select: { tournamentId: true, roundNumber: true },
+            },
+            judge: {
+              select: {
+                tournamentId: true,
+                tournamentIdentity: {
+                  select: {
+                    tournamentId: true,
+                    type: true,
+                    claimedByUserId: true,
+                    claimedByUser: {
+                      select: {
+                        status: true,
+                        memberships: {
+                          where: { tournamentId: authorized.tournamentId },
+                          select: { role: true },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        });
+        const identity = assignment?.judge.tournamentIdentity;
+        if (
+          !assignment ||
+          assignment.pairing.tournamentId !== authorized.tournamentId ||
+          assignment.judge.tournamentId !== authorized.tournamentId ||
+          identity?.tournamentId !== authorized.tournamentId ||
+          identity.type !== "JUDGE"
+        ) {
+          reject("RESOURCE_NOT_FOUND");
+        }
+        if (
+          assignment.status !== "membership_revoked" ||
+          !assignment.position ||
+          !identity.claimedByUserId ||
+          identity.claimedByUser?.status !== "ACTIVE" ||
+          identity.claimedByUser.memberships.length !== 1 ||
+          identity.claimedByUser.memberships[0].role !== "JUDGE" ||
+          assignment.ballot?.lifecycleStatus === "SUBMITTED"
+        ) {
+          reject("ASSIGNMENT_CONFLICT");
+        }
+        const supersedingAssignment = await tx.judgeAssignment.findFirst({
+          where: {
+            id: { not: assignment.id },
+            status: {
+              in: ["assigned", "submitted", "membership_revoked"],
+            },
+            OR: [
+              {
+                pairingId: assignment.pairingId,
+                position: assignment.position,
+              },
+              {
+                judgeId: assignment.judgeId,
+                pairing: {
+                  tournamentId: authorized.tournamentId,
+                  roundNumber: assignment.pairing.roundNumber,
+                },
+              },
+            ],
+          },
+          select: { id: true },
+        });
+        if (supersedingAssignment) reject("ASSIGNMENT_CONFLICT");
+        const updated = await tx.judgeAssignment.updateMany({
+          where: { id: assignment.id, status: "membership_revoked" },
+          data: { status: "assigned" },
+        });
+        if (updated.count !== 1) reject("ASSIGNMENT_CONFLICT");
+      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+      return jsonResponse({ reactivated: true }, 200);
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  return {
+    listAssignments,
+    createAssignment,
+    deleteAssignment,
+    reactivateAssignment,
+  };
 }

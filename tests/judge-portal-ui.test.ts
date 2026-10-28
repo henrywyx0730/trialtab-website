@@ -6,9 +6,11 @@ const source = readFileSync("app/judge/judge-portal.tsx", "utf8");
 
 test("Judge Portal initializes authorized tournament context and scopes assignment states", () => {
   assert.match(source, /TournamentOperationsShell/);
-  assert.match(source, /const firstTournament = tournamentResult\.tournaments\[0\]/);
-  assert.match(source, /setSelectedTournamentId\(firstTournament\?\.id \?\? ""\)/);
-  assert.match(source, /void loadTournamentRef\.current\(firstTournament\.id/);
+  assert.match(source, /selectAuthorizedJudgeTournament/);
+  assert.match(source, /URLSearchParams/);
+  assert.match(source, /url\.searchParams\.set\("tournamentId", tournamentId\)/);
+  assert.match(source, /setSelectedTournamentId\(initialTournament\?\.id \?\? ""\)/);
+  assert.match(source, /void loadTournamentRef\.current\(initialTournament\.id/);
   assert.match(source, /assignmentState === "LOADING"/);
   assert.match(source, /assignmentState === "EMPTY"/);
   assert.match(source, /assignmentState === "ERROR"/);
@@ -36,6 +38,7 @@ test("Judge Portal guards asynchronous Ballot results and request-time navigatio
   assert.match(source, /isCurrentEditorRequest/);
   assert.match(source, /disabled=\{requestState !== "IDLE"\}/);
   assert.match(source, /onNavigate=\{guardUnsavedNavigation\}/);
+  assert.match(source, /allowUnloadRef/);
 });
 
 test("Judge Portal uses an accessible modal and explicit notices", () => {

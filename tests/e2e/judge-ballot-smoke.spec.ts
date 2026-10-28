@@ -385,7 +385,10 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
   try {
     const page = await context.newPage();
     await page.goto("/");
-    await page.getByRole("link", { name: "Open Judge Portal" }).click();
+    await page
+      .getByRole("link", { name: /Open Judge Portal/ })
+      .filter({ hasText: state.tournament.name })
+      .click();
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
     await page.getByRole("button", { name: /Round 4/ }).click();
     const comment = page.getByLabel("Prosecution Opening Statement comments");
@@ -396,7 +399,9 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     );
     await page.evaluate(() => history.back());
     await canceledTraversal;
-    await expect(page).toHaveURL(/\/judge$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
+    );
     await expect(comment).toHaveValue("Unsaved browser history feedback");
 
     const confirmedTraversal = page.waitForEvent("dialog").then((dialog) =>
@@ -407,7 +412,9 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     await expect(page).toHaveURL(/\/$/);
 
     await page.goForward();
-    await expect(page).toHaveURL(/\/judge$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
+    );
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
     await page.getByRole("button", { name: /Round 4/ }).click();
     await expect(
@@ -422,7 +429,9 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     await page.goBack();
     await expect(page).toHaveURL(/\/$/);
     await page.goForward();
-    await expect(page).toHaveURL(/\/judge$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
+    );
     expect(unexpectedDialog).toBe(false);
   } finally {
     await context.close();
@@ -451,6 +460,37 @@ test("Judge Portal reports session expiry without claiming an unsaved draft is r
     await expect(
       page.getByLabel("Prosecution Opening Statement comments")
     ).toHaveCount(0);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judge Portal sign-out uses one confirmation before discarding unsaved work", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(
+    browser,
+    state.users.judgeA.signOutToken
+  );
+  try {
+    const page = await context.newPage();
+    await openAssignedBallot(page);
+    await page
+      .getByLabel("Prosecution Opening Statement comments")
+      .fill("Unsaved sign-out comment");
+
+    const messages: string[] = [];
+    page.on("dialog", async (dialog) => {
+      messages.push(dialog.message());
+      await dialog.accept();
+    });
+    await page.getByRole("button", { name: "Sign out" }).click();
+
+    await expect(page).toHaveURL("/");
+    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    expect(messages).toEqual([
+      "You have unsaved Ballot changes. Discard them and sign out?",
+    ]);
   } finally {
     await context.close();
   }
@@ -535,7 +575,9 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
       .fill("Unsaved navigation guard feedback");
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.getByRole("link", { name: "Home", exact: true }).click();
-    await expect(page).toHaveURL(/\/judge$/);
+    await expect(page).toHaveURL(
+      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
+    );
     await expect(
       page.getByLabel("Prosecution Opening Statement comments")
     ).toHaveValue("Unsaved navigation guard feedback");
@@ -817,24 +859,62 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
   try {
     const page = await adminContext.newPage();
     await page.goto("/ballot-review");
-    const tournamentSelector = page.getByRole("combobox");
+    const tournamentSelector = page.getByRole("combobox", {
+      name: "Tournament",
+      exact: true,
+    });
     await expect(
       tournamentSelector.locator(`option[value="${state.tournament.id}"]`)
     ).toBeAttached();
     await tournamentSelector.selectOption(state.tournament.id);
     await expect(tournamentSelector).toHaveValue(state.tournament.id);
-    const ballotHeading = page.getByText(
-      `Round 1 · Room Courtroom 1 · Judge ${state.users.judgeA.name}`
-    );
-    const ballotCard = ballotHeading.locator(
-      "xpath=ancestor::div[contains(@class, 'rounded-2xl')][1]"
-    );
+    const ballotCard = page
+      .getByText(`Judge: ${state.users.judgeA.name}`, { exact: true })
+      .locator("xpath=ancestor::div[@data-ballot-id][1]");
     await expect(ballotCard).toBeVisible();
+    await expect(
+      ballotCard.getByText("Online Ballot", { exact: true })
+    ).toBeVisible();
+    await expect(
+      ballotCard.getByText("Submitted · counted", { exact: true })
+    ).toBeVisible();
+    const reopenButton = ballotCard.getByRole("button", {
+      name: "Reopen for Judge",
+    });
+    await page.route("**/api/ballots", async (route) => {
+      if (route.request().method() === "PUT") {
+        await route.fulfill({
+          status: 403,
+          contentType: "application/json",
+          body: JSON.stringify({ error: "FORBIDDEN" }),
+        });
+        return;
+      }
+      await route.continue();
+    });
+    page.once("dialog", (dialog) =>
+      dialog.accept("Rejected browser test reopening correction")
+    );
+    await reopenButton.click();
+    await expect(
+      ballotCard.getByText(
+        "Your account is no longer authorized to change this Ballot."
+      )
+    ).toBeVisible();
+    await expect(reopenButton).toBeFocused();
+    await page.unroute("**/api/ballots");
     page.once("dialog", (dialog) =>
       dialog.accept("Browser test reopening correction")
     );
-    await ballotCard.getByRole("button", { name: "Reopen for Judge" }).click();
-    await expect(page.getByText("Ballot reopened for its assigned Judge.")).toBeVisible();
+    await reopenButton.click();
+    await expect(
+      ballotCard.getByText("Reopened · not counted", { exact: true })
+    ).toBeVisible();
+    await expect(
+      page.getByText(
+        "Ballot reopened for its assigned Judge. It is not counted until resubmitted."
+      )
+    ).toBeVisible();
   } finally {
     await adminContext.close();
   }
@@ -1148,6 +1228,7 @@ test("protected route families preserve scope, CSRF, and bounded public failures
       `/api/awards?tournamentId=${encodeURIComponent(state.tournament.id)}`,
       `/api/championship?tournamentId=${encodeURIComponent(state.tournament.id)}`,
       `/api/judge-assignments?tournamentId=${encodeURIComponent(state.tournament.id)}`,
+      `/api/judges?tournamentId=${encodeURIComponent(state.tournament.id)}`,
     ]) {
       expect((await browserGet(page, path)).status, path).toBe(200);
     }

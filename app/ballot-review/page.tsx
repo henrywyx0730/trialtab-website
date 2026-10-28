@@ -1,9 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
+import {
+  ballotReviewCanDelete,
+  ballotReviewErrorMessage,
+  ballotReviewLifecycleLabel,
+  ballotReviewSourceLabel,
+} from "@/lib/ballots/ballot-review-errors";
 
 type Tournament = {
   id: string;
@@ -45,6 +51,28 @@ type Ballot = {
   revisionNumber: number;
 };
 
+type BallotNotice = Readonly<{
+  kind: "SUCCESS" | "ERROR";
+  text: string;
+}>;
+
+async function readError(response: Response) {
+  try {
+    const body = (await response.json()) as unknown;
+    if (
+      typeof body === "object" &&
+      body !== null &&
+      "error" in body &&
+      typeof body.error === "string"
+    ) {
+      return body.error;
+    }
+  } catch {
+    // The bounded status fallback below remains authoritative.
+  }
+  return null;
+}
+
 export default function BallotReviewPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
@@ -52,17 +80,48 @@ export default function BallotReviewPage() {
   const [activeTournamentName, setActiveTournamentName] = useState("");
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [ballots, setBallots] = useState<Ballot[]>([]);
-  const [message, setMessage] = useState("");
+  const [roundFilter, setRoundFilter] = useState("ALL");
+  const [pairingFilter, setPairingFilter] = useState("ALL");
+  const [listNotice, setListNotice] = useState<BallotNotice | null>(null);
+  const [ballotNotices, setBallotNotices] = useState<
+    Record<string, BallotNotice>
+  >({});
+  const ballotListHeading = useRef<HTMLHeadingElement>(null);
+  const ballotCards = useRef(new Map<string, HTMLDivElement>());
 
   const pairingMap = useMemo(() => {
     return new Map(pairings.map((pairing) => [pairing.id, pairing]));
   }, [pairings]);
 
+  const roundNumbers = useMemo(
+    () =>
+      [...new Set(pairings.map((pairing) => pairing.roundNumber))].sort(
+        (a, b) => a - b
+      ),
+    [pairings]
+  );
+
+  const filteredPairings = useMemo(() => {
+    return pairings.filter(
+      (pairing) =>
+        (roundFilter === "ALL" ||
+          pairing.roundNumber === Number(roundFilter)) &&
+        (pairingFilter === "ALL" || pairing.id === pairingFilter)
+    );
+  }, [pairingFilter, pairings, roundFilter]);
+
+  const pairingOptions = useMemo(() => {
+    return pairings.filter(
+      (pairing) =>
+        roundFilter === "ALL" || pairing.roundNumber === Number(roundFilter)
+    );
+  }, [pairings, roundFilter]);
+
   const filteredBallots = useMemo(() => {
-    const pairingIds = new Set(pairings.map((pairing) => pairing.id));
+    const pairingIds = new Set(filteredPairings.map((pairing) => pairing.id));
 
     return ballots.filter((ballot) => pairingIds.has(ballot.pairingId));
-  }, [ballots, pairings]);
+  }, [ballots, filteredPairings]);
 
   useEffect(() => {
     async function loadTournaments() {
@@ -71,17 +130,26 @@ export default function BallotReviewPage() {
 
       setTournaments(data);
 
+      const requestedId = new URLSearchParams(window.location.search).get(
+        "tournamentId"
+      );
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
       const storedName =
         window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
+      const requestedTournament = data.find(
+        (tournament: Tournament) => tournament.id === requestedId
+      );
+      const storedTournament = data.find(
         (tournament: Tournament) => tournament.id === storedId
       );
+      const activeTournament = requestedTournament ?? storedTournament;
 
       if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
+        setActiveTournamentId(activeTournament.id);
+        setActiveTournamentName(
+          requestedTournament ? activeTournament.name : storedName || activeTournament.name
+        );
+        setSelectedTournamentId(activeTournament.id);
       }
     }
 
@@ -107,47 +175,95 @@ export default function BallotReviewPage() {
 
       setPairings(pairingsData);
       setBallots(ballotsData);
+      setRoundFilter("ALL");
+      setPairingFilter("ALL");
+      setListNotice(null);
+      setBallotNotices({});
     }
 
     loadData();
   }, [selectedTournamentId]);
 
-  async function deleteBallot(ballotId: string) {
+  function setBallotNotice(ballotId: string, notice: BallotNotice) {
+    setBallotNotices((current) => ({ ...current, [ballotId]: notice }));
+  }
+
+  async function deleteBallot(
+    ballot: Ballot,
+    trigger: HTMLButtonElement
+  ) {
+    if (!ballotReviewCanDelete(ballot)) {
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: ballotReviewErrorMessage("COMMITTED_HISTORY", "DELETE"),
+      });
+      trigger.focus();
+      return;
+    }
     const confirmed = window.confirm(
       "Delete this ballot? This removes the ballot and all score items."
     );
 
     if (!confirmed) return;
 
-    setMessage("");
+    setListNotice(null);
+    setBallotNotices((current) => {
+      const next = { ...current };
+      delete next[ballot.id];
+      return next;
+    });
+    const currentIndex = filteredBallots.findIndex(
+      (item) => item.id === ballot.id
+    );
+    const nextBallotId =
+      filteredBallots[currentIndex + 1]?.id ??
+      filteredBallots[currentIndex - 1]?.id;
 
-    const res = await authenticatedMutationFetch(`/api/ballots?id=${ballotId}`, {
+    const res = await authenticatedMutationFetch(`/api/ballots?id=${ballot.id}`, {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     });
 
-    const data = await res.json();
-
     if (res.ok) {
-      setBallots((current) => current.filter((ballot) => ballot.id !== ballotId));
-      setMessage("Ballot deleted.");
+      setBallots((current) =>
+        current.filter((item) => item.id !== ballot.id)
+      );
+      setListNotice({ kind: "SUCCESS", text: "Draft Ballot deleted." });
+      requestAnimationFrame(() => {
+        if (nextBallotId) ballotCards.current.get(nextBallotId)?.focus();
+        else ballotListHeading.current?.focus();
+      });
     } else {
-      setMessage(data.error || "Failed to delete ballot.");
+      const error = await readError(res);
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: ballotReviewErrorMessage(error, "DELETE", res.status),
+      });
+      requestAnimationFrame(() => trigger.focus());
     }
   }
 
-  async function reopenBallot(ballot: Ballot) {
+  async function reopenBallot(ballot: Ballot, trigger: HTMLButtonElement) {
     const reason = window.prompt(
       "Reason for reopening this Judge ballot (saved in revision history):"
     );
     if (reason === null) return;
     if (!reason.trim()) {
-      setMessage("A reopening reason is required.");
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: "A reopening reason is required.",
+      });
+      trigger.focus();
       return;
     }
 
-    setMessage("");
+    setListNotice(null);
+    setBallotNotices((current) => {
+      const next = { ...current };
+      delete next[ballot.id];
+      return next;
+    });
     const res = await authenticatedMutationFetch("/api/ballots", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -157,8 +273,8 @@ export default function BallotReviewPage() {
         reason,
       }),
     });
-    const data = await res.json();
     if (res.ok) {
+      const data = (await res.json()) as { revisionNumber: number };
       setBallots((current) =>
         current.map((item) =>
           item.id === ballot.id
@@ -171,13 +287,18 @@ export default function BallotReviewPage() {
             : item
         )
       );
-      setMessage("Ballot reopened for its assigned Judge.");
+      setBallotNotice(ballot.id, {
+        kind: "SUCCESS",
+        text: "Ballot reopened for its assigned Judge. It is not counted until resubmitted.",
+      });
+      requestAnimationFrame(() => ballotCards.current.get(ballot.id)?.focus());
     } else {
-      setMessage(
-        data.error === "CONCURRENT_MODIFICATION"
-          ? "This ballot changed after the list loaded. Reload before reopening it."
-          : data.error || "Failed to reopen ballot."
-      );
+      const error = await readError(res);
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: ballotReviewErrorMessage(error, "REOPEN", res.status),
+      });
+      requestAnimationFrame(() => trigger.focus());
     }
   }
 
@@ -196,7 +317,7 @@ export default function BallotReviewPage() {
   }
 
   return (
-    <main className="min-h-screen bg-white p-10 text-black">
+    <main className="min-h-screen bg-white p-5 text-black sm:p-10">
       <div className="mx-auto max-w-6xl space-y-8">
         <div>
           <Link href="/" className="text-sm text-black hover:underline">
@@ -206,7 +327,8 @@ export default function BallotReviewPage() {
             Ballot Review
           </h1>
           <p className="mt-2 text-black">
-            Review submitted paper ballot entries and delete mistaken entries.
+            Review authorized online, paper, and historical Ballots with their
+            current scoring lifecycle.
           </p>
           {activeTournamentId === selectedTournamentId &&
             activeTournamentName && (
@@ -216,14 +338,18 @@ export default function BallotReviewPage() {
             )}
         </div>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <label className="block text-sm font-medium text-black">
+        <section className="rounded-2xl border border-neutral-300 bg-white p-5 sm:p-6">
+          <label
+            htmlFor="ballot-review-tournament"
+            className="block text-sm font-medium text-black"
+          >
             Tournament
           </label>
           <select
+            id="ballot-review-tournament"
             className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
             value={selectedTournamentId}
-            onChange={(e) => setSelectedTournamentId(e.target.value)}
+            onChange={(event) => setSelectedTournamentId(event.target.value)}
           >
             <option value="">Please Select</option>
             {tournaments.map((tournament) => (
@@ -233,10 +359,75 @@ export default function BallotReviewPage() {
             ))}
           </select>
 
-          {message && <p className="mt-4 text-sm text-black">{message}</p>}
+          {selectedTournamentId ? (
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="text-sm font-medium text-black">
+                Round
+                <select
+                  aria-label="Filter Ballots by round"
+                  value={roundFilter}
+                  onChange={(event) => {
+                    setRoundFilter(event.target.value);
+                    setPairingFilter("ALL");
+                  }}
+                  className="mt-2 min-h-11 w-full rounded-xl border border-neutral-400 bg-white px-4 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                >
+                  <option value="ALL">All rounds</option>
+                  {roundNumbers.map((roundNumber) => (
+                    <option key={roundNumber} value={roundNumber}>
+                      Round {roundNumber}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="text-sm font-medium text-black">
+                Pairing
+                <select
+                  aria-label="Filter Ballots by pairing"
+                  value={pairingFilter}
+                  onChange={(event) => setPairingFilter(event.target.value)}
+                  className="mt-2 min-h-11 w-full rounded-xl border border-neutral-400 bg-white px-4 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                >
+                  <option value="ALL">All pairings</option>
+                  {pairingOptions.map((pairing) => (
+                    <option key={pairing.id} value={pairing.id}>
+                      Round {pairing.roundNumber} · P Team {pairing.prosecutionTeam?.teamNumber ?? "?"} vs D Team {pairing.defenseTeam?.teamNumber ?? "?"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          ) : null}
         </section>
 
-        <section className="space-y-4">
+        <section className="space-y-4" aria-labelledby="ballot-list-heading">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2
+                ref={ballotListHeading}
+                id="ballot-list-heading"
+                tabIndex={-1}
+                className="text-2xl font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+              >
+                Ballots
+              </h2>
+              <p className="mt-1 text-sm text-neutral-600">
+                {filteredBallots.length} shown
+              </p>
+            </div>
+            {listNotice ? (
+              <p
+                role={listNotice.kind === "ERROR" ? "alert" : "status"}
+                className={`max-w-xl border-l-4 pl-3 text-sm font-medium ${
+                  listNotice.kind === "ERROR"
+                    ? "border-red-700 text-red-800"
+                    : "border-[#0727bd] text-[#0727bd]"
+                }`}
+              >
+                {listNotice.text}
+              </p>
+            ) : null}
+          </div>
           {filteredBallots.length === 0 && (
             <div className="rounded-2xl border border-neutral-300 bg-white p-6 text-black">
               No ballots found for this tournament.
@@ -245,28 +436,54 @@ export default function BallotReviewPage() {
 
           {filteredBallots.map((ballot) => {
             const pairing = pairingMap.get(ballot.pairingId);
+            const sourceLabel = ballotReviewSourceLabel(ballot.provenance);
+            const lifecycleLabel = ballotReviewLifecycleLabel(ballot);
+            const canDelete = ballotReviewCanDelete(ballot);
+            const notice = ballotNotices[ballot.id];
+            const lifecycleTone =
+              lifecycleLabel === "Submitted · counted"
+                ? "border-[#0727bd] bg-blue-50 text-[#0727bd]"
+                : lifecycleLabel === "Draft · not counted"
+                  ? "border-neutral-400 bg-neutral-100 text-neutral-800"
+                  : "border-amber-700 bg-amber-50 text-amber-900";
 
             return (
               <div
                 key={ballot.id}
-                className="rounded-2xl border border-neutral-300 bg-white p-6"
+                ref={(node) => {
+                  if (node) ballotCards.current.set(ballot.id, node);
+                  else ballotCards.current.delete(ballot.id);
+                }}
+                data-ballot-id={ballot.id}
+                tabIndex={-1}
+                className="rounded-2xl border border-neutral-300 bg-white p-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] sm:p-6"
               >
                 <div className="grid gap-4 md:grid-cols-[1.2fr_1fr_auto] md:items-center">
                   <div>
                     <p className="text-sm font-medium text-black">
                       Round {pairing?.roundNumber || "?"} · Room{" "}
-                      {pairing?.room || "—"} · Judge {ballot.judgeName}
+                      {pairing?.room || "—"}
                     </p>
                     <h2 className="mt-2 text-xl font-semibold text-black">
                       π Team {pairing?.prosecutionTeam?.teamNumber || "?"} vs Δ
                       Team {pairing?.defenseTeam?.teamNumber || "?"}
                     </h2>
+                    <p className="mt-2 text-sm text-neutral-700">
+                      {sourceLabel === "Online" ? "Judge" : "Judge metadata"}: {ballot.judgeName}
+                    </p>
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      <span className="rounded-full border border-neutral-400 bg-white px-3 py-1 text-xs font-semibold text-neutral-800">
+                        {sourceLabel} Ballot
+                      </span>
+                      <span
+                        className={`rounded-full border px-3 py-1 text-xs font-semibold ${lifecycleTone}`}
+                      >
+                        {lifecycleLabel}
+                      </span>
+                    </div>
                     <p className="mt-2 text-sm text-black">
                       Winner: {getWinnerLabel(ballot, pairing)} · Margin{" "}
                       {ballot.margin ?? 0}
-                    </p>
-                    <p className="mt-2 text-sm text-black">
-                      Status: {ballot.lifecycleStatus}
                     </p>
                     {pairing &&
                       (pairing.prosecutionAllLossPenalty ||
@@ -303,20 +520,43 @@ export default function BallotReviewPage() {
                     {ballot.provenance === "JUDGE_ONLINE" &&
                       ballot.lifecycleStatus === "SUBMITTED" && (
                         <button
-                          onClick={() => reopenBallot(ballot)}
-                          className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                          onClick={(event) =>
+                            void reopenBallot(ballot, event.currentTarget)
+                          }
+                          className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                         >
                           Reopen for Judge
                         </button>
                       )}
-                    <button
-                      onClick={() => deleteBallot(ballot.id)}
-                      className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
-                    >
-                      Delete
-                    </button>
+                    {canDelete ? (
+                      <button
+                        onClick={(event) =>
+                          void deleteBallot(ballot, event.currentTarget)
+                        }
+                        className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                      >
+                        Delete Draft
+                      </button>
+                    ) : (
+                      <p className="max-w-48 text-xs leading-5 text-neutral-600">
+                        Committed scoring and audit history are preserved.
+                        Deletion is unavailable.
+                      </p>
+                    )}
                   </div>
                 </div>
+                {notice ? (
+                  <p
+                    role={notice.kind === "ERROR" ? "alert" : "status"}
+                    className={`mt-4 border-l-4 pl-3 text-sm font-medium ${
+                      notice.kind === "ERROR"
+                        ? "border-red-700 text-red-800"
+                        : "border-[#0727bd] text-[#0727bd]"
+                    }`}
+                  >
+                    {notice.text}
+                  </p>
+                ) : null}
               </div>
             );
           })}
