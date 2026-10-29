@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import OfficialOperationsHeader from "@/components/official-operations-header";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 
 type Tournament = {
@@ -10,6 +11,7 @@ type Tournament = {
   name: string;
   rounds: number;
   format: string;
+  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
 };
 
 type Team = {
@@ -280,19 +282,32 @@ export default function ChampionshipPage() {
       const res = await fetch("/api/tournaments");
       const data = await res.json();
 
-      setTournaments(data);
-
+      const adminTournaments = Array.isArray(data)
+        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        : [];
+      setTournaments(adminTournaments);
+      const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
       const storedName =
         window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
+      const requestedTournament = adminTournaments.find(
+        (tournament: Tournament) => tournament.id === requestedId
       );
+      if (requestedId && !requestedTournament) {
+        setMessage("This tournament is unavailable or your ADMIN access has changed.");
+        return;
+      }
+      const activeTournament =
+        requestedTournament ??
+        adminTournaments.find((tournament: Tournament) => tournament.id === storedId) ??
+        adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
+        setActiveTournamentId(activeTournament.id);
+        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
+        setSelectedTournamentId(activeTournament.id);
+        window.localStorage.setItem("activeTournamentId", activeTournament.id);
+        window.localStorage.setItem("activeTournamentName", activeTournament.name);
       }
     }
 
@@ -527,6 +542,7 @@ export default function ChampionshipPage() {
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
+        <OfficialOperationsHeader />
         <div>
           <Link href="/" className="text-sm text-black hover:underline">
             ← Back
@@ -553,7 +569,15 @@ export default function ChampionshipPage() {
           <select
             className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
             value={selectedTournamentId}
-            onChange={(e) => setSelectedTournamentId(e.target.value)}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSelectedTournamentId(id);
+              const selected = tournaments.find((item) => item.id === id);
+              if (selected) {
+                window.localStorage.setItem("activeTournamentId", selected.id);
+                window.localStorage.setItem("activeTournamentName", selected.name);
+              }
+            }}
           >
             <option value="">Please Select</option>
             {tournaments.map((tournament) => (

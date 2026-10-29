@@ -4,6 +4,7 @@ import {
   hasVercelDeploymentMarkers,
   isVerifiedVercelDeployment,
 } from "@/lib/deployment/vercel-runtime.mjs";
+import { resolveApplicationModeConfiguration } from "@/lib/application-mode";
 
 const CONFIGURATION_ERROR = "Application database configuration is invalid.";
 
@@ -23,6 +24,11 @@ export function resolveApplicationDatabaseBackend(
 ): ApplicationDatabaseBackend {
   const configured = environment.TRIALTAB_DATABASE_BACKEND?.trim();
   if (hasVercelDeploymentMarkers(environment)) {
+    try {
+      resolveApplicationModeConfiguration(environment);
+    } catch {
+      throw new ApplicationDatabaseConfigurationError();
+    }
     if (!isVerifiedVercelDeployment(environment) || configured !== "postgresql") {
       throw new ApplicationDatabaseConfigurationError();
     }

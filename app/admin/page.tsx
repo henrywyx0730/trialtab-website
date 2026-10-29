@@ -148,6 +148,10 @@ export default function AdminPage() {
       requestedId,
       window.localStorage.getItem("activeTournamentId")
     );
+    if (!selected) {
+      setPageState({ kind: "FORBIDDEN" });
+      return;
+    }
     setSelectedTournamentId(selected.id);
     rememberTournament(selected);
   }, []);
@@ -167,6 +171,10 @@ export default function AdminPage() {
         requestedId,
         window.localStorage.getItem("activeTournamentId")
       );
+      if (!selected) {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
     });

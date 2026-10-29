@@ -336,3 +336,36 @@ export async function verifyBrowserTestDatabase(input: {
     }
   }
 }
+
+export async function verifyReadOnlyBrowserTestDatabase(input: {
+  database: ApplicationPrismaClient;
+  state: BrowserTestState;
+}) {
+  const [tournaments, teams, pairings, assignments, ballots] = await Promise.all([
+    input.database.tournament.count({
+      where: { id: { in: [...input.state.fixtureIds.tournaments] } },
+    }),
+    input.database.team.count({
+      where: { id: { in: [...input.state.fixtureIds.teams] } },
+    }),
+    input.database.pairing.count({
+      where: { id: { in: [...input.state.fixtureIds.pairings] } },
+    }),
+    input.database.judgeAssignment.count({
+      where: { id: { in: [...input.state.fixtureIds.assignments] } },
+    }),
+    input.database.ballot.count({
+      where: { pairingId: { in: [...input.state.fixtureIds.pairings] } },
+    }),
+  ]);
+
+  if (
+    tournaments !== input.state.fixtureIds.tournaments.length ||
+    teams !== input.state.fixtureIds.teams.length ||
+    pairings !== input.state.fixtureIds.pairings.length ||
+    assignments !== input.state.fixtureIds.assignments.length ||
+    ballots !== 0
+  ) {
+    throw new Error("Read-only browser verification detected fixture mutation.");
+  }
+}

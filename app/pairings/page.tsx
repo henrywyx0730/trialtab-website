@@ -11,7 +11,12 @@ import {
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import {
+  OPERATIONS_HOME_LINK,
+  PUBLIC_TRIALTAB_APPLICATION_MODE,
+} from "@/lib/application-mode";
+import {
   loadAdminDashboard,
+  selectAuthorizedAdminTournament,
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
@@ -36,9 +41,10 @@ type WorkspaceState =
       pairings: readonly AdminPairing[];
     }>;
 type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
+const officialMode = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
 const navigation = [
-  { href: "/admin", label: "Dashboard" },
+  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
   { action: "SIGN_OUT", label: "Sign out" },
 ] as const;
 
@@ -116,10 +122,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : "/admin"}
+          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : "Return to dashboard"}
+          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
         </Link>
       </div>
     </section>
@@ -136,7 +142,7 @@ export default function PairingsPage() {
   const [formRoundNumber, setFormRoundNumber] = useState(1);
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
-  const [createOpen, setCreateOpen] = useState(false);
+  const [createOpen, setCreateOpen] = useState(officialMode);
   const [creating, setCreating] = useState(false);
   const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -191,10 +197,16 @@ export default function PairingsPage() {
       setPageState(result);
       if (result.kind !== "AUTHORIZED") return;
 
-      const rememberedId = window.localStorage.getItem("activeTournamentId");
-      const selected =
-        result.tournaments.find(({ id }) => id === rememberedId) ??
-        result.tournaments[0];
+      const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
+      const selected = selectAuthorizedAdminTournament(
+        result.tournaments,
+        requestedId,
+        window.localStorage.getItem("activeTournamentId")
+      );
+      if (!selected) {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
       void loadWorkspace(selected.id);
@@ -234,7 +246,7 @@ export default function PairingsPage() {
     setSelectedTournamentId(tournament.id);
     setSelectedRound(1);
     setFormRoundNumber(1);
-    setCreateOpen(false);
+    setCreateOpen(officialMode);
     rememberTournament(tournament);
     void loadWorkspace(tournament.id);
   }
@@ -243,7 +255,7 @@ export default function PairingsPage() {
     navigationVersion.current += 1;
     setSelectedRound(round);
     setFormRoundNumber(round);
-    setCreateOpen(false);
+    setCreateOpen(officialMode);
     setNotice(null);
   }
 
@@ -325,7 +337,7 @@ export default function PairingsPage() {
     }
 
     setSelectedRound(formRoundNumber);
-    setCreateOpen(false);
+    setCreateOpen(officialMode);
     await loadWorkspace(selectedTournament.id);
     setNotice({ kind: "SUCCESS", text: "Pairing created." });
   }
@@ -371,10 +383,10 @@ export default function PairingsPage() {
           <section className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <div>
               <Link
-                href="/admin"
+                href={OPERATIONS_HOME_LINK.href}
                 className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
               >
-                ← Admin dashboard
+                ← {OPERATIONS_HOME_LINK.backLabel}
               </Link>
               <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
                 Pairings
@@ -383,7 +395,7 @@ export default function PairingsPage() {
                 Build preliminary-round matchups with one P Team and one D Team.
               </p>
             </div>
-            {workspaceState.kind === "READY" && canCreatePairing ? (
+            {!officialMode && workspaceState.kind === "READY" && canCreatePairing ? (
               <button
                 type="button"
                 aria-expanded={createOpen}

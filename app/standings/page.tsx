@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import OfficialOperationsHeader from "@/components/official-operations-header";
 import type {
   RankingFormulaMetadata,
   RankingFormulaVersion,
@@ -16,6 +17,7 @@ type Tournament = {
   rounds: number;
   format: string;
   rankingFormulaVersion: string;
+  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
 };
 
 type Standing = {
@@ -48,11 +50,6 @@ const columnWidths: Record<StandingColumnKey, number> = {
   S: 140,
   opponents: 420,
 };
-
-function downloadBallotsExport(tournamentId: string) {
-  if (!tournamentId) return;
-  window.location.href = `/api/export/ballots?tournamentId=${tournamentId}`;
-}
 
 function teamDisplay(standing: Standing) {
   return `Team ${standing.teamNumber}${standing.teamName ? ` · ${standing.teamName}` : ""}`;
@@ -133,19 +130,32 @@ export default function StandingsPage() {
     async function loadTournaments() {
       const res = await fetch("/api/tournaments");
       const data = await res.json();
-      setTournaments(data);
-
+      const adminTournaments = Array.isArray(data)
+        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        : [];
+      setTournaments(adminTournaments);
+      const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
       const storedName =
         window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
+      const requestedTournament = adminTournaments.find(
+        (tournament: Tournament) => tournament.id === requestedId
       );
+      if (requestedId && !requestedTournament) {
+        setMessage("This tournament is unavailable or your ADMIN access has changed.");
+        return;
+      }
+      const activeTournament =
+        requestedTournament ??
+        adminTournaments.find((tournament: Tournament) => tournament.id === storedId) ??
+        adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
+        setActiveTournamentId(activeTournament.id);
+        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
+        setSelectedTournamentId(activeTournament.id);
+        window.localStorage.setItem("activeTournamentId", activeTournament.id);
+        window.localStorage.setItem("activeTournamentName", activeTournament.name);
       }
     }
 
@@ -311,6 +321,7 @@ export default function StandingsPage() {
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
+        <OfficialOperationsHeader />
         <div>
           <Link href="/" className="text-sm text-black hover:underline">
             ← Back
@@ -335,6 +346,13 @@ export default function StandingsPage() {
               onChange={(e) => {
                 const tournamentId = e.target.value;
                 setSelectedTournamentId(tournamentId);
+                const selected = tournaments.find(
+                  (item) => item.id === tournamentId
+                );
+                if (selected) {
+                  window.localStorage.setItem("activeTournamentId", selected.id);
+                  window.localStorage.setItem("activeTournamentName", selected.name);
+                }
                 if (!tournamentId) {
                   setStandings([]);
                   setFormula(null);
@@ -365,12 +383,17 @@ export default function StandingsPage() {
             >
               Export Standings Image
             </button>
-            <button
-              onClick={() => downloadBallotsExport(selectedTournamentId)}
-              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+            <a
+              href={
+                selectedTournamentId
+                  ? `/api/export/ballots?tournamentId=${encodeURIComponent(selectedTournamentId)}`
+                  : undefined
+              }
+              aria-disabled={!selectedTournamentId}
+              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 aria-disabled:pointer-events-none aria-disabled:opacity-50"
             >
               Download Ballots CSV
-            </button>
+            </a>
           </div>
         </section>
 

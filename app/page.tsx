@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 
 import TrialTabBrand from "@/components/trialtab-brand";
+import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import OfficialScoringHome from "@/components/official-scoring-home";
+import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
   homepageTournamentDestination,
   loadHomepage,
@@ -19,7 +22,7 @@ function formatRankingFormula(value: HomepageTournament["rankingFormulaVersion"]
   return value === "legacy_v1" ? "Legacy" : "Opponent-adjusted";
 }
 
-export default function Home() {
+function BetaHome() {
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [signingOut, setSigningOut] = useState(false);
   const [accountMessage, setAccountMessage] = useState("");
@@ -82,6 +85,9 @@ export default function Home() {
             )}
           </nav>
         </header>
+        <div className="flex justify-end border-b border-neutral-200 py-3">
+          <ApplicationModeSwitcher />
+        </div>
 
         {pageState.kind === "LOADING" ? (
           <section className="flex flex-1 items-center justify-center py-16" role="status">
@@ -283,5 +289,13 @@ export default function Home() {
         </footer>
       </div>
     </main>
+  );
+}
+
+export default function Home() {
+  return PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" ? (
+    <OfficialScoringHome />
+  ) : (
+    <BetaHome />
   );
 }

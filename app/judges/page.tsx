@@ -501,6 +501,10 @@ export default function JudgesPage() {
         new URLSearchParams(window.location.search).get("tournamentId"),
         window.localStorage.getItem("activeTournamentId")
       );
+      if (!selected) {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
       setDirectoryState({ kind: "LOADING" });

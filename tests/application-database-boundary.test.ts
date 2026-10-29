@@ -73,6 +73,12 @@ test("Vercel deployments require an explicit PostgreSQL backend", () => {
     resolveApplicationDatabaseBackend({
       ...vercel,
       TRIALTAB_DATABASE_BACKEND: "postgresql",
+      TRIALTAB_APPLICATION_MODE: "beta",
+      TRIALTAB_DATA_PARTITION: "beta",
+      NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "beta",
+      NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: "https://trialtab.org",
+      NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: "https://beta.trialtab.org",
+      NUMT_PUBLIC_APP_ORIGIN: "https://beta.trialtab.org",
     }),
     "postgresql"
   );

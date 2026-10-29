@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import { OPERATIONS_HOME_LINK } from "@/lib/application-mode";
 import {
   correctAdminPaperBallot,
   createAdminPaperBallot,
@@ -26,6 +27,7 @@ import {
 } from "@/lib/authorization/admin-ballot-entry-client";
 import {
   loadAdminDashboard,
+  selectAuthorizedAdminTournament,
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
@@ -56,7 +58,7 @@ type JudgeOption = Readonly<{
 }>;
 
 const navigation = [
-  { href: "/admin", label: "Dashboard" },
+  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
   { action: "SIGN_OUT", label: "Sign out" },
 ] as const;
 const manualJudgeSelection = "__manual__";
@@ -172,10 +174,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
                 : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : "/admin"}
+          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : "Return to dashboard"}
+          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
         </Link>
       </div>
     </section>
@@ -775,10 +777,16 @@ export default function BallotsPage() {
         return;
       }
 
-      const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const selected =
-        dashboard.tournaments.find((tournament) => tournament.id === storedId) ??
-        dashboard.tournaments[0];
+      const requestedId = params.get("tournamentId");
+      const selected = selectAuthorizedAdminTournament(
+        dashboard.tournaments,
+        requestedId,
+        window.localStorage.getItem("activeTournamentId")
+      );
+      if (!selected) {
+        setPageState({ kind: "FORBIDDEN" });
+        return;
+      }
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
       setPageState(dashboard);
@@ -1178,10 +1186,10 @@ export default function BallotsPage() {
         <div className="py-8 sm:py-10">
           <section>
             <Link
-              href="/admin"
+              href={OPERATIONS_HOME_LINK.href}
               className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
             >
-              ← Admin dashboard
+              ← {OPERATIONS_HOME_LINK.backLabel}
             </Link>
             <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
               Ballot Entry

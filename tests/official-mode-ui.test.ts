@@ -1,0 +1,83 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+
+const officialHome = readFileSync("components/official-scoring-home.tsx", "utf8");
+const applicationHome = readFileSync("app/page.tsx", "utf8");
+const operationsShell = readFileSync(
+  "components/tournament-operations-shell.tsx",
+  "utf8"
+);
+const officialOperationsHeader = readFileSync(
+  "components/official-operations-header.tsx",
+  "utf8"
+);
+
+test("Official Scoring recovers the authentic July 7 tab-room workflow order", () => {
+  const labels = [
+    "Setup Tournament",
+    "Teams",
+    "Pairings",
+    "Courtroom Schedule",
+    "Paper Ballot Entry",
+    "Ballot Review",
+    "Standings / Export",
+    "Individual Awards",
+    "Championship Round",
+  ];
+  let previous = -1;
+  for (const label of labels) {
+    const index = officialHome.indexOf(label);
+    assert.ok(index > previous, `${label} is missing or out of order`);
+    previous = index;
+  }
+  assert.match(officialHome, /NUMT Tabulator v0\.1/);
+  assert.match(officialHome, /Paper Ballot Tabulation System/);
+});
+
+test("Official mode uses current authenticated tournament data and refuses legacy rankings", () => {
+  assert.match(officialHome, /loadHomepage/);
+  assert.match(officialHome, /opponent_adjusted_v2/);
+  assert.match(officialHome, /Current opponent-adjusted scoring is required/);
+  assert.doesNotMatch(officialHome, /numtAccount/);
+  assert.doesNotMatch(officialHome, /accessCode/);
+});
+
+test("the root selects the Official home without replacing the Beta implementation", () => {
+  assert.match(applicationHome, /OfficialScoringHome/);
+  assert.match(applicationHome, /PUBLIC_TRIALTAB_APPLICATION_MODE/);
+  assert.match(applicationHome, /function BetaHome/);
+});
+
+test("Official workflow pages retain the July operations identity", () => {
+  assert.match(operationsShell, /NUMT Tabulator v0\.1/u);
+  assert.match(operationsShell, /Official Scoring · July operations interface/u);
+  assert.match(operationsShell, /PUBLIC_TRIALTAB_APPLICATION_MODE/u);
+  assert.match(officialOperationsHeader, /NUMT Tabulator v0\.1/u);
+  assert.match(officialOperationsHeader, /ApplicationModeSwitcher/u);
+
+  const setup = readFileSync("app/setup/page.tsx", "utf8");
+  assert.match(setup, /operator-controlled provisioning action/u);
+  const officialSetup = setup.slice(setup.indexOf("function OfficialSetupPage"));
+  assert.doesNotMatch(officialSetup, /createTournament\(/u);
+  assert.match(officialSetup, /rankingFormulaVersion === "opponent_adjusted_v2"/u);
+  assert.match(officialSetup, /This tournament is\s+blocked from Official Scoring/u);
+
+  for (const path of [
+    "app/teams/page.tsx",
+    "app/pairings/page.tsx",
+    "app/ballots/page.tsx",
+  ]) {
+    assert.match(readFileSync(path, "utf8"), /TournamentOperationsShell/u);
+  }
+
+  for (const path of [
+    "app/courtrooms/page.tsx",
+    "app/ballot-review/page.tsx",
+    "app/standings/page.tsx",
+    "app/awards/page.tsx",
+    "app/championship/page.tsx",
+  ]) {
+    assert.match(readFileSync(path, "utf8"), /OfficialOperationsHeader/u);
+  }
+});

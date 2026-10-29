@@ -387,7 +387,7 @@ test("ADMIN Ballot Entry warns before invalidating a Session with unsaved work",
 
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL("/");
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect(messages).toHaveLength(2);
     expect(messages.every((message) => message.includes("unsaved ballot changes"))).toBe(
       true

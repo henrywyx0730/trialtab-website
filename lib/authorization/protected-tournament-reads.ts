@@ -5,6 +5,9 @@ import {
   UnsupportedRankingFormulaError,
 } from "@/lib/standings";
 import { calculateTournamentStandings } from "@/lib/standings/service";
+import {
+  OfficialScoringPolicyError,
+} from "@/lib/scoring/official-scoring-policy";
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
@@ -110,6 +113,16 @@ export function createProtectedTournamentReadHandlers(options: {
         return privateJson(
           { error: UNSUPPORTED_RANKING_FORMULA_MESSAGE },
           500
+        );
+      }
+      if (error instanceof OfficialScoringPolicyError) {
+        return privateJson(
+          {
+            error:
+              "This tournament uses a retired ranking configuration and is read-only until an authorized conversion is completed.",
+            code: "RANKING_POLICY_BLOCKED",
+          },
+          409
         );
       }
       return privateJson({ error: "SERVICE_UNAVAILABLE" }, 503);

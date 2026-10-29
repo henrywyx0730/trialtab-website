@@ -1,12 +1,17 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+
+import OfficialOperationsHeader from "@/components/official-operations-header";
+import { updateAdminCourtroomSchedule } from "@/lib/authorization/admin-courtrooms-client";
 
 type Tournament = {
   id: string;
   name: string;
   rounds: number;
   format: string;
+  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
 };
 
 type Team = {
@@ -125,19 +130,32 @@ export default function CourtroomsPage() {
       const res = await fetch("/api/tournaments");
       const data = await res.json();
 
-      setTournaments(data);
-
+      const adminTournaments = Array.isArray(data)
+        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        : [];
+      setTournaments(adminTournaments);
+      const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
       const storedName =
         window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
+      const requestedTournament = adminTournaments.find(
+        (tournament: Tournament) => tournament.id === requestedId
       );
+      if (requestedId && !requestedTournament) {
+        setMessage("This tournament is unavailable or your ADMIN access has changed.");
+        return;
+      }
+      const activeTournament =
+        requestedTournament ??
+        adminTournaments.find((tournament: Tournament) => tournament.id === storedId) ??
+        adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
+        setActiveTournamentId(activeTournament.id);
+        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
+        setSelectedTournamentId(activeTournament.id);
+        window.localStorage.setItem("activeTournamentId", activeTournament.id);
+        window.localStorage.setItem("activeTournamentName", activeTournament.name);
       }
     }
 
@@ -145,11 +163,7 @@ export default function CourtroomsPage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) {
-      setPairings([]);
-      setScheduleDrafts({});
-      return;
-    }
+    if (!selectedTournamentId) return;
 
     async function loadPairings() {
       const res = await fetch(
@@ -189,30 +203,22 @@ export default function CourtroomsPage() {
       scoringJudgeNames: "",
     };
 
-    const res = await fetch("/api/pairings", {
-      method: "PATCH",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        id: pairingId,
-        room: draft.room,
-        presidingJudgeName: draft.presidingJudgeName,
-        scoringJudgeNames: draft.scoringJudgeNames,
-      }),
+    const result = await updateAdminCourtroomSchedule({
+      id: pairingId,
+      room: draft.room,
+      presidingJudgeName: draft.presidingJudgeName,
+      scoringJudgeNames: draft.scoringJudgeNames,
     });
 
-    const data = await res.json();
-
-    if (res.ok) {
+    if (result.kind === "SUCCESS") {
       setPairings((current) =>
         current.map((pairing) =>
           pairing.id === pairingId
             ? {
                 ...pairing,
-                room: data.room,
-                presidingJudgeName: data.presidingJudgeName,
-                scoringJudgeNames: data.scoringJudgeNames,
+                room: draft.room || null,
+                presidingJudgeName: draft.presidingJudgeName || null,
+                scoringJudgeNames: draft.scoringJudgeNames || null,
               }
             : pairing
         )
@@ -220,14 +226,24 @@ export default function CourtroomsPage() {
       setScheduleDrafts((current) => ({
         ...current,
         [pairingId]: {
-          room: data.room || "",
-          presidingJudgeName: data.presidingJudgeName || "",
-          scoringJudgeNames: data.scoringJudgeNames || "",
+          room: draft.room,
+          presidingJudgeName: draft.presidingJudgeName,
+          scoringJudgeNames: draft.scoringJudgeNames,
         },
       }));
       setMessage("Saved courtroom schedule.");
     } else {
-      setMessage(data.error || "Could not save courtroom schedule.");
+      setMessage(
+        result.kind === "ANONYMOUS"
+          ? "Your Session expired. Sign in again before saving."
+          : result.kind === "FORBIDDEN"
+            ? "Your tournament access changed. The schedule was not saved."
+            : result.kind === "CONFLICT"
+              ? "This Pairing changed before the schedule could be saved. Reload and try again."
+              : result.kind === "INVALID"
+                ? "Check the courtroom and Judge details, then try again."
+                : "Could not save courtroom schedule. No success was recorded."
+      );
     }
   }
 
@@ -350,10 +366,11 @@ export default function CourtroomsPage() {
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
+        <OfficialOperationsHeader />
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
             Courtroom Schedule
           </h1>
@@ -376,7 +393,19 @@ export default function CourtroomsPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
-              onChange={(e) => setSelectedTournamentId(e.target.value)}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedTournamentId(id);
+                if (!id) {
+                  setPairings([]);
+                  setScheduleDrafts({});
+                }
+                const selected = tournaments.find((item) => item.id === id);
+                if (selected) {
+                  window.localStorage.setItem("activeTournamentId", selected.id);
+                  window.localStorage.setItem("activeTournamentName", selected.name);
+                }
+              }}
             >
               <option value="">Please Select</option>
               {tournaments.map((tournament) => (
@@ -444,6 +473,7 @@ export default function CourtroomsPage() {
                     <tr key={pairing.id} className="border-b border-neutral-200 align-top">
                       <td className="py-3 pr-4">
                         <input
+                          aria-label={`Room for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
                           className="w-32 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
                           value={scheduleDrafts[pairing.id]?.room || ""}
                           onChange={(e) =>
@@ -464,6 +494,7 @@ export default function CourtroomsPage() {
                       </td>
                       <td className="py-3 pr-4">
                         <input
+                          aria-label={`Presiding Judge for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
                           className="w-52 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
                           value={
                             scheduleDrafts[pairing.id]?.presidingJudgeName ||
@@ -481,6 +512,7 @@ export default function CourtroomsPage() {
                       </td>
                       <td className="py-3 pr-4">
                         <input
+                          aria-label={`Scoring Judges for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
                           className="w-64 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
                           value={
                             scheduleDrafts[pairing.id]?.scoringJudgeNames || ""

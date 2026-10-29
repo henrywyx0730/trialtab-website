@@ -13,8 +13,6 @@ import {
 } from "./database-test-utils";
 
 const repositoryRoot = process.cwd();
-const unsupportedFormulaMessage = "Unsupported ranking formula configuration.";
-
 type PrismaClientForTest = {
   $disconnect(): Promise<void>;
   tournament: {
@@ -278,14 +276,12 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         "http://localhost/api/export/standings?tournamentId=legacy-csv"
       )
     );
-    const legacyCsv = await legacyExportResponse.text();
-
-    assert.equal(legacyExportResponse.status, 200);
-    assert.ok(
-      legacyCsv.includes(
-        '"1","1","","legacy_v1","1","1","0","0","10","0","100.666667","2"'
-      )
-    );
+    assert.equal(legacyExportResponse.status, 409);
+    assert.deepEqual(await legacyExportResponse.json(), {
+      error:
+        "This tournament uses a retired ranking configuration and is read-only until an authorized conversion is completed.",
+      code: "RANKING_POLICY_BLOCKED",
+    });
 
     await t.test("typed unsupported formulas fail closed without disclosure", async (t) => {
       const corruptedVersion = "corrupted-private-version";
@@ -322,13 +318,17 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
         const standingsText = await standingsResponse.text();
         const exportText = await exportResponse.text();
 
-        assert.equal(standingsResponse.status, 500);
-        assert.equal(exportResponse.status, 500);
+        assert.equal(standingsResponse.status, 409);
+        assert.equal(exportResponse.status, 409);
         assert.deepEqual(JSON.parse(standingsText), {
-          error: unsupportedFormulaMessage,
+          error:
+            "This tournament uses a retired ranking configuration and is read-only until an authorized conversion is completed.",
+          code: "RANKING_POLICY_BLOCKED",
         });
         assert.deepEqual(JSON.parse(exportText), {
-          error: unsupportedFormulaMessage,
+          error:
+            "This tournament uses a retired ranking configuration and is read-only until an authorized conversion is completed.",
+          code: "RANKING_POLICY_BLOCKED",
         });
         assert.doesNotMatch(standingsText, new RegExp(corruptedVersion));
         assert.doesNotMatch(exportText, new RegExp(corruptedVersion));

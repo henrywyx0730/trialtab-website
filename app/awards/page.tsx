@@ -1,11 +1,15 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
+
+import OfficialOperationsHeader from "@/components/official-operations-header";
 
 type Tournament = {
   id: string;
   name: string;
   format: string;
+  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
 };
 
 type AwardStanding = {
@@ -62,6 +66,73 @@ function wrapCanvasText(
   return lines;
 }
 
+function AwardList({
+  title,
+  rows,
+  exportSlug,
+  canExport,
+  onExport,
+}: {
+  title: string;
+  rows: AwardStanding[];
+  exportSlug: string;
+  canExport: boolean;
+  onExport: (title: string, rows: AwardStanding[], slug: string) => void;
+}) {
+  return (
+    <section className="rounded-2xl border border-neutral-300 bg-white p-6">
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <h2 className="text-xl font-semibold text-black">{title}</h2>
+        <button
+          type="button"
+          className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
+          onClick={() => onExport(title, rows, exportSlug)}
+          disabled={!canExport || rows.length === 0}
+        >
+          Export Image
+        </button>
+      </div>
+
+      <div className="mt-4 space-y-3">
+        {rows.length === 0 && (
+          <div className="rounded-xl border border-neutral-300 bg-white p-4 text-black">
+            No award data yet.
+          </div>
+        )}
+
+        {rows.map((row, index) => (
+          <div
+            key={`${row.category}-${row.studentName}-${row.side}-${row.teamNumber}`}
+            className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-4 md:grid-cols-[5rem_1fr_6rem_6rem]"
+          >
+            <div className="font-semibold text-black">#{index + 1}</div>
+
+            <div>
+              <p className="font-semibold text-black">{row.studentName}</p>
+              <p className="mt-1 text-sm text-black">
+                {row.side === "P" ? "π" : "Δ"} Team {row.teamNumber}
+                {row.teamName ? ` · ${row.teamName}` : ""}
+              </p>
+            </div>
+
+            <div>
+              <p className="text-sm text-black">Points</p>
+              <p className="text-xl font-semibold text-black">{row.points}</p>
+            </div>
+
+            <div>
+              <p className="text-sm text-black">Nominations</p>
+              <p className="text-xl font-semibold text-black">
+                {row.nominations}
+              </p>
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 export default function AwardsPage() {
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
@@ -93,19 +164,32 @@ export default function AwardsPage() {
       const res = await fetch("/api/tournaments");
       const data = await res.json();
 
-      setTournaments(data);
-
+      const adminTournaments = Array.isArray(data)
+        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        : [];
+      setTournaments(adminTournaments);
+      const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
       const storedName =
         window.localStorage.getItem("activeTournamentName") || "";
-      const activeTournament = data.find(
-        (tournament: Tournament) => tournament.id === storedId
+      const requestedTournament = adminTournaments.find(
+        (tournament: Tournament) => tournament.id === requestedId
       );
+      if (requestedId && !requestedTournament) {
+        setMessage("This tournament is unavailable or your ADMIN access has changed.");
+        return;
+      }
+      const activeTournament =
+        requestedTournament ??
+        adminTournaments.find((tournament: Tournament) => tournament.id === storedId) ??
+        adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(storedId);
-        setActiveTournamentName(storedName || activeTournament.name);
-        setSelectedTournamentId(storedId);
+        setActiveTournamentId(activeTournament.id);
+        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
+        setSelectedTournamentId(activeTournament.id);
+        window.localStorage.setItem("activeTournamentId", activeTournament.id);
+        window.localStorage.setItem("activeTournamentName", activeTournament.name);
       }
     }
 
@@ -113,10 +197,7 @@ export default function AwardsPage() {
   }, []);
 
   useEffect(() => {
-    if (!selectedTournamentId) {
-      setStandings([]);
-      return;
-    }
+    if (!selectedTournamentId) return;
 
     async function loadAwards() {
       const res = await fetch(`/api/awards?tournamentId=${selectedTournamentId}`);
@@ -248,76 +329,14 @@ export default function AwardsPage() {
     setMessage(`Exported ${title.toLowerCase()} image.`);
   }
 
-  function AwardList({
-    title,
-    rows,
-    exportSlug,
-  }: {
-    title: string;
-    rows: AwardStanding[];
-    exportSlug: string;
-  }) {
-    return (
-      <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-          <h2 className="text-xl font-semibold text-black">{title}</h2>
-          <button
-            type="button"
-            className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
-            onClick={() => exportAwardImage(title, rows, exportSlug)}
-            disabled={!selectedTournamentId || rows.length === 0}
-          >
-            Export Image
-          </button>
-        </div>
-
-        <div className="mt-4 space-y-3">
-          {rows.length === 0 && (
-            <div className="rounded-xl border border-neutral-300 bg-white p-4 text-black">
-              No award data yet.
-            </div>
-          )}
-
-          {rows.map((row, index) => (
-            <div
-              key={`${row.category}-${row.studentName}-${row.side}-${row.teamNumber}`}
-              className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-4 md:grid-cols-[5rem_1fr_6rem_6rem]"
-            >
-              <div className="font-semibold text-black">#{index + 1}</div>
-
-              <div>
-                <p className="font-semibold text-black">{row.studentName}</p>
-                <p className="mt-1 text-sm text-black">
-                  {row.side === "P" ? "π" : "Δ"} Team {row.teamNumber}
-                  {row.teamName ? ` · ${row.teamName}` : ""}
-                </p>
-              </div>
-
-              <div>
-                <p className="text-sm text-black">Points</p>
-                <p className="text-xl font-semibold text-black">{row.points}</p>
-              </div>
-
-              <div>
-                <p className="text-sm text-black">Nominations</p>
-                <p className="text-xl font-semibold text-black">
-                  {row.nominations}
-                </p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-    );
-  }
-
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
+        <OfficialOperationsHeader />
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
             Individual Awards
           </h1>
@@ -339,7 +358,16 @@ export default function AwardsPage() {
           <select
             className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
             value={selectedTournamentId}
-            onChange={(e) => setSelectedTournamentId(e.target.value)}
+            onChange={(e) => {
+              const id = e.target.value;
+              setSelectedTournamentId(id);
+              if (!id) setStandings([]);
+              const selected = tournaments.find((item) => item.id === id);
+              if (selected) {
+                window.localStorage.setItem("activeTournamentId", selected.id);
+                window.localStorage.setItem("activeTournamentName", selected.name);
+              }
+            }}
           >
             <option value="">Please Select</option>
             {tournaments.map((tournament) => (
@@ -357,11 +385,15 @@ export default function AwardsPage() {
             title="Outstanding Attorneys"
             rows={attorneyStandings}
             exportSlug="attorney-awards"
+            canExport={Boolean(selectedTournamentId)}
+            onExport={exportAwardImage}
           />
           <AwardList
             title="Outstanding Witnesses"
             rows={witnessStandings}
             exportSlug="witness-awards"
+            canExport={Boolean(selectedTournamentId)}
+            onExport={exportAwardImage}
           />
         </div>
       </div>

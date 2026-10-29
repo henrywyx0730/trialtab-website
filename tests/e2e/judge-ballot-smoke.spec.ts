@@ -386,8 +386,9 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     const page = await context.newPage();
     await page.goto("/");
     await page
-      .getByRole("link", { name: /Open Judge Portal/ })
-      .filter({ hasText: state.tournament.name })
+      .locator(
+        `a[href="/judge?tournamentId=${encodeURIComponent(state.tournament.id)}"]`
+      )
       .click();
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
     await page.getByRole("button", { name: /Round 4/ }).click();
@@ -454,7 +455,7 @@ test("Judge Portal reports session expiry without claiming an unsaved draft is r
     await context.clearCookies();
     await page.getByRole("button", { name: "Save Draft" }).click();
 
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     await expect(page.getByText(/Unsaved changes were not saved/)).toBeVisible();
     await expect(page.getByText("Draft saved.")).toHaveCount(0);
     await expect(
@@ -487,7 +488,7 @@ test("Judge Portal sign-out uses one confirmation before discarding unsaved work
     await page.getByRole("button", { name: "Sign out" }).click();
 
     await expect(page).toHaveURL("/");
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect(messages).toEqual([
       "You have unsaved Ballot changes. Discard them and sign out?",
     ]);
@@ -1073,7 +1074,7 @@ test("sessions and relational ownership fail closed", async ({ browser }) => {
     try {
       const page = await context.newPage();
       await page.goto("/judge");
-      await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+      await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Judge Portal" })).toBeVisible();
     } finally {
       await context.close();

@@ -12,6 +12,7 @@ import {
   cleanupBrowserTestDatabase,
   createBrowserTestDatabaseClient,
   resolveBrowserTestDatabaseConfiguration,
+  verifyReadOnlyBrowserTestDatabase,
   verifyBrowserTestDatabase,
 } from "../../tests/e2e/support/database";
 import {
@@ -46,6 +47,12 @@ async function main() {
     throw new Error(
       `TrialTab E2E requires Node ${requiredNodeVersion}; received ${process.version}.`
     );
+  }
+
+  const verificationProfile =
+    process.env.TRIALTAB_E2E_VERIFICATION_PROFILE?.trim() || "full";
+  if (verificationProfile !== "full" && verificationProfile !== "read-only") {
+    throw new Error("TrialTab E2E verification profile is invalid.");
   }
 
   const temporary = createDisposableTestDatabase("trialtab-e2e-");
@@ -133,7 +140,11 @@ async function main() {
     if (result.error) throw result.error;
     process.exitCode = result.status ?? 1;
     if (result.status === 0) {
-      await verifyBrowserTestDatabase({ database, state });
+      if (verificationProfile === "read-only") {
+        await verifyReadOnlyBrowserTestDatabase({ database, state });
+      } else {
+        await verifyBrowserTestDatabase({ database, state });
+      }
     }
   } finally {
     if (database && cleanupScope) {

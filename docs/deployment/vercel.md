@@ -15,18 +15,23 @@ dormant and must not be configured on a Vercel project.
 
 ## Environment isolation
 
-Use separate Vercel projects for staging and production. This keeps databases,
-Redis namespaces, Resend configuration, deployment-protection bypass secrets,
-and environment access independently revocable. Connect both projects to the
-same GitHub repository only after their environment variables are complete.
+Use separate Vercel projects for Official Scoring and Beta Testing. This keeps
+databases, Sessions, Redis namespaces, Resend configuration, keyrings,
+deployment-protection bypass secrets, and environment access independently
+revocable. Connect both projects to the same GitHub repository only after their
+environment variables are complete. See
+`docs/architecture/dual-mode-trialtab.md` for the complete isolation contract.
 
-Vercel supplies `VERCEL=1` and `VERCEL_ENV`. TrialTab accepts `preview` and
-`production` server runtimes only when `TRIALTAB_DEPLOYMENT_TARGET=vercel` is
-also explicit. Any partial marker set fails closed. `package.json` selects Node
+Vercel supplies `VERCEL=1` and `VERCEL_ENV`. TrialTab accepts Official Scoring
+only in a Vercel `production` runtime. Preview deployments must never receive
+Official database credentials and fail the application-mode guard if configured
+as Official. Beta may use an independently isolated Preview or Production
+deployment only when `TRIALTAB_DEPLOYMENT_TARGET=vercel` is explicit. Any
+partial marker set fails closed. `package.json` selects Node
 `24.x`, allowing Vercel to apply supported Node 24 security patches; `.nvmrc`
 continues to pin local validation to Node 24.21.0.
 
-### Staging application variables
+### Beta application variables
 
 Set these only on the staging Vercel project. Secret values belong in Vercel's
 encrypted environment settings, never in Git or build logs.
@@ -34,9 +39,17 @@ encrypted environment settings, never in Git or build logs.
 | Variable | Required staging value or purpose |
 | --- | --- |
 | `TRIALTAB_DEPLOYMENT_TARGET` | Literal `vercel` |
+| `TRIALTAB_APPLICATION_MODE` | Literal `beta` |
+| `TRIALTAB_DATA_PARTITION` | Literal `beta` |
+| `NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE` | Literal `beta` |
+| `NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN` | Exact dedicated Official Scoring HTTPS origin |
+| `NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN` | Exact dedicated Beta Testing HTTPS origin |
 | `TRIALTAB_DATABASE_BACKEND` | Literal `postgresql` |
 | `TRIALTAB_POSTGRES_DATABASE_URL` | Staging Neon pooled TLS URL; hostname must use Neon `-pooler` |
-| `NUMT_PUBLIC_APP_ORIGIN` | Exact `https://staging.trialtab.org` origin |
+| `TRIALTAB_POSTGRES_EXPECTED_DATABASE` | Exact staging database name |
+| `TRIALTAB_POSTGRES_EXPECTED_HOST` | Exact staging direct Neon hostname, without a scheme or port |
+| `TRIALTAB_POSTGRES_EXPECTED_ROLE` | Exact staging database role |
+| `NUMT_PUBLIC_APP_ORIGIN` | Exact dedicated Beta HTTPS origin |
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Staging Upstash HTTPS REST origin |
 | `NUMT_AUTH_REDIS_REST_TOKEN` | Staging-only Upstash REST token |
@@ -65,8 +78,16 @@ same Neon database.
 | Variable | Required production value or purpose |
 | --- | --- |
 | `TRIALTAB_DEPLOYMENT_TARGET` | Literal `vercel` |
+| `TRIALTAB_APPLICATION_MODE` | Literal `official` |
+| `TRIALTAB_DATA_PARTITION` | Literal `official` |
+| `NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE` | Literal `official` |
+| `NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN` | Exact dedicated Official Scoring HTTPS origin |
+| `NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN` | Exact dedicated Beta Testing HTTPS origin |
 | `TRIALTAB_DATABASE_BACKEND` | Literal `postgresql` |
 | `TRIALTAB_POSTGRES_DATABASE_URL` | Production Neon pooled TLS URL |
+| `TRIALTAB_POSTGRES_EXPECTED_DATABASE` | Exact Official database name |
+| `TRIALTAB_POSTGRES_EXPECTED_HOST` | Exact Official direct Neon hostname, without a scheme or port |
+| `TRIALTAB_POSTGRES_EXPECTED_ROLE` | Exact Official database role |
 | `NUMT_PUBLIC_APP_ORIGIN` | Exact `https://trialtab.org` origin |
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Production Upstash HTTPS REST origin |
@@ -87,6 +108,23 @@ Retain old keyring entries while live records still reference them, rotate the
 active version deliberately, and test old-record verification before removing
 any key.
 
+The Official and Beta projects must use different pooled database URLs, Neon
+branches or databases, keyrings, Redis resources/namespaces, Resend credentials,
+and webhook secrets. The application rejects a deployed mode whose mode,
+partition, public mode, or exact current origin disagree. The mode selector is
+only a cross-origin link; it does not switch the active database in one process.
+On Vercel, the pooled runtime URL must match the configured expected database,
+direct host, and role. Because those expected values live in the same Vercel
+environment, they are validation rather than independent proof. The database's
+own `trialtab.data_partition` setting supplies the independent binding and is
+checked before model operations and by readiness.
+
+`staging.trialtab.org` currently redirects to `trialtab.org`; it is not a usable
+Beta origin while that redirect remains. Do not silently repurpose the hostname
+or alter DNS. Before Beta deployment, the operator must approve a distinct Beta
+origin and configure it consistently in both public origin variables and
+`NUMT_PUBLIC_APP_ORIGIN`.
+
 ## Build behavior
 
 Vercel runs `npm run build`. The existing `prebuild` generates both SQLite and
@@ -96,6 +134,35 @@ valid runtime configuration but no live database access.
 
 The pooled `TRIALTAB_POSTGRES_DATABASE_URL` is the only application runtime
 connection. `TRIALTAB_POSTGRES_DIRECT_URL` must not be configured in Vercel.
+
+## Database-owned partition marker
+
+After creating each empty database and before attaching runtime credentials, an
+authorized operator must set a database-level custom setting through the direct
+connection:
+
+```sql
+ALTER DATABASE <database_name> SET trialtab.data_partition = 'official';
+```
+
+Use `beta` for the Beta database. Reconnect, then verify with a read-only query:
+
+```sql
+SELECT
+  MIN(split_part(setting, '=', 2))::text AS data_partition,
+  COUNT(*)::int AS marker_count
+FROM pg_db_role_setting AS settings
+CROSS JOIN LATERAL unnest(settings.setconfig) AS setting
+WHERE settings.setdatabase = (
+  SELECT oid FROM pg_database WHERE datname = current_database()
+)
+  AND settings.setrole = 0
+  AND split_part(setting, '=', 1) = 'trialtab.data_partition';
+```
+
+The result must exactly match the deployment mode. Do not run these statements
+against an existing live database without a separately reviewed change window
+and recovery checkpoint. This repository task does not execute them.
 
 ## PostgreSQL migrations
 

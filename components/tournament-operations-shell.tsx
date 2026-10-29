@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useState, type ComponentProps, type ReactNode } from "react";
 
 import TrialTabBrand from "@/components/trialtab-brand";
+import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-client";
 
 export type OperationsNavigationItem =
@@ -26,6 +28,7 @@ export default function TournamentOperationsShell({
   const [signOutState, setSignOutState] = useState<
     "IDLE" | "WORKING" | "FAILED"
   >("IDLE");
+  const official = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
   async function signOut() {
     if (signOutState === "WORKING" || onBeforeSignOut?.() === false) return;
@@ -42,14 +45,26 @@ export default function TournamentOperationsShell({
   }
 
   return (
-    <main className="min-h-screen bg-white px-5 py-5 text-black sm:px-8 lg:px-12">
+    <main className={official ? "min-h-screen bg-white p-6 text-black sm:p-10" : "min-h-screen bg-white px-5 py-5 text-black sm:px-8 lg:px-12"}>
       <div className="mx-auto max-w-6xl">
-        <header className="flex items-center justify-between border-b border-neutral-300 py-3">
-          <TrialTabBrand onNavigate={onNavigate} />
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-300 py-3">
+          {official ? (
+            <Link
+              href="/"
+              onNavigate={onNavigate}
+              className="focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+            >
+              <span className="block text-sm font-semibold">NUMT Tabulator v0.1</span>
+              <span className="mt-1 block text-xs text-neutral-600">Official Scoring · July operations interface</span>
+            </Link>
+          ) : (
+            <TrialTabBrand onNavigate={onNavigate} />
+          )}
           <nav
             aria-label="Tournament operations"
-            className="flex items-center gap-5 text-sm font-semibold"
+            className="flex flex-wrap items-center gap-4 text-sm font-semibold"
           >
+            {official ? <ApplicationModeSwitcher /> : null}
             {navigation.map((item) => (
               item.action === "SIGN_OUT" ? (
                 <button
@@ -82,7 +97,9 @@ export default function TournamentOperationsShell({
         {children}
 
         <footer className="border-t border-neutral-300 py-5 text-xs text-neutral-600">
-          TrialTab · Secure tournament operations
+          {official
+            ? "Official Scoring · Current opponent-adjusted scoring engine"
+            : "TrialTab · Secure tournament operations"}
         </footer>
       </div>
     </main>

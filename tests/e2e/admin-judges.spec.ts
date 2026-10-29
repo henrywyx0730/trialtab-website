@@ -512,7 +512,7 @@ test("operations navigation signs out directly without an Account detour", async
     });
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page).toHaveURL("/");
-    await expect(page.getByRole("link", { name: "Sign in" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
     expect(
       await page.evaluate(() => ({
         id: window.localStorage.getItem("activeTournamentId"),

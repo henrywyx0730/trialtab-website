@@ -244,7 +244,7 @@ export async function seedBrowserTestDatabase(input: {
         name: tournament.name,
         rounds: 4,
         format: "4v4",
-        rankingFormulaVersion: "legacy_v1",
+        rankingFormulaVersion: "opponent_adjusted_v2",
       }, {
         id: sixTournament.id,
         name: sixTournament.name,

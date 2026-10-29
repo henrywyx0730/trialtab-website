@@ -8,6 +8,8 @@ const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
 if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
 
 const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
+const officialMode =
+  process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official";
 
 async function authenticatedAdminContext(
   browser: Browser,
@@ -43,7 +45,9 @@ test("Teams workspace preserves the populated management flow", async ({
     });
     await expect(tournamentSelect).toBeVisible();
     await tournamentSelect.selectOption(state.tournament.id);
-    await expect(page.getByLabel("Team number")).toHaveCount(0);
+    await expect(page.getByLabel("Team number")).toHaveCount(
+      officialMode ? 1 : 0
+    );
     await expect(page.getByRole("heading", { name: "Teams" })).toBeVisible();
     await expect(page.getByText("Team list")).toBeVisible();
     await expect(page.getByText("101", { exact: true })).toBeVisible();
@@ -60,20 +64,26 @@ test("Teams workspace preserves the populated management flow", async ({
     await page.reload();
     await expect(teamName).toHaveValue("Updated Browser Academy");
 
-    await page.getByRole("button", { name: "Add team" }).click();
     const teamNumber = page.getByLabel("Team number");
-    await expect(teamNumber).toBeFocused();
+    if (!officialMode) {
+      await page.getByRole("button", { name: "Add team" }).click();
+      await expect(teamNumber).toBeFocused();
+    } else {
+      await expect(teamNumber).toBeVisible();
+    }
     const createTeamName = page
       .locator("#create-team-form")
       .getByLabel("School or team name");
     await teamNumber.fill("909");
     await createTeamName.fill("Unsaved Academy");
-    await page.getByRole("button", { name: "Close form" }).click();
-    const reopenButton = page.getByRole("button", { name: "Add team" });
-    await expect(reopenButton).toBeFocused();
-    await expect(teamNumber).toHaveCount(0);
-    await reopenButton.click();
-    await expect(teamNumber).toBeFocused();
+    if (!officialMode) {
+      await page.getByRole("button", { name: "Close form" }).click();
+      const reopenButton = page.getByRole("button", { name: "Add team" });
+      await expect(reopenButton).toBeFocused();
+      await expect(teamNumber).toHaveCount(0);
+      await reopenButton.click();
+      await expect(teamNumber).toBeFocused();
+    }
     await expect(teamNumber).toHaveValue("909");
     await expect(createTeamName).toHaveValue("Unsaved Academy");
 
@@ -109,12 +119,20 @@ test("Teams workspace presents the empty state without mobile overflow", async (
     await expect(
       page.getByText(`Add the first team for ${state.emptyTournament.name}`)
     ).toBeVisible();
-    const emptyStateAction = page.getByRole("button", {
-      name: "Add the first team",
-    });
-    await emptyStateAction.click();
-    await expect(emptyStateAction).toHaveCount(0);
-    await expect(page.getByLabel("Team number")).toBeFocused();
+    const teamNumber = page.getByLabel("Team number");
+    if (officialMode) {
+      await expect(teamNumber).toBeVisible();
+      await expect(
+        page.getByRole("button", { name: "Add the first team" })
+      ).toHaveCount(0);
+    } else {
+      const emptyStateAction = page.getByRole("button", {
+        name: "Add the first team",
+      });
+      await emptyStateAction.click();
+      await expect(emptyStateAction).toHaveCount(0);
+      await expect(teamNumber).toBeFocused();
+    }
     expect(
       await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth

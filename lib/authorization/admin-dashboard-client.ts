@@ -24,6 +24,12 @@ export function selectAuthorizedAdminTournament(
   requestedTournamentId: string | null,
   rememberedTournamentId: string | null
 ) {
+  if (
+    requestedTournamentId !== null &&
+    !tournaments.some(({ id }) => id === requestedTournamentId)
+  ) {
+    return null;
+  }
   return (
     tournaments.find(({ id }) => id === requestedTournamentId) ??
     tournaments.find(({ id }) => id === rememberedTournamentId) ??

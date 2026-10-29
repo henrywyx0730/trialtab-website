@@ -65,8 +65,8 @@ test("Admin navigation prefers an authorized requested tournament over remembere
       [tournament, tournamentB],
       "foreign-tournament",
       tournamentB.id
-    )?.id,
-    tournamentB.id
+    ),
+    null
   );
 });
 

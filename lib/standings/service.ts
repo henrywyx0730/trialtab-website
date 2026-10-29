@@ -1,4 +1,5 @@
 import { calculateStandings } from "../standings";
+import { assertOfficialScoringPolicy } from "../scoring/official-scoring-policy";
 import type {
   PairingForStandings,
   TeamForStandings,
@@ -11,8 +12,10 @@ type TournamentForStandings = {
 };
 
 export function calculateTournamentStandings(
-  tournament: TournamentForStandings
+  tournament: TournamentForStandings,
+  environment: Readonly<Record<string, string | undefined>> = process.env
 ) {
+  assertOfficialScoringPolicy(tournament.rankingFormulaVersion, environment);
   const preliminaryPairings = tournament.pairings.filter(
     (pairing) => !pairing.isChampionship
   );

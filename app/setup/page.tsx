@@ -3,6 +3,13 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
+import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
+import {
+  loadAdminDashboard,
+  selectAuthorizedAdminTournament,
+  type AdminDashboardResult,
+} from "@/lib/authorization/admin-dashboard-client";
 import { getRankingFormulaMetadata } from "@/lib/standings/metadata";
 import type {
   RankingFormulaMetadata,
@@ -22,7 +29,7 @@ type ActiveTournamentStatus =
   | "missing-tournament"
   | "error";
 
-export default function SetupPage() {
+function BetaSetupPage() {
   const [name, setName] = useState("NUMT 2026 Summer");
   const [rounds, setRounds] = useState(4);
   const [format, setFormat] = useState("4v4");
@@ -210,5 +217,94 @@ export default function SetupPage() {
         </form>
       </div>
     </main>
+  );
+}
+
+function OfficialSetupPage() {
+  const [state, setState] = useState<AdminDashboardResult | { kind: "LOADING" }>({
+    kind: "LOADING",
+  });
+  const [tournamentId, setTournamentId] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void loadAdminDashboard().then((result) => {
+      if (!active) return;
+      if (result.kind !== "AUTHORIZED") {
+        setState(result);
+        return;
+      }
+      const requestedId = new URLSearchParams(window.location.search).get(
+        "tournamentId"
+      );
+      const selected = selectAuthorizedAdminTournament(
+        result.tournaments,
+        requestedId,
+        window.localStorage.getItem("activeTournamentId")
+      );
+      if (!selected) {
+        setState({ kind: "FORBIDDEN" });
+        return;
+      }
+      window.localStorage.setItem("activeTournamentId", selected.id);
+      window.localStorage.setItem("activeTournamentName", selected.name);
+      setTournamentId(selected.id);
+      setState(result);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const tournament =
+    state.kind === "AUTHORIZED"
+      ? state.tournaments.find(({ id }) => id === tournamentId)
+      : null;
+  const officialReady = tournament?.rankingFormulaVersion === "opponent_adjusted_v2";
+
+  return (
+    <main className="min-h-screen bg-white p-6 text-black sm:p-10">
+      <div className="mx-auto max-w-2xl">
+        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-300 pb-5">
+          <Link href="/" className="text-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]">
+            ← Official workflow
+          </Link>
+          <ApplicationModeSwitcher />
+        </header>
+        <h1 className="mt-8 text-3xl font-semibold">Setup Tournament</h1>
+        {state.kind === "LOADING" ? <p className="mt-6" role="status">Loading authorized tournament...</p> : null}
+        {tournament ? (
+          <section className="mt-8 rounded-2xl border border-neutral-300 bg-white p-6">
+            <h2 className="text-xl font-semibold">{tournament.name}</h2>
+            <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-3">
+              <div><dt className="text-neutral-600">Format</dt><dd className="mt-1 font-semibold">{tournament.format}</dd></div>
+              <div><dt className="text-neutral-600">Rounds</dt><dd className="mt-1 font-semibold">{tournament.rounds}</dd></div>
+              <div><dt className="text-neutral-600">Ranking</dt><dd className="mt-1 font-semibold">{officialReady ? "Opponent-adjusted" : "Legacy (retired)"}</dd></div>
+            </dl>
+            {!officialReady ? (
+              <p className="mt-5 border-l-4 border-red-700 pl-3 text-sm font-semibold text-red-800" role="alert">
+                Current opponent-adjusted scoring is required. This tournament is
+                blocked from Official Scoring.
+              </p>
+            ) : null}
+            <p className="mt-6 border-t border-neutral-300 pt-5 text-sm leading-6">
+              Creating the first tournament is an operator-controlled provisioning action. It is intentionally unavailable in the browser and cannot be performed by an ordinary tournament ADMIN.
+            </p>
+          </section>
+        ) : state.kind !== "LOADING" ? (
+          <p className="mt-8 border-l-4 border-black pl-4" role="alert">
+            This tournament is unavailable or your ADMIN access has changed.
+          </p>
+        ) : null}
+      </div>
+    </main>
+  );
+}
+
+export default function SetupPage() {
+  return PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" ? (
+    <OfficialSetupPage />
+  ) : (
+    <BetaSetupPage />
   );
 }

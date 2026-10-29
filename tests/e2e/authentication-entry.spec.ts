@@ -10,6 +10,11 @@ if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
 const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
 const selector = "MDEyMzQ1Njc4OWFiY2RlZg";
 
+test.skip(
+  process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official",
+  "The authenticated homepage entry tests cover the Beta interface."
+);
+
 async function authenticatedContext(browser: Browser, token: string) {
   const context = await browser.newContext();
   await context.addCookies([
