@@ -23,7 +23,7 @@ export class FirstTournamentCliStageError extends Error {
 export class FirstTournamentCliError extends Error {
   constructor() {
     super(
-      "Usage: first-tournament <preflight|create> --name <name> --rounds <count> --format <4v4|6v6> --ranking-formula <legacy_v1|opponent_adjusted_v2> [--confirm CREATE_FIRST_TOURNAMENT]"
+      "Usage: first-tournament <preflight|create> --name <name> --rounds <count> --format <4v4|6v6> --ranking-formula opponent_adjusted_v2 [--confirm CREATE_FIRST_TOURNAMENT]"
     );
     this.name = "FirstTournamentCliError";
   }
@@ -91,9 +91,7 @@ export function parseFirstTournamentCliArguments(
     !roundsText ||
     !/^[1-9][0-9]*$/.test(roundsText) ||
     !["4v4", "6v6"].includes(format ?? "") ||
-    !["legacy_v1", "opponent_adjusted_v2"].includes(
-      rankingFormulaVersion ?? ""
-    )
+    rankingFormulaVersion !== "opponent_adjusted_v2"
   ) {
     invalidArguments();
   }

@@ -4,7 +4,7 @@ export type FirstTournamentInput = Readonly<{
   name: string;
   rounds: number;
   format: "4v4" | "6v6";
-  rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
+  rankingFormulaVersion: "opponent_adjusted_v2";
 }>;
 
 export type FirstTournamentProvisioningErrorCode =
@@ -44,9 +44,7 @@ function validInput(input: FirstTournamentInput) {
     input.rounds <= 0 ||
     input.rounds > MAX_POSTGRESQL_INTEGER ||
     !["4v4", "6v6"].includes(input.format) ||
-    !["legacy_v1", "opponent_adjusted_v2"].includes(
-      input.rankingFormulaVersion
-    )
+    input.rankingFormulaVersion !== "opponent_adjusted_v2"
   ) {
     reject("INVALID_INPUT");
   }

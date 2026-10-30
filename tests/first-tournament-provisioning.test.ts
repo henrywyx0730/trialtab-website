@@ -134,6 +134,7 @@ test("first-Tournament input validation rejects unsupported or implicit values",
     ["--rounds", "2147483648"],
     ["--rounds", "9007199254740992"],
     ["--format", "5v5"],
+    ["--ranking-formula", "legacy_v1"],
     ["--ranking-formula", "future_formula"],
   ] as const;
 
@@ -157,6 +158,7 @@ test("the provisioning service independently rejects invalid input without write
       { ...tournamentInput, rounds: 2_147_483_648 },
       { ...tournamentInput, rounds: Number.MAX_SAFE_INTEGER + 1 },
       { ...tournamentInput, format: "5v5" },
+      { ...tournamentInput, rankingFormulaVersion: "legacy_v1" },
       { ...tournamentInput, rankingFormulaVersion: "future_formula" },
     ];
     for (const input of invalidInputs) {
