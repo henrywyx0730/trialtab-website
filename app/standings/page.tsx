@@ -4,6 +4,8 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import ReconciliationSnapshotExport from "@/components/reconciliation-snapshot-export";
+import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import type {
   RankingFormulaMetadata,
   RankingFormulaVersion,
@@ -466,6 +468,10 @@ export default function StandingsPage() {
 
           {message && <p className="mt-4 text-sm text-black">{message}</p>}
         </section>
+
+        {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" && selectedTournamentId ? (
+          <ReconciliationSnapshotExport tournamentId={selectedTournamentId} />
+        ) : null}
       </div>
     </main>
   );

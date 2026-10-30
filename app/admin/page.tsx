@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -71,6 +72,16 @@ const resultsTools = [
     title: "Championship",
     description: "Manage the championship round workflow.",
   },
+  // Reconciliation compares against Official Scoring and exists only in Beta.
+  ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
+    ? ([
+        {
+          href: "/reconciliation",
+          title: "Scoring reconciliation",
+          description: "Compare an Official snapshot with Beta, pairing by pairing.",
+        },
+      ] as const)
+    : []),
 ] as const;
 
 function rankingFormulaLabel(value: AdminTournament["rankingFormulaVersion"]) {

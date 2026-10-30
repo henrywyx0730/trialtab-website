@@ -2,6 +2,7 @@ import { Prisma, type PrismaClient } from "@/app/generated/prisma/client";
 
 import { AuthorizationError } from "@/lib/authorization/authorization";
 import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
+import { calculateBallotResult } from "@/lib/ballots/ballot-result";
 
 export type BallotScoreInput = Readonly<{
   side: "P" | "D";
@@ -133,7 +134,7 @@ function scoreKey(score: Pick<BallotScoreInput, "side" | "category" | "slot">) {
   return `${score.side}:${score.category}:${score.slot ?? "none"}`;
 }
 
-function expectedScoreKeys(format: string) {
+export function expectedScoreKeys(format: string) {
   const keys = new Set<string>();
   for (const side of ["P", "D"] as const) {
     keys.add(scoreKey({ side, category: "opening", slot: null }));
@@ -223,18 +224,8 @@ function calculateFacts(
   pairing: { prosecutionId: string; defenseId: string },
   scores: ReturnType<typeof normalizeScores>
 ) {
-  const prosecutionTotal = scores
-    .filter(({ side }) => side === "P")
-    .reduce((total, score) => total + score.value, 0);
-  const defenseTotal = scores
-    .filter(({ side }) => side === "D")
-    .reduce((total, score) => total + score.value, 0);
-  const winnerSide =
-    prosecutionTotal > defenseTotal
-      ? "P"
-      : defenseTotal > prosecutionTotal
-        ? "D"
-        : null;
+  const { prosecutionTotal, defenseTotal, winnerSide, margin } =
+    calculateBallotResult(scores);
   return {
     prosecutionTotal,
     defenseTotal,
@@ -245,7 +236,7 @@ function calculateFacts(
         : winnerSide === "D"
           ? pairing.defenseId
           : null,
-    margin: Math.abs(prosecutionTotal - defenseTotal),
+    margin,
   } as const;
 }
 
