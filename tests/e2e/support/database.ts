@@ -1,9 +1,17 @@
-import { parseNeonPocEnvironment } from "../../../experiments/neon-postgres/src/environment";
 import {
   createApplicationPrismaClient,
   type ApplicationPrismaClient,
 } from "../../../lib/database/application-prisma";
-import type { BrowserTestFixtureIds, BrowserTestState } from "./seed";
+import {
+  parsePostgresqlConcurrencyTarget,
+  verifyPostgresqlConcurrencyTarget,
+  type PostgresqlConcurrencyTarget,
+} from "../../support/postgresql-concurrency-target";
+import {
+  createBrowserTestFixtureIds,
+  type BrowserTestFixtureIds,
+  type BrowserTestState,
+} from "./seed";
 
 const CONFIGURATION_ERROR = "Browser database configuration is invalid.";
 
@@ -15,6 +23,7 @@ export type BrowserTestDatabaseConfiguration = Readonly<{
   backend: BrowserTestDatabaseBackend;
   applicationEnvironment: Readonly<Record<string, string>>;
   databaseIdentity: string;
+  postgresqlTarget?: PostgresqlConcurrencyTarget;
 }>;
 
 export const applicationTables = [
@@ -67,33 +76,37 @@ export function resolveBrowserTestDatabaseConfiguration(
   }
   if (selected !== "postgresql") reject();
 
-  let neon: ReturnType<typeof parseNeonPocEnvironment>;
+  let target: PostgresqlConcurrencyTarget;
   try {
-    neon = parseNeonPocEnvironment(environment);
+    target = parsePostgresqlConcurrencyTarget(environment);
   } catch {
-    reject();
-  }
-  if (environment.TRIALTAB_E2E_CONFIRM_REMOTE_WRITES !== neon.databaseName) {
     reject();
   }
   return {
     backend: "postgresql",
     applicationEnvironment: {
       TRIALTAB_DATABASE_BACKEND: "postgresql",
-      TRIALTAB_POSTGRES_DATABASE_URL: neon.runtimeUrl,
+      TRIALTAB_POSTGRES_DATABASE_URL: target.runtimeUrl,
     },
-    databaseIdentity: neon.databaseName,
+    databaseIdentity: target.databaseName,
+    postgresqlTarget: target,
   };
 }
 
 export function sanitizeBrowserTestDatabaseState(input: {
   backend: BrowserTestDatabaseBackend;
   databaseIdentity: string;
+  branchId?: string;
+  dataPartition?: "beta";
+  role?: string;
   secretDatabaseUrl?: string;
 }) {
   return {
     backend: input.backend,
     databaseIdentity: input.databaseIdentity,
+    ...(input.branchId ? { branchId: input.branchId } : {}),
+    ...(input.dataPartition ? { dataPartition: input.dataPartition } : {}),
+    ...(input.role ? { role: input.role } : {}),
   } as const;
 }
 
@@ -108,13 +121,11 @@ export async function assertBrowserTestDatabaseReady(input: {
   database: ApplicationPrismaClient;
 }) {
   if (input.configuration.backend === "sqlite") return;
-
-  const current = await input.database.$queryRaw<
-    Array<{ database_name: string }>
-  >`SELECT current_database()::text AS database_name`;
-  if (current[0]?.database_name !== input.configuration.databaseIdentity) {
-    reject();
-  }
+  if (!input.configuration.postgresqlTarget) reject();
+  await verifyPostgresqlConcurrencyTarget(
+    input.database,
+    input.configuration.postgresqlTarget
+  );
 
   const migrations = await input.database.$queryRaw<Array<{ count: bigint }>>`
     SELECT COUNT(*)::bigint AS count
@@ -132,13 +143,58 @@ export async function assertBrowserTestDatabaseReady(input: {
 }
 
 export async function cleanupBrowserTestDatabase(input: {
+  configuration: BrowserTestDatabaseConfiguration;
   database: ApplicationPrismaClient;
   state: Readonly<{
     database: BrowserTestState["database"];
+    fixtureId: string;
     fixtureIds: BrowserTestFixtureIds;
   }>;
 }) {
-  const { database, state } = input;
+  const { configuration, database, state } = input;
+  const expectedIds = createBrowserTestFixtureIds(state.fixtureId);
+  for (const key of Object.keys(expectedIds) as Array<keyof BrowserTestFixtureIds>) {
+    if (
+      key !== "sessions" &&
+      JSON.stringify(state.fixtureIds[key]) !== JSON.stringify(expectedIds[key])
+    ) {
+      throw new Error("Browser fixture cleanup rejected an unowned cleanup scope.");
+    }
+  }
+  if (
+    state.database.backend !== configuration.backend ||
+    state.database.databaseIdentity !== configuration.databaseIdentity
+  ) {
+    throw new Error("Browser fixture cleanup rejected a database mismatch.");
+  }
+  if (configuration.backend === "postgresql") {
+    if (!configuration.postgresqlTarget) reject();
+    await verifyPostgresqlConcurrencyTarget(
+      database,
+      configuration.postgresqlTarget
+    );
+  }
+
+  const emailRows = await database.userEmail.findMany({
+    where: { id: { in: [...state.fixtureIds.userEmails] } },
+    select: { normalizedEmail: true },
+  });
+  const normalizedEmails = [
+    ...emailRows.map(({ normalizedEmail }) => normalizedEmail),
+    `${state.fixtureId}@example.test`,
+  ];
+  const credentials = await database.activationCredential.findMany({
+    where: { tournamentIdentityId: { in: [...state.fixtureIds.identities] } },
+    select: { id: true },
+  });
+  const credentialIds = credentials.map(({ id }) => id);
+  const deliveryAttempts = credentialIds.length
+    ? await database.invitationDeliveryAttempt.findMany({
+        where: { activationCredentialId: { in: credentialIds } },
+        select: { id: true },
+      })
+    : [];
+  const deliveryAttemptIds = deliveryAttempts.map(({ id }) => id);
   const ballots = await database.ballot.findMany({
     where: { pairingId: { in: [...state.fixtureIds.pairings] } },
     select: { id: true },
@@ -155,6 +211,38 @@ export async function cleanupBrowserTestDatabase(input: {
     });
     await database.ballot.deleteMany({ where: { id: { in: ballotIds } } });
   }
+
+  if (deliveryAttemptIds.length > 0) {
+    await database.invitationDeliveryProviderEvent.deleteMany({
+      where: { invitationDeliveryAttemptId: { in: deliveryAttemptIds } },
+    });
+    await database.invitationDeliveryAttempt.deleteMany({
+      where: { id: { in: deliveryAttemptIds } },
+    });
+  }
+  if (credentialIds.length > 0) {
+    await database.activationCredential.deleteMany({
+      where: { id: { in: credentialIds } },
+    });
+  }
+  await database.authenticationChallenge.deleteMany({
+    where: {
+      OR: [
+        { userId: { in: [...state.fixtureIds.users] } },
+        ...(normalizedEmails.length > 0
+          ? [{ normalizedEmail: { in: normalizedEmails } }]
+          : []),
+      ],
+    },
+  });
+  await database.adminBootstrapGrant.deleteMany({
+    where: {
+      OR: [
+        { tournamentId: { in: [...state.fixtureIds.tournaments] } },
+        { resultingUserId: { in: [...state.fixtureIds.users] } },
+      ],
+    },
+  });
 
   await database.roundRoleAssignment.deleteMany({
     where: { pairingId: { in: [...state.fixtureIds.pairings] } },
@@ -202,15 +290,26 @@ export async function cleanupBrowserTestDatabase(input: {
     where: { id: { in: [...state.fixtureIds.tournaments] } },
   });
 
-  if (state.database.backend === "postgresql") {
-    for (const table of applicationTables) {
-      const rows = await database.$queryRawUnsafe<Array<{ count: bigint }>>(
-        `SELECT COUNT(*)::bigint AS count FROM "${table}"`
-      );
-      if (rows[0]?.count !== BigInt(0)) {
-        throw new Error("Browser fixture cleanup left residual records.");
-      }
-    }
+  const residualCounts = await Promise.all([
+    database.tournament.count({
+      where: { id: { in: [...state.fixtureIds.tournaments] } },
+    }),
+    database.user.count({ where: { id: { in: [...state.fixtureIds.users] } } }),
+    database.team.count({ where: { id: { in: [...state.fixtureIds.teams] } } }),
+    database.pairing.count({
+      where: { id: { in: [...state.fixtureIds.pairings] } },
+    }),
+    database.judge.count({ where: { id: { in: [...state.fixtureIds.judges] } } }),
+    database.judgeAssignment.count({
+      where: { id: { in: [...state.fixtureIds.assignments] } },
+    }),
+    database.session.count({
+      where: { id: { in: [...state.fixtureIds.sessions] } },
+    }),
+    database.ballot.count({ where: { id: { in: ballotIds } } }),
+  ]);
+  if (residualCounts.some((count) => count !== 0)) {
+    throw new Error("Browser fixture cleanup left fixture-owned records.");
   }
 }
 

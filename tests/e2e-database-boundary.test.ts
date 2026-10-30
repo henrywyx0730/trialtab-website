@@ -13,11 +13,29 @@ import {
   deployCommittedMigrations,
 } from "./database-test-utils";
 
-const databaseName = "trialtab_poc_schema_01";
+const databaseName = "trialtab_concurrency_browser";
+const role = "trialtab_concurrency_runner";
+const branchId = "br-trialtab-concurrency-12345678";
+const directHost = "ep-example.us-east-2.aws.neon.tech";
 const pooledUrl =
-  `postgresql://role:password@ep-example-pooler.us-east-2.aws.neon.tech/${databaseName}?sslmode=require`;
+  `postgresql://${role}:password@ep-example-pooler.us-east-2.aws.neon.tech/${databaseName}?sslmode=require`;
 const directUrl =
-  `postgresql://role:password@ep-example.us-east-2.aws.neon.tech/${databaseName}?sslmode=require`;
+  `postgresql://${role}:password@${directHost}/${databaseName}?sslmode=require`;
+
+function postgresqlEnvironment() {
+  return {
+    TRIALTAB_E2E_DATABASE_BACKEND: "postgresql",
+    TRIALTAB_CONCURRENCY_DATABASE_URL: pooledUrl,
+    TRIALTAB_CONCURRENCY_DIRECT_URL: directUrl,
+    TRIALTAB_CONCURRENCY_EXPECTED_DATABASE: databaseName,
+    TRIALTAB_CONCURRENCY_EXPECTED_DIRECT_HOST: directHost,
+    TRIALTAB_CONCURRENCY_EXPECTED_ROLE: role,
+    TRIALTAB_CONCURRENCY_EXPECTED_BRANCH_ID: branchId,
+    TRIALTAB_CONCURRENCY_EXPECTED_DATA_PARTITION: "beta",
+    TRIALTAB_CONCURRENCY_CONFIRM_WRITES:
+      `CONCURRENCY_TEST:${databaseName}@${branchId}`,
+  };
+}
 
 test("browser tests keep SQLite as the default isolated backend", () => {
   assert.deepEqual(
@@ -37,11 +55,7 @@ test("browser tests keep SQLite as the default isolated backend", () => {
 
 test("PostgreSQL browser tests require matching guarded Neon URLs and write confirmation", () => {
   const configuration = resolveBrowserTestDatabaseConfiguration({
-    TRIALTAB_E2E_DATABASE_BACKEND: "postgresql",
-    NEON_POC_DATABASE_URL: pooledUrl,
-    NEON_POC_DIRECT_URL: directUrl,
-    NEON_POC_CONFIRM_DISPOSABLE: databaseName,
-    TRIALTAB_E2E_CONFIRM_REMOTE_WRITES: databaseName,
+    ...postgresqlEnvironment(),
   });
 
   assert.equal(configuration.backend, "postgresql");
@@ -50,18 +64,24 @@ test("PostgreSQL browser tests require matching guarded Neon URLs and write conf
     TRIALTAB_DATABASE_BACKEND: "postgresql",
     TRIALTAB_POSTGRES_DATABASE_URL: pooledUrl,
   });
+  assert.deepEqual(configuration.postgresqlTarget, {
+    branchId,
+    dataPartition: "beta",
+    databaseName,
+    directHost,
+    directUrl,
+    role,
+    runtimeUrl: pooledUrl,
+  });
 });
 
 test("PostgreSQL browser tests fail closed without exact remote-write authorization", () => {
-  for (const confirmation of [undefined, "trialtab_poc_other"]) {
+  for (const confirmation of [undefined, "CONCURRENCY_TEST:wrong@branch"]) {
     assert.throws(
       () =>
         resolveBrowserTestDatabaseConfiguration({
-          TRIALTAB_E2E_DATABASE_BACKEND: "postgresql",
-          NEON_POC_DATABASE_URL: pooledUrl,
-          NEON_POC_DIRECT_URL: directUrl,
-          NEON_POC_CONFIRM_DISPOSABLE: databaseName,
-          TRIALTAB_E2E_CONFIRM_REMOTE_WRITES: confirmation,
+          ...postgresqlEnvironment(),
+          TRIALTAB_CONCURRENCY_CONFIRM_WRITES: confirmation,
         }),
       /browser database configuration is invalid/i
     );
@@ -100,19 +120,109 @@ test("a precomputed cleanup scope removes a partially seeded fixture", async () 
         format: "4v4",
       },
     });
+    await database.authenticationChallenge.createMany({
+      data: [
+        {
+          id: "fixture-challenge",
+          selector: "MDEyMzQ1Njc4OWFiY2RlZg",
+          purpose: "ACCOUNT_ESTABLISHMENT",
+          normalizedEmail: "e2e-partial-cleanup@example.test",
+          verifier: new Uint8Array(32).fill(1),
+          verifierKeyVersion: "test-v1",
+          expiresAt: new Date("2035-01-01T00:00:00.000Z"),
+        },
+        {
+          id: "unrelated-challenge",
+          selector: "ZmVkY2JhOTg3NjU0MzIxMA",
+          purpose: "ACCOUNT_ESTABLISHMENT",
+          normalizedEmail: "unrelated@example.test",
+          verifier: new Uint8Array(32).fill(2),
+          verifierKeyVersion: "test-v1",
+          expiresAt: new Date("2035-01-01T00:00:00.000Z"),
+        },
+      ],
+    });
+    await database.tournament.create({
+      data: {
+        id: "unrelated-tournament",
+        name: "Unrelated data",
+        rounds: 1,
+        format: "4v4",
+      },
+    });
 
     await cleanupBrowserTestDatabase({
+      configuration,
       database,
       state: {
         database: {
           backend: "sqlite",
           databaseIdentity: configuration.databaseIdentity,
         },
+        fixtureId: "e2e-partial-cleanup",
         fixtureIds,
       },
     });
 
-    assert.equal(await database.tournament.count(), 0);
+    assert.equal(await database.tournament.count(), 1);
+    assert.equal(
+      await database.tournament.count({
+        where: { id: "unrelated-tournament" },
+      }),
+      1
+    );
+    assert.equal(
+      await database.authenticationChallenge.count({
+        where: { id: "fixture-challenge" },
+      }),
+      0
+    );
+    assert.equal(
+      await database.authenticationChallenge.count({
+        where: { id: "unrelated-challenge" },
+      }),
+      1
+    );
+  } finally {
+    await database.$disconnect();
+    temporary.cleanup();
+  }
+});
+
+test("browser cleanup rejects fixture IDs outside the recorded ownership scope", async () => {
+  const temporary = createDisposableTestDatabase("trialtab-e2e-cleanup-guard-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const configuration = resolveBrowserTestDatabaseConfiguration({
+    DATABASE_URL: temporary.databaseUrl,
+  });
+  const database = createBrowserTestDatabaseClient(configuration);
+  const fixtureIds = createBrowserTestFixtureIds("e2e-cleanup-owner");
+  await database.tournament.create({
+    data: {
+      id: fixtureIds.tournaments[0],
+      name: "Owned fixture",
+      rounds: 1,
+      format: "4v4",
+    },
+  });
+
+  try {
+    await assert.rejects(
+      cleanupBrowserTestDatabase({
+        configuration,
+        database,
+        state: {
+          database: {
+            backend: "sqlite",
+            databaseIdentity: configuration.databaseIdentity,
+          },
+          fixtureId: "e2e-different-owner",
+          fixtureIds,
+        },
+      }),
+      /unowned cleanup scope/i
+    );
+    assert.equal(await database.tournament.count(), 1);
   } finally {
     await database.$disconnect();
     temporary.cleanup();

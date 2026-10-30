@@ -1,12 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseNeonPocEnvironment } from "../experiments/neon-postgres/src/environment";
+import type { ApplicationPrismaClient } from "../lib/database/application-prisma";
+import {
+  parsePostgresqlConcurrencyTarget,
+  verifyPostgresqlConcurrencyTarget,
+} from "./support/postgresql-concurrency-target";
 
 const enabled = Boolean(
-  process.env.NEON_POC_DATABASE_URL &&
-    process.env.NEON_POC_DIRECT_URL &&
-    process.env.NEON_POC_CONFIRM_DISPOSABLE
+  process.env.TRIALTAB_CONCURRENCY_DATABASE_URL &&
+    process.env.TRIALTAB_CONCURRENCY_DIRECT_URL &&
+    process.env.TRIALTAB_CONCURRENCY_CONFIRM_WRITES
 );
 
 const appTables = [
@@ -62,11 +66,111 @@ function completeScores(offset = 0) {
   return scores;
 }
 
+async function cleanupRuntimeFixture(
+  database: ApplicationPrismaClient,
+  claimedUserId: string | null
+) {
+  const userIds = [
+    "pg-judge-user",
+    "pg-admin-user",
+    "pg-signin-user",
+    ...(claimedUserId ? [claimedUserId] : []),
+  ];
+  const ballotIds = (
+    await database.ballot.findMany({
+      where: { pairingId: "pg-pairing" },
+      select: { id: true },
+    })
+  ).map(({ id }) => id);
+  const credentialIds = (
+    await database.activationCredential.findMany({
+      where: { tournamentIdentityId: "pg-claim-identity" },
+      select: { id: true },
+    })
+  ).map(({ id }) => id);
+  const attemptIds = credentialIds.length
+    ? (
+        await database.invitationDeliveryAttempt.findMany({
+          where: { activationCredentialId: { in: credentialIds } },
+          select: { id: true },
+        })
+      ).map(({ id }) => id)
+    : [];
+
+  await database.invitationDeliveryProviderEvent.deleteMany({
+    where: {
+      OR: [
+        { providerName: "resend", providerEventId: "pg-runtime-event" },
+        ...(attemptIds.length
+          ? [{ invitationDeliveryAttemptId: { in: attemptIds } }]
+          : []),
+      ],
+    },
+  });
+  if (attemptIds.length) {
+    await database.invitationDeliveryAttempt.deleteMany({
+      where: { id: { in: attemptIds } },
+    });
+  }
+  if (credentialIds.length) {
+    await database.activationCredential.deleteMany({
+      where: { id: { in: credentialIds } },
+    });
+  }
+  await database.authenticationChallenge.deleteMany({
+    where: {
+      OR: [
+        { userId: { in: userIds } },
+        { normalizedEmail: { in: ["signin@example.test", "claim@example.test"] } },
+      ],
+    },
+  });
+  await database.session.deleteMany({ where: { userId: { in: userIds } } });
+  await database.adminBootstrapGrant.deleteMany({
+    where: {
+      tournamentId: {
+        in: ["pg-runtime-tournament", "pg-bootstrap-tournament"],
+      },
+    },
+  });
+  if (ballotIds.length) {
+    await database.ballotRevision.deleteMany({
+      where: { ballotId: { in: ballotIds } },
+    });
+    await database.score.deleteMany({ where: { ballotId: { in: ballotIds } } });
+    await database.awardNomination.deleteMany({
+      where: { ballotId: { in: ballotIds } },
+    });
+    await database.ballot.deleteMany({ where: { id: { in: ballotIds } } });
+  }
+  await database.judgeAssignment.deleteMany({ where: { id: "pg-assignment" } });
+  await database.tournamentIdentity.deleteMany({
+    where: { id: { in: ["pg-judge-identity", "pg-claim-identity"] } },
+  });
+  await database.tournamentMembership.deleteMany({
+    where: { tournamentId: "pg-runtime-tournament", userId: { in: userIds } },
+  });
+  await database.userEmail.deleteMany({ where: { userId: { in: userIds } } });
+  await database.judge.deleteMany({
+    where: { id: { in: ["pg-judge", "pg-claim-judge"] } },
+  });
+  await database.pairing.deleteMany({ where: { id: "pg-pairing" } });
+  await database.team.deleteMany({
+    where: { id: { in: ["pg-team-p", "pg-team-d"] } },
+  });
+  await database.user.deleteMany({ where: { id: { in: userIds } } });
+  await database.tournament.deleteMany({
+    where: {
+      id: { in: ["pg-runtime-tournament", "pg-bootstrap-tournament"] },
+    },
+  });
+}
+
 test(
-  "Neon runtime adapter preserves critical transactional service contracts",
+  "disposable PostgreSQL runtime preserves critical transactional service contracts",
   { skip: !enabled },
   async () => {
-    const poc = parseNeonPocEnvironment(process.env);
+    const target = parsePostgresqlConcurrencyTarget(process.env);
     const { createApplicationPrismaClient } = await import(
       "../lib/database/application-prisma"
     );
@@ -106,14 +210,13 @@ test(
 
     const database = createApplicationPrismaClient({
       TRIALTAB_DATABASE_BACKEND: "postgresql",
-      TRIALTAB_POSTGRES_DATABASE_URL: poc.runtimeUrl,
+      TRIALTAB_POSTGRES_DATABASE_URL: target.runtimeUrl,
     });
     let fixtureStarted = false;
+    let fixtureCompleted = false;
+    let claimedUserId: string | null = null;
     try {
-      const current = await database.$queryRaw<Array<{ database_name: string }>>`
-        SELECT current_database()::text AS database_name
-      `;
-      assert.equal(current[0]?.database_name, poc.databaseName);
+      await verifyPostgresqlConcurrencyTarget(database, target);
 
       const migrationCount = await database.$queryRaw<Array<{ count: bigint }>>`
         SELECT COUNT(*)::bigint AS count FROM "_prisma_migrations"
@@ -435,10 +538,15 @@ test(
         })).claimedByUserId,
         claimed.user.id
       );
+      claimedUserId = claimed.user.id;
+      fixtureCompleted = true;
     } finally {
-      if (fixtureStarted) {
-        await database.$executeRawUnsafe(
-          `TRUNCATE TABLE ${appTables.map((table) => `"${table}"`).join(", ")} RESTART IDENTITY CASCADE`
+      if (fixtureStarted && fixtureCompleted) {
+        await verifyPostgresqlConcurrencyTarget(database, target);
+        await cleanupRuntimeFixture(database, claimedUserId);
+      } else if (fixtureStarted) {
+        process.stderr.write(
+          "Disposable PostgreSQL runtime fixture preserved after failure; no cleanup was attempted.\n"
         );
       }
       await database.$disconnect();

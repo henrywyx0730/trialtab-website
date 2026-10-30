@@ -7,8 +7,26 @@ PostgreSQL concurrency remains a deployment gate. The existing browser harness a
 - Use a disposable PostgreSQL database created solely for this test run.
 - Reject staging, production, prior PoC, and non-test URLs before any migration or write.
 - Require an explicit database name beginning with `trialtab_concurrency_` and a direct connection that permits at least four concurrent connections.
+- Require a dedicated role whose name also begins with `trialtab_concurrency_`.
+- Require the direct and pooled TLS URLs to resolve to the same Neon endpoint, database, and role. The pooled hostname must be the direct hostname with Neon's `-pooler` suffix.
+- Record the Neon branch ID (`br-...`) and set two database-owned markers before authorizing the harness: `trialtab.test_branch_id=<branch ID>` and `trialtab.data_partition=beta`. The harness reads these from `pg_db_role_setting`; matching environment variables alone are not proof of target identity.
 - Apply the committed PostgreSQL migration history only after separate operator authorization.
 - Seed uniquely identified fixtures and delete only those exact fixture IDs.
+
+The harness accepts only these process-local variables:
+
+- `TRIALTAB_CONCURRENCY_DATABASE_URL` (pooled runtime URL)
+- `TRIALTAB_CONCURRENCY_DIRECT_URL` (direct URL)
+- `TRIALTAB_CONCURRENCY_EXPECTED_DATABASE`
+- `TRIALTAB_CONCURRENCY_EXPECTED_DIRECT_HOST`
+- `TRIALTAB_CONCURRENCY_EXPECTED_ROLE`
+- `TRIALTAB_CONCURRENCY_EXPECTED_BRANCH_ID`
+- `TRIALTAB_CONCURRENCY_EXPECTED_DATA_PARTITION=beta`
+- `TRIALTAB_CONCURRENCY_CONFIRM_WRITES=CONCURRENCY_TEST:<database>@<branch-id>`
+
+Never reuse `NEON_POC_*`, staging, production, or ordinary application runtime
+variables for this run. The operator must inspect an empty, newly created target
+and separately authorize migration before these tests may write.
 
 ## Required races
 
@@ -40,13 +58,20 @@ Run each race with a deterministic barrier between authoritative reads and first
 
 After every race, query the authoritative rows in a fresh connection and record the winning request, rejected request, SQLSTATE when present, assignment status, membership status, Ballot lifecycle, submitted flag, revision sequence, and child-row counts.
 
-## Failure-path teardown
+## Failure evidence and teardown
 
 - Record fixture IDs before the first write and delete only those exact IDs after all invariant checks finish.
-- Run teardown after success, expected conflict, serialization failure, injected rollback, timeout, or test-runner interruption.
-- If teardown is incomplete, stop and report the residual IDs. Do not reset the database or continue with a contaminated target.
+- Expected conflicts and injected rollback are test outcomes; after their invariant checks pass, exact-ID teardown may proceed.
+- If an assertion, timeout, test runner, ownership check, or target-identity check fails, preserve the fixture records as evidence and do not attempt automatic cleanup.
+- Before cleanup, revalidate the database-owned branch and partition markers and verify the exact fixture ownership scope. If either check fails, stop without deleting anything.
+- If exact-ID teardown is incomplete, stop and report the residual fixture ID. Do not truncate, reset, or continue with a contaminated target.
 - Remove temporary credentials and local state files after disconnecting. Never print connection URLs or passwords.
 
 Acceptance is based on preserved invariants, not universal request success: no occupied-position duplicates, no same-round double-booking, no active assignment without live Judge membership, no duplicate membership or invitation authority, complete rollback after serialization failure, intact Ballot ownership and revisions, and sanitized operation-specific conflict responses.
 
-Do not add automatic retries during this preflight. Any retry design must re-run the complete transaction callback, including live authorization and conflict checks, and requires separate review.
+Assignment creation, removal, and reactivation plus ADMIN Ballot reopening use at
+most three complete Serializable transaction attempts for Prisma `P2034` or
+PostgreSQL `40001`. The callback repeats live authorization and conflict checks;
+unique and business conflicts are not retried. The PoC must verify both a
+successful retry and exhausted-retry rollback. Do not add retries to other
+operations without separate review.

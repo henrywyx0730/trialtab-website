@@ -9,6 +9,10 @@ const baseURL = process.env.TRIALTAB_E2E_BASE_URL;
 const databaseUrl = process.env.DATABASE_URL;
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
 const backend = process.env.TRIALTAB_DATABASE_BACKEND;
+const expectedDatabase = process.env.TRIALTAB_E2E_EXPECTED_DATABASE;
+const expectedRole = process.env.TRIALTAB_E2E_EXPECTED_ROLE;
+const expectedBranchId = process.env.TRIALTAB_E2E_EXPECTED_BRANCH_ID;
+const expectedDataPartition = process.env.TRIALTAB_E2E_EXPECTED_DATA_PARTITION;
 
 function requireOutsideRepository(path: string, label: string) {
   const repositoryRoot = resolve(process.cwd());
@@ -33,7 +37,13 @@ if (!statePath) {
 }
 requireOutsideRepository(statePath, "fixture state");
 const state = JSON.parse(readFileSync(statePath, "utf8")) as {
-  database?: { backend?: string; databaseIdentity?: string };
+  database?: {
+    backend?: string;
+    databaseIdentity?: string;
+    branchId?: string;
+    dataPartition?: string;
+    role?: string;
+  };
 };
 if (backend === "sqlite") {
   if (!databaseUrl?.startsWith("file:/") || state.database?.backend !== "sqlite") {
@@ -43,7 +53,14 @@ if (backend === "sqlite") {
 } else if (backend === "postgresql") {
   if (
     state.database?.backend !== "postgresql" ||
-    state.database.databaseIdentity !== "trialtab_poc_schema_01" ||
+    !expectedDatabase ||
+    !expectedRole ||
+    !expectedBranchId ||
+    expectedDataPartition !== "beta" ||
+    state.database.databaseIdentity !== expectedDatabase ||
+    state.database.role !== expectedRole ||
+    state.database.branchId !== expectedBranchId ||
+    state.database.dataPartition !== expectedDataPartition ||
     !process.env.TRIALTAB_POSTGRES_DATABASE_URL
   ) {
     throw new Error("Playwright requires an authorized PostgreSQL database.");

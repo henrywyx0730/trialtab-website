@@ -60,8 +60,12 @@ async function main() {
   let database: ReturnType<typeof createBrowserTestDatabaseClient> | undefined;
   let state: BrowserTestState | undefined;
   let cleanupScope:
-    | Pick<BrowserTestState, "database" | "fixtureIds">
+    | Pick<BrowserTestState, "database" | "fixtureId" | "fixtureIds">
     | undefined;
+  let configuration:
+    | ReturnType<typeof resolveBrowserTestDatabaseConfiguration>
+    | undefined;
+  let verificationPassed = false;
 
   try {
     assertOutsideRepository(temporary.directory);
@@ -72,7 +76,7 @@ async function main() {
     if (!selectedBackend || selectedBackend === "sqlite") {
       deployCommittedMigrations(process.cwd(), temporary);
     }
-    const configuration = resolveBrowserTestDatabaseConfiguration({
+    configuration = resolveBrowserTestDatabaseConfiguration({
       ...process.env,
       DATABASE_URL:
         !selectedBackend || selectedBackend === "sqlite"
@@ -87,13 +91,28 @@ async function main() {
       database: {
         backend: configuration.backend,
         databaseIdentity: configuration.databaseIdentity,
+        ...(configuration.postgresqlTarget
+          ? {
+              branchId: configuration.postgresqlTarget.branchId,
+              dataPartition: configuration.postgresqlTarget.dataPartition,
+              role: configuration.postgresqlTarget.role,
+            }
+          : {}),
       },
+      fixtureId,
       fixtureIds: createBrowserTestFixtureIds(fixtureId),
     };
     state = await seedBrowserTestDatabase({
       database,
       backend: configuration.backend,
       databaseIdentity: configuration.databaseIdentity,
+      databaseMetadata: configuration.postgresqlTarget
+        ? {
+            branchId: configuration.postgresqlTarget.branchId,
+            dataPartition: configuration.postgresqlTarget.dataPartition,
+            role: configuration.postgresqlTarget.role,
+          }
+        : undefined,
       fixtureId,
       baseURL,
     });
@@ -104,10 +123,14 @@ async function main() {
     chmodSync(statePath, 0o600);
 
     const safeParentEnvironment = { ...process.env };
-    delete safeParentEnvironment.NEON_POC_DATABASE_URL;
-    delete safeParentEnvironment.NEON_POC_DIRECT_URL;
-    delete safeParentEnvironment.NEON_POC_CONFIRM_DISPOSABLE;
-    delete safeParentEnvironment.TRIALTAB_E2E_CONFIRM_REMOTE_WRITES;
+    for (const name of Object.keys(safeParentEnvironment)) {
+      if (
+        name.startsWith("NEON_POC_") ||
+        name.startsWith("TRIALTAB_CONCURRENCY_")
+      ) {
+        delete safeParentEnvironment[name];
+      }
+    }
 
     const result = spawnSync(
       process.execPath,
@@ -131,6 +154,18 @@ async function main() {
           NUMT_RESEND_WEBHOOK_SECRET: webhookSecret,
           TRIALTAB_E2E_BASE_URL: baseURL,
           TRIALTAB_E2E_STATE_PATH: statePath,
+          ...(configuration.postgresqlTarget
+            ? {
+                TRIALTAB_E2E_EXPECTED_DATABASE:
+                  configuration.postgresqlTarget.databaseName,
+                TRIALTAB_E2E_EXPECTED_ROLE:
+                  configuration.postgresqlTarget.role,
+                TRIALTAB_E2E_EXPECTED_BRANCH_ID:
+                  configuration.postgresqlTarget.branchId,
+                TRIALTAB_E2E_EXPECTED_DATA_PARTITION:
+                  configuration.postgresqlTarget.dataPartition,
+              }
+            : {}),
         },
         stdio: "inherit",
         shell: false,
@@ -145,10 +180,24 @@ async function main() {
       } else {
         await verifyBrowserTestDatabase({ database, state });
       }
+      verificationPassed = true;
     }
   } finally {
-    if (database && cleanupScope) {
-      await cleanupBrowserTestDatabase({ database, state: cleanupScope });
+    if (
+      database &&
+      cleanupScope &&
+      configuration &&
+      (configuration.backend === "sqlite" || verificationPassed)
+    ) {
+      await cleanupBrowserTestDatabase({
+        configuration,
+        database,
+        state: cleanupScope,
+      });
+    } else if (configuration?.backend === "postgresql" && cleanupScope) {
+      process.stderr.write(
+        `PostgreSQL E2E evidence preserved for fixture ${cleanupScope.fixtureId}; exact-ID cleanup was not attempted after failure.\n`
+      );
     }
     await database?.$disconnect();
     temporary.cleanup();

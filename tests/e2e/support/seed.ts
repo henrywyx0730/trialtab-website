@@ -30,6 +30,9 @@ export type BrowserTestState = Readonly<{
   database: Readonly<{
     backend: "sqlite" | "postgresql";
     databaseIdentity: string;
+    branchId?: string;
+    dataPartition?: "beta";
+    role?: string;
   }>;
   tournament: Readonly<{ id: string; name: string }>;
   pairing: Readonly<{ id: string }>;
@@ -164,6 +167,11 @@ export async function seedBrowserTestDatabase(input: {
   database: ApplicationPrismaClient;
   backend: "sqlite" | "postgresql";
   databaseIdentity: string;
+  databaseMetadata?: Readonly<{
+    branchId: string;
+    dataPartition: "beta";
+    role: string;
+  }>;
   fixtureId: string;
   baseURL: string;
 }): Promise<BrowserTestState> {
@@ -649,6 +657,7 @@ export async function seedBrowserTestDatabase(input: {
       database: {
         backend: input.backend,
         databaseIdentity: input.databaseIdentity,
+        ...input.databaseMetadata,
       },
       tournament,
       pairing,
