@@ -4,7 +4,10 @@ import {
   hasVercelDeploymentMarkers,
   isVerifiedVercelDeployment,
 } from "@/lib/deployment/vercel-runtime.mjs";
-import { resolveApplicationModeConfiguration } from "@/lib/application-mode";
+import {
+  assertBuildMatchesRuntimeMode,
+  resolveApplicationModeConfiguration,
+} from "@/lib/application-mode";
 
 const CONFIGURATION_ERROR = "Application database configuration is invalid.";
 
@@ -50,6 +53,13 @@ export function createApplicationPrismaClient(
   environment: Environment = process.env
 ) {
   const backend = resolveApplicationDatabaseBackend(environment);
+  if (hasVercelDeploymentMarkers(environment)) {
+    try {
+      assertBuildMatchesRuntimeMode(resolveApplicationModeConfiguration(environment));
+    } catch {
+      throw new ApplicationDatabaseConfigurationError();
+    }
+  }
   return backend === "postgresql"
     ? createPostgresqlPrismaClient(environment)
     : createSqlitePrismaClient(environment);

@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import { GeistMono } from "geist/font/mono";
 import { GeistSans } from "geist/font/sans";
-import { resolveApplicationModeConfiguration } from "@/lib/application-mode";
+import {
+  assertBuildMatchesRuntimeMode,
+  resolveApplicationModeConfiguration,
+} from "@/lib/application-mode";
 import "./globals.css";
 
 export const metadata: Metadata = {
@@ -27,6 +30,7 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   const mode = resolveApplicationModeConfiguration();
+  assertBuildMatchesRuntimeMode(mode);
   return (
     <html
       lang="en"

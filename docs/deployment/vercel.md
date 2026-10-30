@@ -53,7 +53,7 @@ encrypted environment settings, never in Git or build logs.
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Staging Upstash HTTPS REST origin |
 | `NUMT_AUTH_REDIS_REST_TOKEN` | Staging-only Upstash REST token |
-| `NUMT_AUTH_RATE_LIMIT_NAMESPACE` | Unique staging namespace |
+| `NUMT_AUTH_RATE_LIMIT_NAMESPACE` | Unique staging namespace ending in `:beta`, for example `trialtab:auth:v1:beta` |
 | `NUMT_AUTH_CSRF_HMAC_KEYS` | Staging CSRF keyring |
 | `NUMT_AUTH_CSRF_ACTIVE_KEY_VERSION` | Active staging CSRF key version |
 | `NUMT_AUTH_OTP_HMAC_KEYS` | Staging OTP keyring |
@@ -92,7 +92,7 @@ same Neon database.
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Production Upstash HTTPS REST origin |
 | `NUMT_AUTH_REDIS_REST_TOKEN` | Production-only Upstash REST token |
-| `NUMT_AUTH_RATE_LIMIT_NAMESPACE` | Unique production namespace |
+| `NUMT_AUTH_RATE_LIMIT_NAMESPACE` | Unique production namespace ending in `:official`, for example `trialtab:auth:v1:official` |
 | `NUMT_AUTH_CSRF_HMAC_KEYS` | Production CSRF keyring |
 | `NUMT_AUTH_CSRF_ACTIVE_KEY_VERSION` | Active production CSRF key version |
 | `NUMT_AUTH_OTP_HMAC_KEYS` | Production OTP keyring |
@@ -131,6 +131,15 @@ Vercel runs `npm run build`. The existing `prebuild` generates both SQLite and
 PostgreSQL Prisma clients. It does not connect to Neon, deploy migrations, seed
 records, or initialize a database. A Vercel build therefore needs syntactically
 valid runtime configuration but no live database access.
+
+`NEXT_PUBLIC_TRIALTAB_*` values are inlined when the application is built;
+`TRIALTAB_*` values are read at runtime. A deployed process refuses to create
+its database client if the built mode or either built origin differs from the
+runtime configuration, so a Beta build can never serve requests with Official
+runtime variables, or the reverse. Redeploy after changing any mode or origin
+variable. A deployed rate-limit namespace must also end in `:official` or
+`:beta` to match the runtime mode; otherwise authentication rate limiting is
+unavailable and sign-in fails closed.
 
 The pooled `TRIALTAB_POSTGRES_DATABASE_URL` is the only application runtime
 connection. `TRIALTAB_POSTGRES_DIRECT_URL` must not be configured in Vercel.

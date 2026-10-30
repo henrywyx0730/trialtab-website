@@ -62,6 +62,7 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
     PATCH: ["ADMIN"],
     DELETE: ["ADMIN"],
   },
+  "reconciliation/snapshot": { POST: ["ADMIN"] },
   rosters: { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN", "PARTICIPANT"] },
   standings: { GET: ["ADMIN"] },
   "team-members": { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN"] },

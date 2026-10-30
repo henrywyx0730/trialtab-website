@@ -1,3 +1,5 @@
+import { resolveApplicationModeConfiguration } from "@/lib/application-mode";
+
 import {
   createAuthenticationRateLimitBoundary,
   type AuthenticationRateLimiter,
@@ -213,6 +215,14 @@ export function createConfiguredProductionAuthenticationRateLimitBoundary(
     if (
       hasVercelDeploymentMarkers(environment) &&
       (provider !== "vercel" || !isVerifiedVercelDeployment(environment))
+    ) {
+      return unavailableBoundary();
+    }
+    // Official and Beta must never share rate-limit state, so a deployed
+    // namespace must end with the deployment's own mode.
+    if (
+      hasVercelDeploymentMarkers(environment) &&
+      !namespace.endsWith(`:${resolveApplicationModeConfiguration(environment).mode}`)
     ) {
       return unavailableBoundary();
     }

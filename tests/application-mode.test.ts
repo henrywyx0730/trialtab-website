@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   TrialTabApplicationModeConfigurationError,
+  assertBuildMatchesRuntimeMode,
   operationsHomeLink,
   resolveApplicationModeConfiguration,
   resolvePublicApplicationModeConfiguration,
@@ -139,6 +140,7 @@ test("public mode selection accepts only distinct exact HTTPS origins", () => {
 test("the root server layout validates server and public mode together", () => {
   const source = readFileSync("app/layout.tsx", "utf8");
   assert.match(source, /resolveApplicationModeConfiguration\(\)/u);
+  assert.match(source, /assertBuildMatchesRuntimeMode\(mode\)/u);
   assert.match(source, /data-trialtab-mode=\{mode\.mode\}/u);
 });
 
@@ -168,4 +170,30 @@ test("operations pages return to the home of their own mode", () => {
     assert.match(source, /OPERATIONS_HOME_LINK\.backLabel/u, path);
     assert.doesNotMatch(source, /OPERATIONS_HOME_LINK\.href\}?\?tournamentId/u, path);
   }
+});
+
+test("a deployed runtime must match the mode and origins inlined at build time", () => {
+  const runtime = resolveApplicationModeConfiguration(deployedOfficialEnvironment());
+  const build = { mode: "official", officialOrigin, betaOrigin } as const;
+  assert.doesNotThrow(() => assertBuildMatchesRuntimeMode(runtime, build));
+
+  for (const mismatched of [
+    { ...build, mode: "beta" as const },
+    { mode: "beta" as const, officialOrigin: null, betaOrigin: null },
+    { ...build, betaOrigin: "https://other-beta.trialtab.org" },
+    { ...build, officialOrigin: "https://other.trialtab.org" },
+  ]) {
+    assert.throws(
+      () => assertBuildMatchesRuntimeMode(runtime, mismatched),
+      TrialTabApplicationModeConfigurationError
+    );
+  }
+
+  const local = resolveApplicationModeConfiguration({ NODE_ENV: "development" });
+  assert.doesNotThrow(() =>
+    assertBuildMatchesRuntimeMode(local, { ...build, mode: "official" })
+  );
+
+  const factory = readFileSync("lib/database/application-prisma.ts", "utf8");
+  assert.match(factory, /assertBuildMatchesRuntimeMode\(/u);
 });

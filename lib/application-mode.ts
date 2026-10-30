@@ -159,6 +159,23 @@ export function resolveApplicationModeConfiguration(
   };
 }
 
+// NEXT_PUBLIC_* values are inlined when the application is built, while the
+// server reads TRIALTAB_* at runtime. A deployment rebuilt for one mode and
+// started with another mode's runtime variables must not serve requests.
+export function assertBuildMatchesRuntimeMode(
+  runtime: TrialTabApplicationModeConfiguration,
+  build: PublicTrialTabApplicationModeConfiguration = PUBLIC_TRIALTAB_APPLICATION_MODE
+) {
+  if (!runtime.deployed) return;
+  if (
+    build.mode !== runtime.mode ||
+    build.officialOrigin !== runtime.officialOrigin ||
+    build.betaOrigin !== runtime.betaOrigin
+  ) {
+    invalidConfiguration();
+  }
+}
+
 export const PUBLIC_TRIALTAB_APPLICATION_MODE =
   resolvePublicApplicationModeConfiguration({
     NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE:
