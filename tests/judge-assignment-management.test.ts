@@ -832,9 +832,11 @@ test("storage and authentication infrastructure failures remain bounded", async 
     503
   );
 
+  let serializationAttempts = 0;
   const conflict = createJudgeAssignmentManagementHandlers({
     database: {
       async $transaction() {
+        serializationAttempts += 1;
         throw Object.assign(new Error("serialization failure"), {
           code: "P2034",
         });
@@ -856,4 +858,5 @@ test("storage and authentication infrastructure failures remain bounded", async 
   );
   assert.equal(conflicted.status, 409);
   assert.deepEqual(await json(conflicted), { error: "ASSIGNMENT_CONFLICT" });
+  assert.equal(serializationAttempts, 3);
 });

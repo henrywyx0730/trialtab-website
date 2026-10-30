@@ -489,6 +489,61 @@ test("ADMIN reopening excludes the Ballot until its owning Judge resubmits", () 
     assert.equal(await database.ballotRevision.count({ where: { ballotId: draft.ballot.id } }), 5);
   }));
 
+test("ADMIN reopening retries the complete Serializable transaction after P2034", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "ignored",
+      scores: [],
+      awardNominations: [],
+    });
+    const submitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "ignored",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    let serializableAttempts = 0;
+    const retryingDatabase = new Proxy(database, {
+      get(target, property, receiver) {
+        if (property !== "$transaction") {
+          return Reflect.get(target, property, receiver);
+        }
+        return async (
+          operation: Parameters<PrismaClient["$transaction"]>[0],
+          options?: { isolationLevel?: Prisma.TransactionIsolationLevel }
+        ) => {
+          if (options?.isolationLevel === "Serializable") {
+            serializableAttempts += 1;
+            if (serializableAttempts === 1) {
+              throw Object.assign(new Error("serialization conflict"), {
+                code: "P2034",
+              });
+            }
+          }
+          return database.$transaction(operation as never, options as never);
+        };
+      },
+    });
+    const retryingLifecycle = createBallotLifecycleService({
+      database: retryingDatabase,
+    });
+
+    const reopened = await retryingLifecycle.reopenSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: submitted.ballot.id,
+      expectedRevisionNumber: 2,
+      reason: "Retry the full reopen transaction",
+    });
+    assert.equal(serializableAttempts, 2);
+    assert.equal(reopened.ballot.lifecycleStatus, "REOPENED");
+    assert.equal(reopened.revision.revisionNumber, 3);
+  }));
+
 test("ADMIN cannot reopen a submitted Ballot for a Judge without live access", () =>
   fixture(async ({ database, lifecycle }) => {
     const draft = await lifecycle.createJudgeDraft({

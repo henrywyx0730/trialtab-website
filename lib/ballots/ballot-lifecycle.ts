@@ -3,6 +3,7 @@ import { Prisma, type PrismaClient } from "@/app/generated/prisma/client";
 import { AuthorizationError } from "@/lib/authorization/authorization";
 import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
 import { calculateBallotResult } from "@/lib/ballots/ballot-result";
+import { runSerializableTransactionWithRetry } from "@/lib/database/serializable-transaction";
 
 export type BallotScoreInput = Readonly<{
   side: "P" | "D";
@@ -868,9 +869,16 @@ export function createBallotLifecycleService(input: { database: PrismaClient }) 
     isolationLevel?: Prisma.TransactionIsolationLevel
   ) => {
     try {
+      if (isolationLevel === Prisma.TransactionIsolationLevel.Serializable) {
+        return await runSerializableTransactionWithRetry(
+          input.database,
+          (transaction) =>
+            operation(createTransactionOperations(transaction))
+        );
+      }
       return await input.database.$transaction(
         (transaction) => operation(createTransactionOperations(transaction)),
-        isolationLevel ? { isolationLevel } : undefined
+        undefined
       );
     } catch (error) {
       translateStoreError(error);

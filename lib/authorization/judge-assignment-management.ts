@@ -1,7 +1,5 @@
-import {
-  Prisma,
-  type PrismaClient,
-} from "@/app/generated/prisma/client";
+import type { PrismaClient } from "@/app/generated/prisma/client";
+import { runSerializableTransactionWithRetry } from "@/lib/database/serializable-transaction";
 import {
   AuthenticationHttpError,
   readBoundedJsonObject,
@@ -189,7 +187,9 @@ export function createJudgeAssignmentManagementHandlers(
       const judgeId = requiredString(input.judgeId);
       const pairingId = requiredString(input.pairingId);
       const position = requiredPosition(input.position);
-      const assignment = await dependencies.database.$transaction(async (tx) => {
+      const assignment = await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
         const policy = createAuthorizationPolicyService({ database: tx });
         const authorized = await policy.requireResourceTournamentAdmin({
           userId: actor.userId,
@@ -274,7 +274,8 @@ export function createJudgeAssignmentManagementHandlers(
             createdAt: true,
           },
         });
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        }
+      );
       return jsonResponse(assignment, 201);
     } catch (error) {
       return errorResponse(error);
@@ -289,7 +290,9 @@ export function createJudgeAssignmentManagementHandlers(
       );
       const input = await readBoundedJsonObject(request, 32 * 1024);
       const assignmentId = requiredString(input.assignmentId);
-      await dependencies.database.$transaction(async (tx) => {
+      await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
         await createAuthorizationPolicyService({
           database: tx,
         }).requireResourceTournamentAdmin({
@@ -311,7 +314,8 @@ export function createJudgeAssignmentManagementHandlers(
           where: { id: assignmentId },
         });
         if (deleted.count !== 1) reject("ASSIGNMENT_CONFLICT");
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        }
+      );
       return jsonResponse({ deleted: true }, 200);
     } catch (error) {
       return errorResponse(error);
@@ -326,7 +330,9 @@ export function createJudgeAssignmentManagementHandlers(
       );
       const input = await readBoundedJsonObject(request, 32 * 1024);
       const assignmentId = requiredString(input.assignmentId);
-      await dependencies.database.$transaction(async (tx) => {
+      await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
         const authorized = await createAuthorizationPolicyService({
           database: tx,
         }).requireResourceTournamentAdmin({
@@ -417,7 +423,8 @@ export function createJudgeAssignmentManagementHandlers(
           data: { status: "assigned" },
         });
         if (updated.count !== 1) reject("ASSIGNMENT_CONFLICT");
-      }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
+        }
+      );
       return jsonResponse({ reactivated: true }, 200);
     } catch (error) {
       return errorResponse(error);
