@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useSyncExternalStore } from "react";
 
 type Account = {
   role: string;
@@ -11,18 +11,18 @@ type Account = {
 };
 
 export default function TeamPage() {
-  const [account, setAccount] = useState<Account | null>(null);
-
-  useEffect(() => {
-    const raw = localStorage.getItem("numtAccount");
-    if (raw) setAccount(JSON.parse(raw));
-  }, []);
+  const rawAccount = useSyncExternalStore(
+    () => () => undefined,
+    () => localStorage.getItem("numtAccount"),
+    () => null
+  );
+  const account: Account | null = rawAccount ? JSON.parse(rawAccount) : null;
 
   return (
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-4xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">← Home</a>
+          <Link href="/" className="text-sm text-black hover:underline">← Home</Link>
           <h1 className="mt-6 text-4xl font-semibold">Team Portal</h1>
           <p className="mt-2 text-black">
             {account?.name ? `Logged in as ${account.name}.` : "Team roster dashboard."}

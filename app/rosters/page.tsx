@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 const STATE_WITNESSES = ["Morgan Hale", "Taylor Brooks", "Avery Reed, M.D."];
@@ -178,18 +179,7 @@ export default function RostersPage() {
   }, [selectedTournamentId]);
 
   useEffect(() => {
-    const nextPool = side === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
-    setWitness1(nextPool[0]);
-    setWitness2(nextPool[1]);
-    setRoles(buildRosterRoles(side));
-    setMessage("");
-  }, [side]);
-
-  useEffect(() => {
-    if (!selectedTeam?.id) {
-      setMembers([]);
-      return;
-    }
+    if (!selectedTeam?.id) return;
 
     async function loadMembers() {
       const res = await fetch(`/api/team-members?teamId=${selectedTeam?.id}`);
@@ -231,6 +221,16 @@ export default function RostersPage() {
         role.key === key ? { ...role, memberId } : role
       )
     );
+  }
+
+  function changeSide(nextSide: "P" | "D") {
+    const nextPool = nextSide === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
+    setSide(nextSide);
+    setMembers([]);
+    setWitness1(nextPool[0]);
+    setWitness2(nextPool[1]);
+    setRoles(buildRosterRoles(nextSide));
+    setMessage("");
   }
 
   async function saveRoster(e: React.FormEvent<HTMLFormElement>) {
@@ -279,9 +279,9 @@ export default function RostersPage() {
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
         <div>
-          <a href="/" className="text-sm text-black hover:underline">
+          <Link href="/" className="text-sm text-black hover:underline">
             ← Back
-          </a>
+          </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
             Official Roster
           </h1>
@@ -298,7 +298,10 @@ export default function RostersPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
-              onChange={(e) => setSelectedTournamentId(e.target.value)}
+              onChange={(e) => {
+                setSelectedTournamentId(e.target.value);
+                setMembers([]);
+              }}
             >
               <option value="">Please Select</option>
               {tournaments.map((tournament) => (
@@ -316,7 +319,10 @@ export default function RostersPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedPairingId}
-              onChange={(e) => setSelectedPairingId(e.target.value)}
+              onChange={(e) => {
+                setSelectedPairingId(e.target.value);
+                setMembers([]);
+              }}
             >
               <option value="">Please Select</option>
               {pairings.map((pairing) => (
@@ -336,7 +342,7 @@ export default function RostersPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={side}
-              onChange={(e) => setSide(e.target.value as "P" | "D")}
+              onChange={(e) => changeSide(e.target.value as "P" | "D")}
             >
               <option value="">--</option>
               <option value="P">
