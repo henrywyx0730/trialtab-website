@@ -269,8 +269,15 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
     await adminPage.goto(
       `/judges?tournamentId=${encodeURIComponent(state.tournament.id)}`
     );
-    await adminPage.getByRole("combobox", { name: "Round" }).selectOption("2");
-    const presiding = adminPage.getByRole("combobox", {
+    const roundSelect = adminPage.getByRole("combobox", {
+      name: "Round",
+      exact: true,
+    });
+    await roundSelect.selectOption("2");
+    const presidingSlot = adminPage.getByRole("group", {
+      name: "Presiding Judge assignment controls for Round 2",
+    });
+    const presiding = presidingSlot.getByRole("combobox", {
       name: /Presiding Judge for Round 2/,
     });
     await presiding.selectOption({ label: state.users.judgeD.name });
@@ -308,14 +315,19 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
     await expect(
       adminPage.getByText(/tournament access was revoked/, { exact: false })
     ).toBeVisible();
+    await roundSelect.selectOption("2");
+    const revokedDirectoryAssignment = judgeRow()
+      .getByRole("listitem")
+      .filter({ hasText: "Round 2" })
+      .filter({ hasText: "Presiding" });
     await expect(
-      adminPage.getByText(
-        "Draft saved · not counted · manual review required",
-        { exact: true }
-      )
-    ).toBeVisible();
+      revokedDirectoryAssignment
+    ).toContainText("Draft saved · not counted · manual review required");
+    const revokedSlotAssignment = presidingSlot
+      .getByRole("listitem")
+      .filter({ hasText: state.users.judgeD.name });
     await expect(
-      adminPage.getByRole("link", { name: "Open Ballot Review" })
+      revokedSlotAssignment.getByRole("link", { name: "Open Ballot Review" })
     ).toBeVisible();
     await adminPage.screenshot({
       path: "/tmp/trialtab-admin-judges-revoked-draft-desktop.png",
@@ -348,14 +360,16 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
     }, state.tournament.id);
     expect(restored).toEqual({ status: 200, pairings: [] });
 
-    const reactivateButton = adminPage.getByRole("button", {
+    await roundSelect.selectOption("2");
+    const preservedAssignment = presidingSlot
+      .getByRole("listitem")
+      .filter({ hasText: state.users.judgeD.name });
+    await expect(
+      preservedAssignment
+    ).toContainText("explicit reactivation required");
+    const reactivateButton = preservedAssignment.getByRole("button", {
       name: "Reactivate assignment",
     });
-    await expect(
-      reactivateButton
-        .locator("xpath=ancestor::li[1]")
-        .getByText("explicit reactivation required", { exact: false })
-    ).toBeVisible();
     await reactivateButton.click();
     const reactivation = adminPage.getByRole("dialog", {
       name: "Reactivate this assignment?",
@@ -396,10 +410,7 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
 
     await adminPage.setViewportSize({ width: 1440, height: 1000 });
     await adminPage.reload();
-    await adminPage.getByRole("combobox", { name: "Round" }).selectOption("2");
-    const presidingSlot = adminPage.getByRole("group", {
-      name: "Presiding Judge assignment controls for Round 2",
-    });
+    await roundSelect.selectOption("2");
     await expect(
       presidingSlot.getByText("Submitted · counted", { exact: true }).first()
     ).toBeVisible();
@@ -431,6 +442,12 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
       .getByRole("dialog", { name: "Restore Judge access?" })
       .getByRole("button", { name: "Restore access" })
       .click();
+    await expect(
+      judgeRow().getByText(/tournament access was restored/, { exact: false })
+    ).toBeVisible();
+    await expect(
+      judgeRow().getByRole("button", { name: "Revoke access" })
+    ).toBeVisible();
 
     await adminPage.goto(
       `/ballot-review?tournamentId=${encodeURIComponent(state.tournament.id)}`
@@ -446,11 +463,10 @@ test("ADMIN restores and explicitly reactivates a revoked Judge Draft", async ({
     );
     await ballotCard.getByRole("button", { name: "Reopen for Judge" }).click();
     await expect(
-      adminPage.getByText(
-        "Ballot reopened for its assigned Judge. It is not counted until resubmitted.",
-        { exact: true }
-      )
-    ).toBeVisible();
+      ballotCard.getByRole("status")
+    ).toHaveText(
+      "Ballot reopened for its assigned Judge. It is not counted until resubmitted."
+    );
 
     await adminPage.goto(
       `/judges?tournamentId=${encodeURIComponent(state.tournament.id)}`
