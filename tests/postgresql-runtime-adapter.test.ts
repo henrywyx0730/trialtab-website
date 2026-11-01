@@ -5,10 +5,11 @@ import test from "node:test";
 import {
   PostgresqlRuntimeConfigurationError,
   PostgresqlRuntimeUnavailableError,
-  createPartitionVerificationGate,
+  createDatabaseIdentityVerificationGate,
   resolvePostgresqlRuntimeConfiguration,
   verifyPostgresqlRuntimeConnection,
 } from "../lib/database/postgresql-runtime";
+import { createPostgresqlDatabaseIdentityComment } from "../lib/database/postgresql-database-identity";
 
 const pooledUrl =
   "postgresql://trialtab:secret@example-pooler.us-east-2.aws.neon.tech/trialtab_staging?sslmode=require";
@@ -55,8 +56,10 @@ test("PostgreSQL runtime accepts the pooled URL without consulting the direct UR
 
   assert.deepEqual(configuration, {
     backend: "postgresql",
+    branchId: null,
     databaseName: "trialtab_staging",
     databaseUrl: pooledUrl,
+    role: "trialtab",
   });
 });
 
@@ -68,6 +71,7 @@ test("a deployed PostgreSQL runtime is bound to the expected Neon identity", () 
     TRIALTAB_DATABASE_BACKEND: "postgresql",
     TRIALTAB_POSTGRES_DATABASE_URL: pooledUrl,
     TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_staging",
+    TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "br-staging-12345678",
     TRIALTAB_POSTGRES_EXPECTED_HOST: "example.us-east-2.aws.neon.tech",
     TRIALTAB_POSTGRES_EXPECTED_ROLE: "trialtab",
   };
@@ -81,6 +85,8 @@ test("a deployed PostgreSQL runtime is bound to the expected Neon identity", () 
     { TRIALTAB_POSTGRES_EXPECTED_HOST: "other.us-east-2.aws.neon.tech" },
     { TRIALTAB_POSTGRES_EXPECTED_ROLE: "other_role" },
     { TRIALTAB_POSTGRES_EXPECTED_HOST: undefined },
+    { TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "main" },
+    { TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: undefined },
   ]) {
     assert.throws(
       () => resolvePostgresqlRuntimeConfiguration({ ...deployed, ...overrides }),
@@ -124,44 +130,84 @@ test("PostgreSQL connection failures map to a bounded unavailable error", async 
   );
 });
 
-test("deployed PostgreSQL verifies a database-owned data partition marker", async () => {
+const officialIdentity = {
+  databaseName: "trialtab_staging",
+  branchId: "br-staging-12345678",
+  dataPartition: "official" as const,
+  role: "trialtab",
+};
+
+function identityRow(
+  overrides: Partial<{
+    database_name: string;
+    role_name: string;
+    identity_marker: string | null;
+  }> = {}
+) {
+  return {
+    database_name: officialIdentity.databaseName,
+    role_name: officialIdentity.role,
+    identity_marker: createPostgresqlDatabaseIdentityComment(officialIdentity),
+    ...overrides,
+  };
+}
+
+test("deployed PostgreSQL verifies a database-owned identity comment", async () => {
   let query = "";
   await verifyPostgresqlRuntimeConnection(
     {
       async $queryRawUnsafe<T>(sql: string) {
         query = sql;
-        return [
-          { ready: 1, data_partition: "official", marker_count: 1 },
-        ] as T;
+        return [identityRow()] as T;
       },
     },
-    "official"
+    officialIdentity
   );
-  assert.match(query, /pg_db_role_setting/u);
-  assert.match(query, /settings\.setdatabase/u);
-  assert.match(query, /settings\.setrole = 0/u);
+  assert.match(query, /shobj_description/u);
+  assert.match(query, /'pg_database'/u);
+  assert.match(query, /databases\.datname = current_database\(\)/u);
+  assert.doesNotMatch(query, /pg_db_role_setting/u);
   assert.doesNotMatch(query, /current_setting/u);
 
-  for (const result of [
-    { data_partition: "beta", marker_count: 1 },
-    { data_partition: null, marker_count: 0 },
-    { data_partition: "official", marker_count: 2 },
+  for (const row of [
+    identityRow({ identity_marker: null }),
+    identityRow({ identity_marker: "not-json" }),
+    identityRow({ database_name: "trialtab_beta" }),
+    identityRow({ role_name: "other_role" }),
+    identityRow({
+      identity_marker: createPostgresqlDatabaseIdentityComment({
+        ...officialIdentity,
+        databaseName: "trialtab_beta",
+      }),
+    }),
+    identityRow({
+      identity_marker: createPostgresqlDatabaseIdentityComment({
+        ...officialIdentity,
+        branchId: "br-inherited-12345678",
+      }),
+    }),
+    identityRow({
+      identity_marker: createPostgresqlDatabaseIdentityComment({
+        ...officialIdentity,
+        dataPartition: "beta",
+      }),
+    }),
   ]) {
     await assert.rejects(
       verifyPostgresqlRuntimeConnection(
         {
           async $queryRawUnsafe<T>() {
-            return [{ ready: 1, ...result }] as T;
+            return [row] as T;
           },
         },
-        "official"
+        officialIdentity
       ),
       PostgresqlRuntimeUnavailableError
     );
   }
 });
 
-type MarkerRow = { ready: number; data_partition: string | null; marker_count: number };
+type MarkerRow = ReturnType<typeof identityRow>;
 
 function scriptedProbe(steps: ReadonlyArray<MarkerRow | Error>) {
   let calls = 0;
@@ -188,16 +234,16 @@ function scriptedProbe(steps: ReadonlyArray<MarkerRow | Error>) {
   };
 }
 
-const officialMarker = { ready: 1, data_partition: "official", marker_count: 1 };
+const officialMarker = identityRow();
 
 async function guardedOperation(gate: () => Promise<void>, executed: string[]) {
   await gate();
   executed.push("query");
 }
 
-test("a transient partition lookup failure is retried by the next operation", async () => {
+test("a transient identity lookup failure is retried by the next operation", async () => {
   const probe = scriptedProbe([new Error("connection reset"), officialMarker]);
-  const gate = createPartitionVerificationGate(probe, "official");
+  const gate = createDatabaseIdentityVerificationGate(probe, officialIdentity);
   const executed: string[] = [];
 
   await assert.rejects(guardedOperation(gate, executed), PostgresqlRuntimeUnavailableError);
@@ -210,10 +256,10 @@ test("a transient partition lookup failure is retried by the next operation", as
   assert.equal(probe.calls, 2, "a successful verification stays cached");
 });
 
-test("concurrent operations share one in-flight partition verification", async () => {
+test("concurrent operations share one in-flight identity verification", async () => {
   const failing = scriptedProbe([new Error("timeout"), officialMarker]);
   failing.hold();
-  const gate = createPartitionVerificationGate(failing, "official");
+  const gate = createDatabaseIdentityVerificationGate(failing, officialIdentity);
   const executed: string[] = [];
   const first = Promise.allSettled(
     [1, 2, 3].map(() => guardedOperation(gate, executed))
@@ -234,14 +280,24 @@ test("concurrent operations share one in-flight partition verification", async (
   assert.equal(failing.calls, 2);
 });
 
-test("a persistent partition marker mismatch never permits an operation", async () => {
+test("a persistent database identity mismatch never permits an operation", async () => {
   for (const marker of [
-    { ready: 1, data_partition: "beta", marker_count: 1 },
-    { ready: 1, data_partition: null, marker_count: 0 },
-    { ready: 1, data_partition: "official", marker_count: 2 },
+    identityRow({ identity_marker: null }),
+    identityRow({
+      identity_marker: createPostgresqlDatabaseIdentityComment({
+        ...officialIdentity,
+        branchId: "br-wrong-branch-12345678",
+      }),
+    }),
+    identityRow({
+      identity_marker: createPostgresqlDatabaseIdentityComment({
+        ...officialIdentity,
+        dataPartition: "beta",
+      }),
+    }),
   ]) {
     const probe = scriptedProbe([marker]);
-    const gate = createPartitionVerificationGate(probe, "official");
+    const gate = createDatabaseIdentityVerificationGate(probe, officialIdentity);
     const executed: string[] = [];
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       await assert.rejects(
@@ -282,8 +338,15 @@ test("the server-only client uses the transaction-capable Neon adapter", () => {
   assert.match(factorySource, /app\/generated\/prisma-postgresql\/client/u);
   assert.doesNotMatch(factorySource, /TRIALTAB_POSTGRES_DIRECT_URL/u);
   assert.match(factorySource, /\$allModels/u);
-  assert.match(factorySource, /createPartitionVerificationGate\(/u);
+  assert.match(factorySource, /createDatabaseIdentityVerificationGate\(/u);
   assert.doesNotMatch(factorySource, /\?\?=/u);
+
+  const readinessSource = readFileSync(
+    new URL("../lib/deployment/health.server.ts", import.meta.url),
+    "utf8"
+  );
+  assert.match(readinessSource, /requirePostgresqlRuntimeDatabaseIdentity/u);
+  assert.match(readinessSource, /verifyPostgresqlRuntimeConnection/u);
 });
 
 test("generation covers both clients while SQLite stays the default", () => {

@@ -72,21 +72,21 @@ database client is selected unless all of these agree:
   `NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN`.
 
 The PostgreSQL runtime compares its pooled connection with
-`TRIALTAB_POSTGRES_EXPECTED_DATABASE`, `TRIALTAB_POSTGRES_EXPECTED_HOST`, and
-`TRIALTAB_POSTGRES_EXPECTED_ROLE`. The expected host is the direct Neon host;
-the runtime derives and requires its exact `-pooler` counterpart. Those values
-are supplied by the same deployment environment and therefore do **not** prove
-physical isolation by themselves.
+`TRIALTAB_POSTGRES_EXPECTED_DATABASE`, `TRIALTAB_POSTGRES_EXPECTED_HOST`,
+`TRIALTAB_POSTGRES_EXPECTED_ROLE`, and
+`TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID`. The expected host is the direct Neon
+host; the runtime derives and requires its exact `-pooler` counterpart. Those
+values are supplied by the same deployment environment and therefore do **not**
+prove physical isolation by themselves.
 
-A deployed database must also own the custom PostgreSQL setting
-`trialtab.data_partition`, set to exactly `official` or `beta` with an
-operator-authorized `ALTER DATABASE ... SET` action. New connections expose the
-database-owned value through PostgreSQL's persisted `pg_db_role_setting`
-catalog; TrialTab verifies exactly one database-level marker before the
-first Prisma model operation and in readiness. A missing or mismatched marker
-fails closed. This is database configuration, not a Prisma schema migration,
-and must be applied and verified independently on each newly provisioned
-database before application credentials are attached.
+A deployed database must also own one strict JSON identity comment containing
+its exact database name, Neon branch ID, and `official` or `beta` partition.
+TrialTab reads the comment with `shobj_description()` and verifies every field
+before the first Prisma model operation, in readiness, and before guarded
+migrations. A missing, malformed, inherited, or mismatched marker fails closed.
+This is database metadata, not a Prisma schema migration, and must be applied
+and verified independently on each newly provisioned or restored database
+before application credentials are attached.
 
 Official and Beta must use different writable roles as well as different Neon
 branches or databases. The marker prevents an accidentally swapped URL from
@@ -112,8 +112,9 @@ Before either mode is deployed:
 1. Complete local unit, regression, build, and disposable browser validation.
 2. Obtain Claude Code's independent visual/UX and functional/security audit.
 3. Provision separate Official and Beta projects and databases.
-4. Set and read back each database-owned `trialtab.data_partition` marker using
-   its direct operator connection, then reconnect before runtime validation.
+4. Set and read back each database-owned identity comment using its direct
+   operator connection, then reconnect before runtime validation. A restored or
+   cloned branch must receive a new comment with its own branch ID.
 5. Apply the existing PostgreSQL baseline independently to each authorized
    target through the guarded direct-connection migration workflow.
 6. Verify mode/partition fail-closed behavior, host-only cookies, exact-origin

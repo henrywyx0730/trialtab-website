@@ -9,7 +9,12 @@ PostgreSQL concurrency remains a deployment gate. The existing browser harness a
 - Require an explicit database name beginning with `trialtab_concurrency_` and a direct connection that permits at least four concurrent connections.
 - Require a dedicated role whose name also begins with `trialtab_concurrency_`.
 - Require the direct and pooled TLS URLs to resolve to the same Neon endpoint, database, and role. The pooled hostname must be the direct hostname with Neon's `-pooler` suffix.
-- Record the Neon branch ID (`br-...`) and set two database-owned markers before authorizing the harness: `trialtab.test_branch_id=<branch ID>` and `trialtab.data_partition=beta`. The harness reads these from `pg_db_role_setting`; matching environment variables alone are not proof of target identity.
+- Record the Neon branch ID (`br-...`) and set one canonical database-owned
+  identity comment before authorizing the harness. It must contain exactly the
+  current database name, branch ID, and `beta` partition in this form:
+  `{"kind":"trialtab.database.identity","version":1,"databaseName":"<database>","branchId":"<br-id>","dataPartition":"beta"}`.
+  The harness reads it with `shobj_description()`; matching environment
+  variables alone are not proof of target identity.
 - Apply the committed PostgreSQL migration history only after separate operator authorization.
 - Seed uniquely identified fixtures and delete only those exact fixture IDs.
 
@@ -27,6 +32,16 @@ The harness accepts only these process-local variables:
 Never reuse `NEON_POC_*`, staging, production, or ordinary application runtime
 variables for this run. The operator must inspect an empty, newly created target
 and separately authorize migration before these tests may write.
+
+Before setting the comment, confirm `shobj_description()` returns `NULL`. A
+non-null comment on a newly provisioned target is unexpected and requires
+review. Set the comment only with the database owner. Then reconnect and verify
+that the live database name, role, and comment exactly match the authorized
+values. Database comments are visible cluster metadata, so the marker must not
+contain credentials. A Neon child or restored branch may inherit its source
+comment; that marker is invalid until explicitly replaced with the child branch
+ID. Missing, malformed, extra-field, wrong-database, wrong-branch, and
+wrong-partition comments all block migrations, fixture writes, and cleanup.
 
 ## Required races
 
@@ -63,7 +78,9 @@ After every race, query the authoritative rows in a fresh connection and record 
 - Record fixture IDs before the first write and delete only those exact IDs after all invariant checks finish.
 - Expected conflicts and injected rollback are test outcomes; after their invariant checks pass, exact-ID teardown may proceed.
 - If an assertion, timeout, test runner, ownership check, or target-identity check fails, preserve the fixture records as evidence and do not attempt automatic cleanup.
-- Before cleanup, revalidate the database-owned branch and partition markers and verify the exact fixture ownership scope. If either check fails, stop without deleting anything.
+- Before cleanup, revalidate the database-owned identity comment and verify the
+  exact fixture ownership scope. If either check fails, stop without deleting
+  anything.
 - If exact-ID teardown is incomplete, stop and report the residual fixture ID. Do not truncate, reset, or continue with a contaminated target.
 - Remove temporary credentials and local state files after disconnecting. Never print connection URLs or passwords.
 

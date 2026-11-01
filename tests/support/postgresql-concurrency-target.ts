@@ -1,3 +1,9 @@
+import {
+  assertPostgresqlDatabaseIdentityRow,
+  POSTGRESQL_DATABASE_IDENTITY_QUERY,
+  type PostgresqlDatabaseIdentityRow,
+} from "../../lib/database/postgresql-database-identity";
+
 const CONFIGURATION_ERROR =
   "Disposable PostgreSQL concurrency target configuration is invalid.";
 const VERIFICATION_ERROR =
@@ -133,56 +139,31 @@ type TargetVerificationClient = Readonly<{
   $queryRawUnsafe(query: string): Promise<unknown>;
 }>;
 
-type VerificationRow = Readonly<{
-  database_name: string;
-  role_name: string;
-  branch_id: string | null;
-  branch_marker_count: number | bigint;
-  data_partition: string | null;
-  partition_marker_count: number | bigint;
-}>;
-
 export async function verifyPostgresqlConcurrencyTarget(
   database: TargetVerificationClient,
   target: PostgresqlConcurrencyTarget
 ) {
-  let rows: VerificationRow[];
+  let rows: PostgresqlDatabaseIdentityRow[];
   try {
-    rows = (await database.$queryRawUnsafe(`
-      WITH database_settings AS (
-        SELECT unnest(settings.setconfig) AS setting
-        FROM pg_db_role_setting AS settings
-        JOIN pg_database AS databases ON databases.oid = settings.setdatabase
-        WHERE databases.datname = current_database()
-          AND settings.setrole = 0
-      )
-      SELECT
-        current_database()::text AS database_name,
-        current_user::text AS role_name,
-        MAX(substring(setting FROM length('trialtab.test_branch_id=') + 1))
-          FILTER (WHERE setting LIKE 'trialtab.test_branch_id=%') AS branch_id,
-        COUNT(*) FILTER (WHERE setting LIKE 'trialtab.test_branch_id=%')::int
-          AS branch_marker_count,
-        MAX(substring(setting FROM length('trialtab.data_partition=') + 1))
-          FILTER (WHERE setting LIKE 'trialtab.data_partition=%') AS data_partition,
-        COUNT(*) FILTER (WHERE setting LIKE 'trialtab.data_partition=%')::int
-          AS partition_marker_count
-      FROM database_settings
-    `)) as VerificationRow[];
+    rows = (await database.$queryRawUnsafe(
+      POSTGRESQL_DATABASE_IDENTITY_QUERY
+    )) as PostgresqlDatabaseIdentityRow[];
   } catch {
     reject(VERIFICATION_ERROR);
   }
 
-  const row = rows[0];
-  if (
-    rows.length !== 1 ||
-    row?.database_name !== target.databaseName ||
-    row.role_name !== target.role ||
-    row.branch_id !== target.branchId ||
-    Number(row.branch_marker_count) !== 1 ||
-    row.data_partition !== target.dataPartition ||
-    Number(row.partition_marker_count) !== 1
-  ) {
+  try {
+    if (rows.length !== 1) reject(VERIFICATION_ERROR);
+    assertPostgresqlDatabaseIdentityRow(
+      rows[0],
+      {
+        databaseName: target.databaseName,
+        branchId: target.branchId,
+        dataPartition: target.dataPartition,
+      },
+      target.role
+    );
+  } catch {
     reject(VERIFICATION_ERROR);
   }
 }

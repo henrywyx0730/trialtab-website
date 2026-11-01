@@ -1,4 +1,10 @@
 import { hasVercelDeploymentMarkers } from "@/lib/deployment/vercel-runtime.mjs";
+import {
+  assertPostgresqlDatabaseIdentityRow,
+  POSTGRESQL_DATABASE_IDENTITY_QUERY,
+  type PostgresqlDatabaseIdentity,
+  type PostgresqlDatabaseIdentityRow,
+} from "@/lib/database/postgresql-database-identity";
 
 const CONFIGURATION_ERROR = "PostgreSQL runtime configuration is invalid.";
 const UNAVAILABLE_ERROR = "PostgreSQL runtime is unavailable.";
@@ -60,6 +66,7 @@ export function resolvePostgresqlRuntimeConfiguration(
   const sslModes = parsed.searchParams.getAll("sslmode");
   const databaseName = decodeURIComponent(parsed.pathname.slice(1));
   const role = decodeURIComponent(parsed.username);
+  let branchId: string | null = null;
   if (
     !["postgres:", "postgresql:"].includes(parsed.protocol) ||
     !parsed.username ||
@@ -80,82 +87,94 @@ export function resolvePostgresqlRuntimeConfiguration(
     const expectedDatabase = environment.TRIALTAB_POSTGRES_EXPECTED_DATABASE?.trim();
     const expectedRole = environment.TRIALTAB_POSTGRES_EXPECTED_ROLE?.trim();
     const expectedHost = environment.TRIALTAB_POSTGRES_EXPECTED_HOST?.trim();
+    const expectedBranchId =
+      environment.TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID?.trim();
     if (
       !expectedDatabase ||
       !expectedRole ||
       !expectedHost ||
+      !expectedBranchId ||
       expectedDatabase !== environment.TRIALTAB_POSTGRES_EXPECTED_DATABASE ||
       expectedRole !== environment.TRIALTAB_POSTGRES_EXPECTED_ROLE ||
       expectedHost !== environment.TRIALTAB_POSTGRES_EXPECTED_HOST ||
+      expectedBranchId !==
+        environment.TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID ||
+      !/^br-[a-z0-9-]{8,}$/u.test(expectedBranchId) ||
       databaseName !== expectedDatabase ||
       role !== expectedRole ||
       parsed.hostname !== expectedPooledHost(expectedHost)
     ) {
       invalidConfiguration();
     }
+    branchId = expectedBranchId;
   }
 
   return Object.freeze({
     backend: "postgresql" as const,
+    branchId,
     databaseName,
     databaseUrl,
+    role,
   });
+}
+
+export function requirePostgresqlRuntimeDatabaseIdentity(
+  configuration: ReturnType<typeof resolvePostgresqlRuntimeConfiguration>,
+  dataPartition: "official" | "beta"
+): ExpectedRuntimeDatabaseIdentity {
+  if (!configuration.branchId) invalidConfiguration();
+  return {
+    databaseName: configuration.databaseName,
+    branchId: configuration.branchId,
+    dataPartition,
+    role: configuration.role,
+  };
 }
 
 type RuntimeProbe = Readonly<{
   $queryRawUnsafe<T>(query: string): Promise<T>;
 }>;
 
+type ExpectedRuntimeDatabaseIdentity = PostgresqlDatabaseIdentity &
+  Readonly<{ role: string }>;
+
 export async function verifyPostgresqlRuntimeConnection(
   database: RuntimeProbe,
-  expectedDataPartition?: "official" | "beta"
+  expectedIdentity?: ExpectedRuntimeDatabaseIdentity
 ): Promise<void> {
   try {
     const rows = await database.$queryRawUnsafe<
-      Array<{
-        ready: number;
-        data_partition: string | null;
-        marker_count: number;
-      }>
-    >(
-      `SELECT
-         1::int AS ready,
-         MIN(split_part(setting, '=', 2))::text AS data_partition,
-         COUNT(*)::int AS marker_count
-       FROM pg_db_role_setting AS settings
-       CROSS JOIN LATERAL unnest(settings.setconfig) AS setting
-       WHERE settings.setdatabase = (
-         SELECT oid FROM pg_database WHERE datname = current_database()
-       )
-         AND settings.setrole = 0
-         AND split_part(setting, '=', 1) = 'trialtab.data_partition'`
-    );
-    if (rows[0]?.ready !== 1) throw new Error("unexpected readiness result");
-    if (
-      expectedDataPartition !== undefined &&
-      (rows[0]?.marker_count !== 1 ||
-        rows[0]?.data_partition !== expectedDataPartition)
-    ) {
-      invalidConfiguration();
+      PostgresqlDatabaseIdentityRow[]
+    >(POSTGRESQL_DATABASE_IDENTITY_QUERY);
+    const row = rows[0];
+    if (rows.length !== 1 || !row) {
+      throw new Error("unexpected readiness result");
+    }
+    if (expectedIdentity !== undefined) {
+      assertPostgresqlDatabaseIdentityRow(
+        row,
+        expectedIdentity,
+        expectedIdentity.role
+      );
     }
   } catch {
     throw new PostgresqlRuntimeUnavailableError();
   }
 }
 
-// Successful verification is cached for the client's lifetime. A failed
+// Successful identity verification is cached for the client's lifetime. A failed
 // attempt is cleared so the next operation performs one fresh lookup; callers
 // that shared the failed attempt are rejected and never reach the database.
-export function createPartitionVerificationGate(
+export function createDatabaseIdentityVerificationGate(
   database: RuntimeProbe,
-  expectedDataPartition: "official" | "beta"
+  expectedIdentity: ExpectedRuntimeDatabaseIdentity
 ): () => Promise<void> {
   let verification: Promise<void> | null = null;
   return () => {
     if (verification) return verification;
     const attempt = verifyPostgresqlRuntimeConnection(
       database,
-      expectedDataPartition
+      expectedIdentity
     );
     verification = attempt;
     attempt.catch(() => {

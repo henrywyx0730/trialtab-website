@@ -5,6 +5,7 @@ import test from "node:test";
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 
 import { PrismaClient } from "../app/generated/prisma/client";
+import { createPostgresqlDatabaseIdentityComment } from "../lib/database/postgresql-database-identity";
 import { createAdminBootstrapGrantService } from "../lib/identity/admin-bootstrap-lifecycle";
 import {
   AdminBootstrapDatabaseConfigurationError,
@@ -34,6 +35,8 @@ const postgresqlEnvironment = {
   TRIALTAB_POSTGRES_EXPECTED_DATABASE: "neondb",
   TRIALTAB_POSTGRES_EXPECTED_HOST: directHost,
   TRIALTAB_POSTGRES_EXPECTED_ROLE: "neondb_owner",
+  TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "br-staging-12345678",
+  TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION: "beta",
   TRIALTAB_POSTGRES_MIGRATION_CONFIRM: `staging:neondb@${directHost}`,
 };
 
@@ -152,7 +155,9 @@ test("admin bootstrap database selection accepts a matching guarded PostgreSQL t
   );
   assert.deepEqual(configuration, {
     backend: "postgresql",
+    branchId: "br-staging-12345678",
     databaseName: "neondb",
+    dataPartition: "beta",
     environment: "staging",
     host: directHost,
     role: "neondb_owner",
@@ -164,15 +169,23 @@ test("admin bootstrap database selection accepts a matching guarded PostgreSQL t
       async $queryRawUnsafe<T>(query: string) {
         queries.push(query);
         return [
-          { database_name: "neondb", role_name: "neondb_owner" },
+          {
+            database_name: "neondb",
+            role_name: "neondb_owner",
+            identity_marker: createPostgresqlDatabaseIdentityComment({
+              databaseName: "neondb",
+              branchId: "br-staging-12345678",
+              dataPartition: "beta",
+            }),
+          },
         ] as T;
       },
     },
     configuration
   );
-  assert.deepEqual(queries, [
-    "SELECT current_database()::text AS database_name, current_user::text AS role_name",
-  ]);
+  assert.equal(queries.length, 1);
+  assert.match(queries[0] ?? "", /shobj_description/u);
+  assert.doesNotMatch(queries[0] ?? "", /pg_db_role_setting/u);
 });
 
 test("admin bootstrap PostgreSQL selection fails closed for incomplete or mismatched targets", async () => {

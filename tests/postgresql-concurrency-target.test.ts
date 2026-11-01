@@ -6,6 +6,7 @@ import {
   parsePostgresqlConcurrencyTarget,
   verifyPostgresqlConcurrencyTarget,
 } from "./support/postgresql-concurrency-target";
+import { createPostgresqlDatabaseIdentityComment } from "../lib/database/postgresql-database-identity";
 
 const databaseName = "trialtab_concurrency_october";
 const directHost = "ep-trialtab-concurrency.us-east-2.aws.neon.tech";
@@ -99,31 +100,56 @@ test("concurrency targets reject staging, production, old PoC, and ambiguous con
   }
 });
 
-test("live concurrency target verification requires database-owned branch and partition markers", async () => {
+function identityComment(
+  overrides: Partial<{
+    databaseName: string;
+    branchId: string;
+    dataPartition: "official" | "beta";
+  }> = {}
+) {
+  return createPostgresqlDatabaseIdentityComment({
+    databaseName,
+    branchId,
+    dataPartition: "beta",
+    ...overrides,
+  });
+}
+
+test("live concurrency target verification requires one exact database identity comment", async () => {
   const target = parsePostgresqlConcurrencyTarget(authorizedEnvironment());
+  let query = "";
   const verified = {
-    async $queryRawUnsafe() {
+    async $queryRawUnsafe(sql: string) {
+      query = sql;
       return [{
         database_name: databaseName,
         role_name: role,
-        branch_id: branchId,
-        branch_marker_count: 1,
-        data_partition: "beta",
-        partition_marker_count: 1,
+        identity_marker: identityComment(),
       }];
     },
   };
   await assert.doesNotReject(() =>
     verifyPostgresqlConcurrencyTarget(verified, target)
   );
+  assert.match(query, /shobj_description/u);
+  assert.doesNotMatch(query, /pg_db_role_setting/u);
 
   for (const override of [
     { database_name: "neondb" },
     { role_name: "neondb_owner" },
-    { branch_id: "br-other-branch-12345678" },
-    { branch_marker_count: 0 },
-    { data_partition: "official" },
-    { partition_marker_count: 2 },
+    { identity_marker: null },
+    { identity_marker: "not-json" },
+    {
+      identity_marker: identityComment({
+        databaseName: "trialtab_concurrency_inherited",
+      }),
+    },
+    {
+      identity_marker: identityComment({
+        branchId: "br-other-branch-12345678",
+      }),
+    },
+    { identity_marker: identityComment({ dataPartition: "official" }) },
   ]) {
     await assert.rejects(
       verifyPostgresqlConcurrencyTarget(
@@ -132,10 +158,7 @@ test("live concurrency target verification requires database-owned branch and pa
             return [{
               database_name: databaseName,
               role_name: role,
-              branch_id: branchId,
-              branch_marker_count: 1,
-              data_partition: "beta",
-              partition_marker_count: 1,
+              identity_marker: identityComment(),
               ...override,
             }];
           },

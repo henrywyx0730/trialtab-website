@@ -49,6 +49,7 @@ encrypted environment settings, never in Git or build logs.
 | `TRIALTAB_POSTGRES_EXPECTED_DATABASE` | Exact staging database name |
 | `TRIALTAB_POSTGRES_EXPECTED_HOST` | Exact staging direct Neon hostname, without a scheme or port |
 | `TRIALTAB_POSTGRES_EXPECTED_ROLE` | Exact staging database role |
+| `TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID` | Exact staging Neon branch ID (`br-...`) |
 | `NUMT_PUBLIC_APP_ORIGIN` | Exact dedicated Beta HTTPS origin |
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Staging Upstash HTTPS REST origin |
@@ -88,6 +89,7 @@ same Neon database.
 | `TRIALTAB_POSTGRES_EXPECTED_DATABASE` | Exact Official database name |
 | `TRIALTAB_POSTGRES_EXPECTED_HOST` | Exact Official direct Neon hostname, without a scheme or port |
 | `TRIALTAB_POSTGRES_EXPECTED_ROLE` | Exact Official database role |
+| `TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID` | Exact Official Neon branch ID (`br-...`) |
 | `NUMT_PUBLIC_APP_ORIGIN` | Exact `https://trialtab.org` origin |
 | `NUMT_AUTH_TRUSTED_NETWORK_PROVIDER` | Literal `vercel` |
 | `NUMT_AUTH_REDIS_REST_URL` | Production Upstash HTTPS REST origin |
@@ -114,10 +116,10 @@ and webhook secrets. The application rejects a deployed mode whose mode,
 partition, public mode, or exact current origin disagree. The mode selector is
 only a cross-origin link; it does not switch the active database in one process.
 On Vercel, the pooled runtime URL must match the configured expected database,
-direct host, and role. Because those expected values live in the same Vercel
-environment, they are validation rather than independent proof. The database's
-own `trialtab.data_partition` setting supplies the independent binding and is
-checked before model operations and by readiness.
+direct host, role, and branch ID. Because those expected values live in the
+same Vercel environment, they are validation rather than independent proof. A
+strict identity comment owned by the database supplies the independent binding
+and is checked before model operations and by readiness.
 
 `staging.trialtab.org` currently redirects to `trialtab.org`; it is not a usable
 Beta origin while that redirect remains. Do not silently repurpose the hostname
@@ -144,34 +146,41 @@ unavailable and sign-in fails closed.
 The pooled `TRIALTAB_POSTGRES_DATABASE_URL` is the only application runtime
 connection. `TRIALTAB_POSTGRES_DIRECT_URL` must not be configured in Vercel.
 
-## Database-owned partition marker
+## Database-owned identity marker
 
 After creating each empty database and before attaching runtime credentials, an
-authorized operator must set a database-level custom setting through the direct
-connection:
+authorized operator must verify that the database has no existing comment, then
+set one canonical identity comment through the direct connection. The database
+owner may set this metadata without PostgreSQL superuser privileges. Replace
+every placeholder below with the exact authorized values:
 
 ```sql
-ALTER DATABASE <database_name> SET trialtab.data_partition = 'official';
+COMMENT ON DATABASE <database_name> IS
+'{"kind":"trialtab.database.identity","version":1,"databaseName":"<database_name>","branchId":"<br-branch-id>","dataPartition":"official"}';
 ```
 
-Use `beta` for the Beta database. Reconnect, then verify with a read-only query:
+Use `beta` for the Beta database. The comment is public database metadata and
+must never contain credentials or secrets. Reconnect, then verify with a
+read-only query:
 
 ```sql
 SELECT
-  MIN(split_part(setting, '=', 2))::text AS data_partition,
-  COUNT(*)::int AS marker_count
-FROM pg_db_role_setting AS settings
-CROSS JOIN LATERAL unnest(settings.setconfig) AS setting
-WHERE settings.setdatabase = (
-  SELECT oid FROM pg_database WHERE datname = current_database()
-)
-  AND settings.setrole = 0
-  AND split_part(setting, '=', 1) = 'trialtab.data_partition';
+  current_database()::text AS database_name,
+  current_user::text AS role_name,
+  shobj_description(databases.oid, 'pg_database')::text AS identity_marker
+FROM pg_database AS databases
+WHERE databases.datname = current_database();
 ```
 
-The result must exactly match the deployment mode. Do not run these statements
-against an existing live database without a separately reviewed change window
-and recovery checkpoint. This repository task does not execute them.
+TrialTab parses the JSON strictly and requires the database name, branch ID, and
+partition to match independently configured expectations. Missing comments,
+extra or malformed fields, a copied marker from another branch, and wrong-mode
+markers fail closed. Neon branch creation and restore can inherit the source
+database comment; an inherited marker must be replaced with the new branch ID
+before migration credentials or application traffic are attached. Do not run
+these statements against an existing live database without a separately
+reviewed change window and recovery checkpoint. This repository task does not
+execute them.
 
 ## PostgreSQL migrations
 
@@ -179,17 +188,23 @@ PostgreSQL migrations run only through the manually dispatched
 `Deploy PostgreSQL migrations` GitHub Actions workflow. Configure distinct
 GitHub Environments named `staging` and `production`, require reviewer approval,
 and store the direct Neon URL as an environment secret. Store the expected
-database, direct host, role, and exact confirmation value as environment
-variables.
+database, direct host, role, branch ID, data partition, and exact confirmation
+value as environment variables. The branch and partition variable names are
+`TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID` and
+`TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION`.
+The staging workflow accepts only `beta`; the production workflow accepts only
+`official`.
 
 Before Prisma writes, the migration command verifies all of the following:
 
 - the requested environment is exactly staging or production;
 - the URL is a direct TLS Neon URL, not a pooled URL;
-- database, host, and role equal the independently configured expectations;
+- database, host, role, branch ID, and data partition equal the independently
+  configured expectations;
 - the operator confirmation equals `environment:database@host`;
 - the database name is not a TrialTab PoC database;
-- a live query confirms the current database and role.
+- a live query confirms the current database and role and verifies the strict
+  database-owned identity comment before Prisma can write.
 
 Vercel builds and HTTP requests never run migrations. A migration failure stops
 the workflow and does not trigger an application deployment.

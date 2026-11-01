@@ -3,7 +3,8 @@ import { PrismaNeon } from "@prisma/adapter-neon";
 import type { PrismaClient as ApplicationPrismaClient } from "@/app/generated/prisma/client";
 import { PrismaClient as NativePostgresqlPrismaClient } from "@/app/generated/prisma-postgresql/client";
 import {
-  createPartitionVerificationGate,
+  createDatabaseIdentityVerificationGate,
+  requirePostgresqlRuntimeDatabaseIdentity,
   resolvePostgresqlRuntimeConfiguration,
 } from "@/lib/database/postgresql-runtime";
 import { resolveApplicationModeConfiguration } from "@/lib/application-mode";
@@ -27,15 +28,15 @@ export function createPostgresqlPrismaClient(
 
   const expectedPartition =
     resolveApplicationModeConfiguration(environment).dataPartition;
-  const ensurePartition = createPartitionVerificationGate(
+  const ensureIdentity = createDatabaseIdentityVerificationGate(
     nativeClient,
-    expectedPartition
+    requirePostgresqlRuntimeDatabaseIdentity(configuration, expectedPartition)
   );
   const guardedClient = nativeClient.$extends({
     query: {
       $allModels: {
         async $allOperations({ args, query }) {
-          await ensurePartition();
+          await ensureIdentity();
           return query(args);
         },
       },

@@ -45,6 +45,8 @@ const stagingEnvironment = {
   TRIALTAB_POSTGRES_EXPECTED_DATABASE: "neondb",
   TRIALTAB_POSTGRES_EXPECTED_HOST: directHost,
   TRIALTAB_POSTGRES_EXPECTED_ROLE: "neondb_owner",
+  TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "br-staging-12345678",
+  TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION: "beta",
   TRIALTAB_POSTGRES_MIGRATION_CONFIRM: `staging:neondb@${directHost}`,
   TRIALTAB_FIRST_TOURNAMENT_TARGET_CONFIRM: `staging:main:neondb@${directHost}`,
 };
@@ -176,7 +178,9 @@ test("staging PostgreSQL target configuration is exact, branch-bound, and fail c
     {
       backend: "postgresql",
       branch: "main",
+      branchId: "br-staging-12345678",
       databaseName: "neondb",
+      dataPartition: "beta",
       environment: "staging",
       host: directHost,
       role: "neondb_owner",

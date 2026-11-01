@@ -2,23 +2,37 @@ import { spawn } from "node:child_process";
 
 import { PrismaNeon } from "@prisma/adapter-neon";
 import { PrismaClient } from "../../app/generated/prisma-postgresql/client";
+import {
+  assertPostgresqlDatabaseIdentityRow,
+  POSTGRESQL_DATABASE_IDENTITY_QUERY,
+  type PostgresqlDatabaseIdentityRow,
+} from "../../lib/database/postgresql-database-identity";
 
 import { resolvePostgresqlMigrationTarget } from "./migration-target";
 
 async function verifyTarget(database: PrismaClient, target: {
   databaseName: string;
+  branchId: string;
+  dataPartition: "official" | "beta";
   role: string;
 }) {
   const rows = await database.$queryRawUnsafe<
-    Array<{ database_name: string; role_name: string }>
-  >(
-    "SELECT current_database()::text AS database_name, current_user::text AS role_name"
-  );
-  if (
-    rows.length !== 1 ||
-    rows[0]?.database_name !== target.databaseName ||
-    rows[0]?.role_name !== target.role
-  ) {
+    PostgresqlDatabaseIdentityRow[]
+  >(POSTGRESQL_DATABASE_IDENTITY_QUERY);
+  if (rows.length !== 1) {
+    throw new Error("PostgreSQL migration target verification failed.");
+  }
+  try {
+    assertPostgresqlDatabaseIdentityRow(
+      rows[0],
+      {
+        databaseName: target.databaseName,
+        branchId: target.branchId,
+        dataPartition: target.dataPartition,
+      },
+      target.role
+    );
+  } catch {
     throw new Error("PostgreSQL migration target verification failed.");
   }
 }

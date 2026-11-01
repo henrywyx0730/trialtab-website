@@ -30,6 +30,14 @@ export function resolvePostgresqlMigrationTarget(environment: Environment) {
   );
   const expectedHost = required(environment, "TRIALTAB_POSTGRES_EXPECTED_HOST");
   const expectedRole = required(environment, "TRIALTAB_POSTGRES_EXPECTED_ROLE");
+  const expectedBranchId = required(
+    environment,
+    "TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID"
+  );
+  const expectedDataPartition = required(
+    environment,
+    "TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION"
+  );
   const confirmation = required(
     environment,
     "TRIALTAB_POSTGRES_MIGRATION_CONFIRM"
@@ -47,10 +55,14 @@ export function resolvePostgresqlMigrationTarget(environment: Environment) {
   const role = decodeURIComponent(parsed.username);
   const firstHostLabel = parsed.hostname.split(".")[0] ?? "";
   const sslModes = parsed.searchParams.getAll("sslmode");
+  const requiredDataPartition =
+    deploymentEnvironment === "production" ? "official" : "beta";
   if (
     !ENVIRONMENTS.has(deploymentEnvironment) ||
     !IDENTIFIER_PATTERN.test(expectedDatabase) ||
     !IDENTIFIER_PATTERN.test(expectedRole) ||
+    !/^br-[a-z0-9-]{8,}$/u.test(expectedBranchId) ||
+    expectedDataPartition !== requiredDataPartition ||
     /^trialtab_poc(?:_|$)/i.test(databaseName) ||
     !["postgres:", "postgresql:"].includes(parsed.protocol) ||
     !parsed.password ||
@@ -72,6 +84,8 @@ export function resolvePostgresqlMigrationTarget(environment: Environment) {
   return Object.freeze({
     databaseName,
     databaseUrl,
+    branchId: expectedBranchId,
+    dataPartition: expectedDataPartition as "official" | "beta",
     environment: deploymentEnvironment as "staging" | "production",
     host: parsed.hostname,
     role,

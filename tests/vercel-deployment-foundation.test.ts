@@ -37,6 +37,8 @@ function migrationEnvironment(
     TRIALTAB_POSTGRES_EXPECTED_HOST:
       "ep-example.us-east-2.aws.neon.tech",
     TRIALTAB_POSTGRES_EXPECTED_ROLE: "trialtab_staging",
+    TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "br-staging-12345678",
+    TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION: "beta",
     TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT: "staging",
     TRIALTAB_POSTGRES_MIGRATION_CONFIRM:
       "staging:trialtab_staging@ep-example.us-east-2.aws.neon.tech",
@@ -50,12 +52,17 @@ test("PostgreSQL migration targets require an exact authorized direct Neon datab
   assert.equal(target.databaseName, "trialtab_staging");
   assert.equal(target.role, "trialtab_staging");
   assert.equal(target.host, "ep-example.us-east-2.aws.neon.tech");
+  assert.equal(target.branchId, "br-staging-12345678");
+  assert.equal(target.dataPartition, "beta");
 
   for (const overrides of [
     { TRIALTAB_POSTGRES_MIGRATION_CONFIRM: undefined },
     { TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_production" },
     { TRIALTAB_POSTGRES_EXPECTED_ROLE: "another_role" },
     { TRIALTAB_POSTGRES_EXPECTED_HOST: "ep-other.neon.tech" },
+    { TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "main" },
+    { TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION: "staging" },
+    { TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION: "official" },
     {
       TRIALTAB_POSTGRES_DIRECT_URL:
         "postgresql://trialtab_staging:test-only@ep-example-pooler.us-east-2.aws.neon.tech/trialtab_staging?sslmode=require",
@@ -101,6 +108,8 @@ test("PostgreSQL deployment migration is manual and environment-gated", () => {
   assert.match(workflow, /workflow_dispatch:/);
   assert.match(workflow, /environment: \$\{\{ inputs\.environment \}\}/);
   assert.match(workflow, /TRIALTAB_POSTGRES_DIRECT_URL/);
+  assert.match(workflow, /TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID/u);
+  assert.match(workflow, /TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION/u);
   assert.match(workflow, /db:migrate:postgresql/);
   assert.doesNotMatch(workflow, /pull_request:|push:/);
 });
@@ -110,11 +119,18 @@ test("PostgreSQL migration identity checks cast native name values to text", () 
     "scripts/postgresql/migrate-deploy.ts",
     "utf8"
   );
+  const identity = readFileSync(
+    "lib/database/postgresql-database-identity.ts",
+    "utf8"
+  );
 
-  assert.match(runner, /current_database\(\)::text AS database_name/);
-  assert.match(runner, /current_user::text AS role_name/);
-  assert.doesNotMatch(runner, /current_database\(\) AS database_name/);
-  assert.doesNotMatch(runner, /current_user AS role_name/);
+  assert.match(runner, /POSTGRESQL_DATABASE_IDENTITY_QUERY/u);
+  assert.match(runner, /assertPostgresqlDatabaseIdentityRow/u);
+  assert.match(identity, /current_database\(\)::text AS database_name/u);
+  assert.match(identity, /current_user::text AS role_name/u);
+  assert.match(identity, /shobj_description/u);
+  assert.doesNotMatch(identity, /current_database\(\) AS database_name/u);
+  assert.doesNotMatch(identity, /current_user AS role_name/u);
 });
 
 test("Vercel staging and production manifests remain isolated", () => {

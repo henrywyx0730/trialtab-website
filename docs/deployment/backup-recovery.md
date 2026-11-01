@@ -90,3 +90,30 @@ During tournament rounds, favor preserving the current consistent database over 
 ## Validation status
 
 Repository tests use disposable SQLite databases and may exercise a local Litestream file replica. They do not prove Cloudflare R2 credentials, Railway volume behavior, object lifecycle rules, or recovery time. Before invited staging, execute this runbook against staging-only R2 and a disposable Railway volume, then record the verified RPO/RTO and restoration evidence.
+
+## Vercel and Neon recovery identity
+
+The sections above describe the dormant Railway/SQLite design. The active
+Vercel deployment path restores PostgreSQL through Neon into a replacement
+branch and never attaches the application to an unverified restore.
+
+A Neon branch or restore can inherit the source database comment. That inherited
+identity is evidence of the source, not authorization for the replacement. Keep
+application and migration credentials detached while the operator:
+
+1. records the replacement branch ID, database name, owner role, and intended
+   Official or Beta partition;
+2. verifies the recovered data, migration history, Ballot revisions, and
+   representative scoring results through a direct operator connection;
+3. replaces the database comment with the canonical TrialTab identity JSON
+   containing the replacement database name and branch ID;
+4. reconnects and reads the comment with `shobj_description()`, confirming the
+   current database and role at the same time; and
+5. updates the deployment's expected branch ID and connection only after the
+   complete marker passes the repository's guarded verification.
+
+Missing, malformed, source-branch, wrong-database, and wrong-partition comments
+block migration, readiness, and model writes. Never put credentials, recovery
+timestamps, or incident details in the comment because PostgreSQL object
+comments are readable metadata. Retain those details in the external incident
+record instead.

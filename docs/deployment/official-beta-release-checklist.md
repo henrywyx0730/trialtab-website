@@ -14,36 +14,40 @@ the cloud resources below are physically separate.
       its own production domain. Do not use Preview deployments for Official.
 - [ ] **Operator.** Create a dedicated Neon database (or branch) and a
       dedicated least-privilege writable role used only by Official.
-- [ ] **Operator.** Using the direct operator connection, run
-      `ALTER DATABASE <official_db> SET trialtab.data_partition = 'official';`
-      reconnect, and read the marker back as documented in `vercel.md`.
+- [ ] **Operator.** Using the direct operator connection, set the canonical
+      database identity comment with the exact Official database name, Neon
+      branch ID, and `official` partition; reconnect and read it back as
+      documented in `vercel.md`.
 - [ ] **Operator.** Apply the committed PostgreSQL baseline through the
       guarded migration workflow. Never point that workflow at Beta.
 - [ ] **Operator.** Configure every variable in the production table of
-      `vercel.md`, including `TRIALTAB_POSTGRES_EXPECTED_DATABASE`, `_HOST`, and
-      `_ROLE`, and a rate-limit namespace ending in `:official`.
+      `vercel.md`, including `TRIALTAB_POSTGRES_EXPECTED_DATABASE`, `_HOST`,
+      `_ROLE`, and `_BRANCH_ID`, and a rate-limit namespace ending in
+      `:official`.
 - [ ] **Operator.** Use an Official-only Upstash database or namespace, an
       Official-only Resend sender, webhook, and secret, and Official-only CSRF,
       OTP, and activation keyrings.
 - [ ] Deploy, then confirm `/api/health/ready` returns ready. A wrong or missing
-      partition marker, mode, origin, build/runtime mode mismatch, or namespace
-      suffix must make readiness or sign-in fail.
+      database identity marker, mode, origin, build/runtime mode mismatch, or
+      namespace suffix must make readiness or sign-in fail.
 
 ## 2. Beta hosting and database
 
 - [ ] **Operator.** Repeat section 1 with a separate Vercel project, domain,
       Neon database or branch, role, marker value `'beta'`, Upstash namespace
       ending in `:beta`, Resend configuration, and keyrings.
+- [ ] Set a new Beta identity comment using the Beta database name, its exact
+      branch ID, and `beta`. Never accept an inherited source-branch comment.
 - [ ] Confirm that no value is shared between projects, especially database
       URLs, keyrings, webhook secrets, `NUMT_PUBLIC_APP_ORIGIN`, and the
       rate-limit namespace.
 - [ ] Sign in to each origin separately and confirm the other origin still
       requires its own sign-in. Session cookies are host-only (`__Host-` prefix)
       and cannot cross origins.
-- [ ] Negative test, using only a disposable Neon branch: set its marker to the
-      wrong mode, point a disposable deployment of that same environment at it,
-      and confirm readiness fails. Never copy Official credentials into the
-      Beta project, even temporarily.
+- [ ] Negative test, using only a disposable Neon branch: set an identity
+      comment with the wrong mode or source branch ID, point a disposable
+      deployment of that same environment at it, and confirm readiness fails.
+      Never copy Official credentials into the Beta project, even temporarily.
 
 ## 3. Caldecott's Judge invitation (Official)
 
@@ -128,8 +132,8 @@ address `caldecottyuan@gmail.com`.
   application is failing closed. Restore the previous variable values and
   redeploy; do not bypass the checks.
 - **Database incident.** Follow `docs/deployment/backup-recovery.md`. Restore
-  into a new branch first, verify its partition marker, and only then
-  reattach.
+  into a new branch first, replace any inherited identity comment with the new
+  branch ID, verify the complete marker, and only then reattach.
 - **Judge access problem.** Revoke or restore access from Judges. For a Judge
   who cannot submit online, follow
   `docs/operations/revoked-judge-paper-ballot-contingency.md`.

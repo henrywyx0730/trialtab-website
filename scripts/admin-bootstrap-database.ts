@@ -2,6 +2,11 @@ import { basename, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveApplicationDatabaseBackend } from "../lib/database/application-prisma";
+import {
+  assertPostgresqlDatabaseIdentityRow,
+  POSTGRESQL_DATABASE_IDENTITY_QUERY,
+  type PostgresqlDatabaseIdentityRow,
+} from "../lib/database/postgresql-database-identity";
 import { resolvePostgresqlRuntimeConfiguration } from "../lib/database/postgresql-runtime";
 import { resolvePostgresqlMigrationTarget } from "./postgresql/migration-target";
 
@@ -13,7 +18,9 @@ export type AdminBootstrapDatabaseConfiguration =
   | Readonly<{ backend: "sqlite" }>
   | Readonly<{
       backend: "postgresql";
+      branchId: string;
       databaseName: string;
+      dataPartition: "official" | "beta";
       environment: "staging" | "production";
       host: string;
       role: string;
@@ -93,7 +100,9 @@ function resolvePostgresqlConfiguration(
 
     return Object.freeze({
       backend: "postgresql" as const,
+      branchId: target.branchId,
       databaseName: target.databaseName,
+      dataPartition: target.dataPartition,
       environment: target.environment,
       host: target.host,
       role: target.role,
@@ -132,18 +141,21 @@ export async function verifyAdminBootstrapDatabaseIdentity(
   if (configuration.backend === "sqlite") return;
 
   try {
-    const rows = await database.$queryRawUnsafe<
-      Array<{ database_name: string; role_name: string }>
-    >(
-      "SELECT current_database()::text AS database_name, current_user::text AS role_name"
+    const rows = await database.$queryRawUnsafe<PostgresqlDatabaseIdentityRow[]>(
+      POSTGRESQL_DATABASE_IDENTITY_QUERY
     );
-    if (
-      rows.length !== 1 ||
-      rows[0]?.database_name !== configuration.databaseName ||
-      rows[0]?.role_name !== configuration.role
-    ) {
+    if (rows.length !== 1) {
       configurationError();
     }
+    assertPostgresqlDatabaseIdentityRow(
+      rows[0],
+      {
+        databaseName: configuration.databaseName,
+        branchId: configuration.branchId,
+        dataPartition: configuration.dataPartition,
+      },
+      configuration.role
+    );
   } catch (error) {
     if (error instanceof AdminBootstrapDatabaseConfigurationError) throw error;
     configurationError();
