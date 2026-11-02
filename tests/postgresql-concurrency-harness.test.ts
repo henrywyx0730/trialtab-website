@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  assertPostgresqlConcurrencyCatalogCounts,
   assertOwnedFixtureIds,
   createPostgresqlConcurrencyRunScope,
   createTransactionBarrierDatabase,
@@ -9,9 +10,53 @@ import {
   databaseErrorCode,
   DeterministicBarrier,
   ownedFixtureId,
+  POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
   runEvidencePreservingScenario,
 } from "./support/postgresql-concurrency-harness";
+
+test("catalog verification separates application and Prisma migration indexes", () => {
+  assert.match(
+    POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
+    /"tablename" <> '_prisma_migrations'/u
+  );
+  assert.match(
+    POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
+    /"tablename" = '_prisma_migrations'/u
+  );
+  const valid = {
+    enum_count: BigInt(17),
+    application_index_count: BigInt(51),
+    migration_index_count: BigInt(1),
+    foreign_key_count: BigInt(30),
+    check_count: BigInt(38),
+  };
+  assert.doesNotThrow(() => assertPostgresqlConcurrencyCatalogCounts(valid));
+  assert.throws(
+    () =>
+      assertPostgresqlConcurrencyCatalogCounts({
+        ...valid,
+        application_index_count: BigInt(52),
+      }),
+    /catalog is invalid/u
+  );
+  assert.throws(
+    () =>
+      assertPostgresqlConcurrencyCatalogCounts({
+        ...valid,
+        migration_index_count: BigInt(0),
+      }),
+    /catalog is invalid/u
+  );
+  assert.throws(
+    () =>
+      assertPostgresqlConcurrencyCatalogCounts({
+        ...valid,
+        migration_index_count: BigInt(2),
+      }),
+    /catalog is invalid/u
+  );
+});
 
 test("the PostgreSQL concurrency matrix defines all ten required races", () => {
   assert.deepEqual(

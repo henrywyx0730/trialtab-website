@@ -22,6 +22,7 @@ import type {
 import { createInvitationDeliveryTrackingService } from "../lib/identity/invitation-delivery-tracking";
 import { createInvitationSendingService } from "../lib/identity/invitation-sending";
 import {
+  assertPostgresqlConcurrencyCatalogCounts,
   assertOwnedFixtureIds,
   createPostgresqlConcurrencyRunScope,
   createTransactionBarrierDatabase,
@@ -29,8 +30,10 @@ import {
   databaseErrorCode,
   DeterministicBarrier,
   ownedFixtureId,
+  POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
   runEvidencePreservingScenario,
+  type PostgresqlConcurrencyCatalogCounts,
   type TransactionDiagnostic,
 } from "./support/postgresql-concurrency-harness";
 import {
@@ -293,40 +296,10 @@ async function verifyBaseline(database: ApplicationPrismaClient, target: Postgre
     tables.map(({ table_name }) => table_name),
     [...appTables, "_prisma_migrations"].sort()
   );
-  const catalog = await database.$queryRaw<
-    Array<{
-      enum_count: bigint;
-      index_count: bigint;
-      foreign_key_count: bigint;
-      check_count: bigint;
-    }>
-  >`
-    SELECT
-      (SELECT COUNT(*)::bigint
-       FROM "pg_catalog"."pg_type" AS "type"
-       JOIN "pg_catalog"."pg_namespace" AS "namespace"
-         ON "namespace"."oid" = "type"."typnamespace"
-       WHERE "namespace"."nspname" = 'public' AND "type"."typtype" = 'e') AS "enum_count",
-      (SELECT COUNT(*)::bigint
-       FROM "pg_catalog"."pg_indexes"
-       WHERE "schemaname" = 'public') AS "index_count",
-      (SELECT COUNT(*)::bigint
-       FROM "pg_catalog"."pg_constraint" AS "constraint"
-       JOIN "pg_catalog"."pg_namespace" AS "namespace"
-         ON "namespace"."oid" = "constraint"."connamespace"
-       WHERE "namespace"."nspname" = 'public' AND "constraint"."contype" = 'f') AS "foreign_key_count",
-      (SELECT COUNT(*)::bigint
-       FROM "pg_catalog"."pg_constraint" AS "constraint"
-       JOIN "pg_catalog"."pg_namespace" AS "namespace"
-         ON "namespace"."oid" = "constraint"."connamespace"
-       WHERE "namespace"."nspname" = 'public' AND "constraint"."contype" = 'c') AS "check_count"
-  `;
-  assert.deepEqual(catalog[0], {
-    enum_count: BigInt(17),
-    index_count: BigInt(51),
-    foreign_key_count: BigInt(30),
-    check_count: BigInt(38),
-  });
+  const catalog = await database.$queryRawUnsafe<
+    PostgresqlConcurrencyCatalogCounts[]
+  >(POSTGRESQL_CONCURRENCY_CATALOG_QUERY);
+  assertPostgresqlConcurrencyCatalogCounts(catalog[0]);
 }
 
 async function seedFixture(database: ApplicationPrismaClient, fixture: Fixture) {

@@ -164,6 +164,56 @@ export const POSTGRESQL_CONCURRENCY_SCENARIOS: readonly ScenarioDefinition[] = [
   },
 ] as const;
 
+export type PostgresqlConcurrencyCatalogCounts = Readonly<{
+  enum_count: bigint;
+  application_index_count: bigint;
+  migration_index_count: bigint;
+  foreign_key_count: bigint;
+  check_count: bigint;
+}>;
+
+export const POSTGRESQL_CONCURRENCY_CATALOG_QUERY = `
+  SELECT
+    (SELECT COUNT(*)::bigint
+     FROM "pg_catalog"."pg_type" AS "type"
+     JOIN "pg_catalog"."pg_namespace" AS "namespace"
+       ON "namespace"."oid" = "type"."typnamespace"
+     WHERE "namespace"."nspname" = 'public' AND "type"."typtype" = 'e') AS "enum_count",
+    (SELECT COUNT(*)::bigint
+     FROM "pg_catalog"."pg_indexes"
+     WHERE "schemaname" = 'public'
+       AND "tablename" <> '_prisma_migrations') AS "application_index_count",
+    (SELECT COUNT(*)::bigint
+     FROM "pg_catalog"."pg_indexes"
+     WHERE "schemaname" = 'public'
+       AND "tablename" = '_prisma_migrations') AS "migration_index_count",
+    (SELECT COUNT(*)::bigint
+     FROM "pg_catalog"."pg_constraint" AS "constraint"
+     JOIN "pg_catalog"."pg_namespace" AS "namespace"
+       ON "namespace"."oid" = "constraint"."connamespace"
+     WHERE "namespace"."nspname" = 'public' AND "constraint"."contype" = 'f') AS "foreign_key_count",
+    (SELECT COUNT(*)::bigint
+     FROM "pg_catalog"."pg_constraint" AS "constraint"
+     JOIN "pg_catalog"."pg_namespace" AS "namespace"
+       ON "namespace"."oid" = "constraint"."connamespace"
+     WHERE "namespace"."nspname" = 'public' AND "constraint"."contype" = 'c') AS "check_count"
+`;
+
+export function assertPostgresqlConcurrencyCatalogCounts(
+  counts: PostgresqlConcurrencyCatalogCounts | undefined
+) {
+  if (
+    !counts ||
+    counts.enum_count !== BigInt(17) ||
+    counts.application_index_count !== BigInt(51) ||
+    counts.migration_index_count !== BigInt(1) ||
+    counts.foreign_key_count !== BigInt(30) ||
+    counts.check_count !== BigInt(38)
+  ) {
+    throw new Error("Disposable PostgreSQL concurrency catalog is invalid.");
+  }
+}
+
 export class DeterministicBarrier {
   readonly participants: number;
   readonly timeoutMs: number;
