@@ -1,0 +1,235 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  assertOwnedFixtureIds,
+  createPostgresqlConcurrencyRunScope,
+  createTransactionBarrierDatabase,
+  createTransactionDiagnostic,
+  databaseErrorCode,
+  DeterministicBarrier,
+  ownedFixtureId,
+  POSTGRESQL_CONCURRENCY_SCENARIOS,
+  runEvidencePreservingScenario,
+} from "./support/postgresql-concurrency-harness";
+
+test("the PostgreSQL concurrency matrix defines all ten required races", () => {
+  assert.deepEqual(
+    POSTGRESQL_CONCURRENCY_SCENARIOS.map(({ number }) => number),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+  );
+  assert.equal(
+    new Set(POSTGRESQL_CONCURRENCY_SCENARIOS.map(({ slug }) => slug)).size,
+    10
+  );
+  for (const scenario of POSTGRESQL_CONCURRENCY_SCENARIOS) {
+    for (const value of [
+      scenario.initialState,
+      scenario.operations,
+      scenario.synchronizationPoint,
+      scenario.permittedOutcomes,
+      scenario.forbiddenStates,
+      scenario.finalInvariants,
+      scenario.retryExpectation,
+      scenario.cleanupOwnership,
+    ]) {
+      assert.ok(
+        value.length > 20,
+        `${scenario.slug} must document its executable contract`
+      );
+    }
+  }
+});
+
+test("deterministic barriers release only after unique participants arrive", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  let firstReleased = false;
+  const first = barrier.wait("first").then(() => {
+    firstReleased = true;
+  });
+  await Promise.resolve();
+  assert.equal(firstReleased, false);
+  await Promise.all([first, barrier.wait("second")]);
+  assert.equal(firstReleased, true);
+  await barrier.wait("retry-after-release");
+});
+
+test("deterministic barriers reject duplicate participants and bounded timeouts", async () => {
+  const duplicate = new DeterministicBarrier(2, 1_000);
+  const first = duplicate.wait("same");
+  await assert.rejects(duplicate.wait("same"), /participant is invalid/u);
+  await assert.rejects(first, /participant is invalid/u);
+
+  const timeout = new DeterministicBarrier(2, 20);
+  await assert.rejects(timeout.wait("only"), /timed out/u);
+});
+
+test("the transaction wrapper pauses before first write and records isolation and codes", async () => {
+  const events: string[] = [];
+  const barrier = new DeterministicBarrier(2, 1_000);
+  type RecordTransaction = {
+    record: {
+      findUnique(): Promise<null>;
+      create(): Promise<{ id: string }>;
+    };
+  };
+  const makeDatabase = (label: string, code?: string) => ({
+    async $transaction(
+      operation: (transaction: RecordTransaction) => Promise<unknown>,
+      options?: { isolationLevel?: string }
+    ) {
+      events.push(`${label}:transaction:${options?.isolationLevel}`);
+      return operation({
+        record: {
+          async findUnique() {
+            events.push(`${label}:read`);
+            return null;
+          },
+          async create() {
+            events.push(`${label}:write`);
+            if (code) throw Object.assign(new Error("sanitized"), { code });
+            return { id: label };
+          },
+        },
+      });
+    },
+  });
+  const diagnostics = [
+    createTransactionDiagnostic("a"),
+    createTransactionDiagnostic("b"),
+  ];
+  const databases = [
+    createTransactionBarrierDatabase({
+      database: makeDatabase("a"),
+      barrier,
+      label: "a",
+      diagnostic: diagnostics[0],
+    }),
+    createTransactionBarrierDatabase({
+      database: makeDatabase("b", "P2034"),
+      barrier,
+      label: "b",
+      diagnostic: diagnostics[1],
+    }),
+  ];
+  const results = await Promise.allSettled(
+    databases.map((database) =>
+      database.$transaction(
+        async (transaction) => {
+          await transaction.record.findUnique();
+          return transaction.record.create();
+        },
+        { isolationLevel: "Serializable" }
+      )
+    )
+  );
+  assert.deepEqual(
+    results.map(({ status }) => status).sort(),
+    ["fulfilled", "rejected"]
+  );
+  assert.deepEqual(diagnostics[0].isolationLevels, ["Serializable"]);
+  assert.deepEqual(diagnostics[1].errorCodes, ["P2034"]);
+  assert.ok(events.indexOf("a:read") < events.indexOf("a:write"));
+  assert.ok(events.indexOf("b:read") < events.indexOf("b:write"));
+});
+
+test("the transaction wrapper can synchronize after an authoritative read", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  const events: string[] = [];
+  type ReadTransaction = {
+    judge: { findUnique(): Promise<{ id: string }> };
+    membership: { deleteMany(): Promise<{ count: number }> };
+  };
+  const run = (label: string) => {
+    const diagnostic = createTransactionDiagnostic(label);
+    const database = createTransactionBarrierDatabase({
+      database: {
+        async $transaction(operation: (transaction: ReadTransaction) => Promise<unknown>) {
+          return operation({
+            judge: {
+              async findUnique() {
+                events.push(`${label}:read`);
+                return { id: label };
+              },
+            },
+            membership: {
+              async deleteMany() {
+                events.push(`${label}:write`);
+                return { count: 1 };
+              },
+            },
+          });
+        },
+      },
+      barrier,
+      label,
+      diagnostic,
+      synchronizationPoint: {
+        kind: "delegate-operation",
+        delegate: "judge",
+        operation: "findUnique",
+        phase: "after",
+      },
+    });
+    return database.$transaction(async (transaction) => {
+      await transaction.judge.findUnique();
+      return transaction.membership.deleteMany();
+    });
+  };
+
+  await Promise.all([run("first"), run("second")]);
+  assert.ok(events.indexOf("first:read") < events.indexOf("first:write"));
+  assert.ok(events.indexOf("second:read") < events.indexOf("second:write"));
+});
+
+test("database errors are sanitized through nested Prisma and SQLSTATE causes", () => {
+  assert.equal(databaseErrorCode({ code: "P2034" }), "P2034");
+  assert.equal(databaseErrorCode({ cause: { sqlState: "40001" } }), "40001");
+  assert.equal(databaseErrorCode(new Error("credential-bearing text")), null);
+});
+
+test("run-scoped cleanup rejects foreign IDs and preserves evidence after failure", async () => {
+  const scope = createPostgresqlConcurrencyRunScope("cleanup");
+  const owned = ownedFixtureId(scope, "judge");
+  assert.doesNotThrow(() => assertOwnedFixtureIds(scope, [owned]));
+  assert.throws(
+    () => assertOwnedFixtureIds(scope, [owned, "foreign-row"]),
+    /unowned ID/u
+  );
+
+  let cleanupCalls = 0;
+  let preserved: string | null = null;
+  await assert.rejects(
+    runEvidencePreservingScenario({
+      scope,
+      execute: async () => {
+        throw new Error("assertion failure");
+      },
+      cleanup: async () => {
+        cleanupCalls += 1;
+      },
+      onPreserved(value) {
+        preserved = value;
+      },
+    }),
+    /assertion failure/u
+  );
+  assert.equal(cleanupCalls, 0);
+  assert.equal(preserved, scope);
+});
+
+test("successful evidence-preserving scenarios clean only after assertions finish", async () => {
+  const order: string[] = [];
+  const result = await runEvidencePreservingScenario({
+    scope: createPostgresqlConcurrencyRunScope("success"),
+    execute: async () => {
+      order.push("assertions");
+      return 42;
+    },
+    cleanup: async () => {
+      order.push("cleanup");
+    },
+  });
+  assert.equal(result, 42);
+  assert.deepEqual(order, ["assertions", "cleanup"]);
+});

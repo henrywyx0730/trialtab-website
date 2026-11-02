@@ -8,7 +8,7 @@ PostgreSQL concurrency remains a deployment gate. The existing browser harness a
 - Reject staging, production, prior PoC, and non-test URLs before any migration or write.
 - Require an explicit database name beginning with `trialtab_concurrency_` and a direct connection that permits at least four concurrent connections.
 - Require a dedicated role whose name also begins with `trialtab_concurrency_`.
-- Require the direct and pooled TLS URLs to resolve to the same Neon endpoint, database, and role. The pooled hostname must be the direct hostname with Neon's `-pooler` suffix.
+- Require the direct and pooled TLS URLs to resolve to the same Neon endpoint, database, and role. Both URLs must specify exactly `sslmode=require` and `channel_binding=require`. The pooled hostname must be the direct hostname with Neon's `-pooler` suffix.
 - Record the Neon branch ID (`br-...`) and set one canonical database-owned
   identity comment before authorizing the harness. It must contain exactly the
   current database name, branch ID, and `beta` partition in this form:
@@ -32,6 +32,27 @@ The harness accepts only these process-local variables:
 Never reuse `NEON_POC_*`, staging, production, or ordinary application runtime
 variables for this run. The operator must inspect an empty, newly created target
 and separately authorize migration before these tests may write.
+
+The executable suite is `tests/postgresql-concurrency-races.test.ts`. Run it by
+itself under the supported Node version after all eight variables above are
+present in the same process:
+
+```sh
+node --import tsx --test --test-concurrency=1 tests/postgresql-concurrency-races.test.ts
+```
+
+Do not supply the remote authorization variables to the repository-wide Node or
+browser suites. The concurrency file performs separate direct and pooled target
+probes before its ten independently named races. If either probe, the database
+marker, the baseline migration, or initial table emptiness is invalid, no race
+fixture may be written.
+
+Each named race first runs with its documented two-party synchronization
+barrier, then repeats with independent connections and no cross-operation
+barrier. Supplying only some authorization variables is an error, not a skipped
+remote run. The baseline gate also verifies the committed migration checksum
+and the expected table, enum, index, foreign-key, and CHECK-constraint catalog
+counts before the first fixture write.
 
 Before setting the comment, confirm `shobj_description()` returns `NULL`. A
 non-null comment on a newly provisioned target is unexpected and requires
@@ -83,6 +104,14 @@ After every race, query the authoritative rows in a fresh connection and record 
   anything.
 - If exact-ID teardown is incomplete, stop and report the residual fixture ID. Do not truncate, reset, or continue with a contaminated target.
 - Remove temporary credentials and local state files after disconnecting. Never print connection URLs or passwords.
+
+The executable harness uses one unique `pgc-...` ownership scope per race. It
+revalidates the database-owned identity marker before teardown, discovers
+generated child IDs only through the exact owned Tournament, Pairings, and
+identities, and deletes those exact IDs in restrictive foreign-key order. A
+failed race sets an evidence-retention gate so later races do not run against a
+contaminated target. It never truncates tables, drops schemas, cascades cleanup,
+or resets migration history.
 
 Acceptance is based on preserved invariants, not universal request success: no occupied-position duplicates, no same-round double-booking, no active assignment without live Judge membership, no duplicate membership or invitation authority, complete rollback after serialization failure, intact Ballot ownership and revisions, and sanitized operation-specific conflict responses.
 

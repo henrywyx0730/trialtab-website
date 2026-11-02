@@ -11,6 +11,17 @@ const VERIFICATION_ERROR =
 
 type Environment = Readonly<Record<string, string | undefined>>;
 
+export const POSTGRESQL_CONCURRENCY_AUTHORIZATION_VARIABLES = [
+  "TRIALTAB_CONCURRENCY_DATABASE_URL",
+  "TRIALTAB_CONCURRENCY_DIRECT_URL",
+  "TRIALTAB_CONCURRENCY_EXPECTED_DATABASE",
+  "TRIALTAB_CONCURRENCY_EXPECTED_DIRECT_HOST",
+  "TRIALTAB_CONCURRENCY_EXPECTED_ROLE",
+  "TRIALTAB_CONCURRENCY_EXPECTED_BRANCH_ID",
+  "TRIALTAB_CONCURRENCY_EXPECTED_DATA_PARTITION",
+  "TRIALTAB_CONCURRENCY_CONFIRM_WRITES",
+] as const;
+
 export type PostgresqlConcurrencyTarget = Readonly<{
   runtimeUrl: string;
   directUrl: string;
@@ -38,6 +49,17 @@ function required(environment: Environment, name: string) {
   return value;
 }
 
+export function isPostgresqlConcurrencyRunEnabled(environment: Environment) {
+  const configured = POSTGRESQL_CONCURRENCY_AUTHORIZATION_VARIABLES.filter(
+    (name) => Boolean(environment[name]?.trim())
+  ).length;
+  if (configured === 0) return false;
+  if (configured !== POSTGRESQL_CONCURRENCY_AUTHORIZATION_VARIABLES.length) {
+    reject();
+  }
+  return true;
+}
+
 function parseUrl(value: string) {
   let parsed: URL;
   try {
@@ -53,6 +75,9 @@ function parseUrl(value: string) {
     !["", "5432"].includes(parsed.port) ||
     parsed.searchParams.getAll("sslmode").length !== 1 ||
     parsed.searchParams.get("sslmode") !== "require" ||
+    parsed.searchParams.getAll("channel_binding").length !== 1 ||
+    parsed.searchParams.get("channel_binding") !== "require" ||
+    parsed.searchParams.size !== 2 ||
     parsed.searchParams.has("options")
   ) {
     reject();

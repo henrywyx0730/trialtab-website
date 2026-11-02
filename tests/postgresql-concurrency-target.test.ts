@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  isPostgresqlConcurrencyRunEnabled,
   PostgresqlConcurrencyTargetError,
   parsePostgresqlConcurrencyTarget,
   verifyPostgresqlConcurrencyTarget,
@@ -14,9 +15,9 @@ const pooledHost = "ep-trialtab-concurrency-pooler.us-east-2.aws.neon.tech";
 const role = "trialtab_concurrency_runner";
 const branchId = "br-trialtab-concurrency-12345678";
 const runtimeUrl =
-  `postgresql://${role}:runtime-secret@${pooledHost}/${databaseName}?sslmode=require`;
+  `postgresql://${role}:runtime-secret@${pooledHost}/${databaseName}?sslmode=require&channel_binding=require`;
 const directUrl =
-  `postgresql://${role}:direct-secret@${directHost}/${databaseName}?sslmode=require`;
+  `postgresql://${role}:direct-secret@${directHost}/${databaseName}?sslmode=require&channel_binding=require`;
 
 function authorizedEnvironment() {
   return {
@@ -42,6 +43,21 @@ test("concurrency targets require exact pooled, direct, role, branch, and partit
     role,
     runtimeUrl,
   });
+});
+
+test("concurrency execution is disabled only when every authorization variable is absent", () => {
+  assert.equal(isPostgresqlConcurrencyRunEnabled({}), false);
+  assert.equal(
+    isPostgresqlConcurrencyRunEnabled(authorizedEnvironment()),
+    true
+  );
+  assert.throws(
+    () =>
+      isPostgresqlConcurrencyRunEnabled({
+        TRIALTAB_CONCURRENCY_DATABASE_URL: runtimeUrl,
+      }),
+    PostgresqlConcurrencyTargetError
+  );
 });
 
 test("concurrency targets reject staging, production, old PoC, and ambiguous configuration", () => {
@@ -84,6 +100,24 @@ test("concurrency targets reject staging, production, old PoC, and ambiguous con
       ...authorizedEnvironment(),
       TRIALTAB_CONCURRENCY_DIRECT_URL:
         `postgresql://${role}:secret@ep-other.us-east-2.aws.neon.tech/${databaseName}?sslmode=require`,
+    },
+    {
+      ...authorizedEnvironment(),
+      TRIALTAB_CONCURRENCY_DIRECT_URL:
+        `postgresql://${role}:secret@${directHost}/${databaseName}?sslmode=require`,
+    },
+    {
+      ...authorizedEnvironment(),
+      TRIALTAB_CONCURRENCY_DATABASE_URL:
+        `postgresql://${role}:secret@${pooledHost}/${databaseName}?sslmode=require`,
+    },
+    {
+      ...authorizedEnvironment(),
+      TRIALTAB_CONCURRENCY_DATABASE_URL: `${runtimeUrl}&channel_binding=require`,
+    },
+    {
+      ...authorizedEnvironment(),
+      TRIALTAB_CONCURRENCY_DATABASE_URL: `${runtimeUrl}&connect_timeout=10`,
     },
     {
       ...authorizedEnvironment(),

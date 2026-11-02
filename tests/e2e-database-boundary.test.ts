@@ -18,9 +18,9 @@ const role = "trialtab_concurrency_runner";
 const branchId = "br-trialtab-concurrency-12345678";
 const directHost = "ep-example.us-east-2.aws.neon.tech";
 const pooledUrl =
-  `postgresql://${role}:password@ep-example-pooler.us-east-2.aws.neon.tech/${databaseName}?sslmode=require`;
+  `postgresql://${role}:password@ep-example-pooler.us-east-2.aws.neon.tech/${databaseName}?sslmode=require&channel_binding=require`;
 const directUrl =
-  `postgresql://${role}:password@${directHost}/${databaseName}?sslmode=require`;
+  `postgresql://${role}:password@${directHost}/${databaseName}?sslmode=require&channel_binding=require`;
 
 function postgresqlEnvironment() {
   return {
