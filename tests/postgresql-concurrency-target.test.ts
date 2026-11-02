@@ -204,6 +204,32 @@ test("live concurrency target verification requires one exact database identity 
   }
 });
 
+test("target verification does not infer client TLS from Neon proxy backend metadata", async () => {
+  const target = parsePostgresqlConcurrencyTarget(authorizedEnvironment());
+  const queries: string[] = [];
+
+  await assert.doesNotReject(() =>
+    verifyPostgresqlConcurrencyTarget(
+      {
+        async $queryRawUnsafe(query: string) {
+          queries.push(query);
+          return [{
+            database_name: databaseName,
+            role_name: role,
+            identity_marker: identityComment(),
+          }];
+        },
+      },
+      target
+    )
+  );
+
+  assert.equal(queries.length, 1);
+  assert.doesNotMatch(queries[0], /pg_stat_ssl/u);
+  assert.match(target.directUrl, /sslmode=require&channel_binding=require$/u);
+  assert.match(target.runtimeUrl, /sslmode=require&channel_binding=require$/u);
+});
+
 test("concurrency target errors never disclose connection credentials", () => {
   const environment = authorizedEnvironment();
   environment.TRIALTAB_CONCURRENCY_DIRECT_URL =
