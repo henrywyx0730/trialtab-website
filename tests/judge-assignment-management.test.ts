@@ -859,4 +859,34 @@ test("storage and authentication infrastructure failures remain bounded", async 
   assert.equal(conflicted.status, 409);
   assert.deepEqual(await json(conflicted), { error: "ASSIGNMENT_CONFLICT" });
   assert.equal(serializationAttempts, 3);
+
+  let timeoutAttempts = 0;
+  const timedOut = createJudgeAssignmentManagementHandlers({
+    database: {
+      async $transaction() {
+        timeoutAttempts += 1;
+        throw Object.assign(new Error("transaction expired"), { code: "P2028" });
+      },
+    } as never,
+    async authenticateRead() {
+      return { userId: "admin-a", sessionId: "session-a" };
+    },
+    async authenticateMutation() {
+      return { userId: "admin-a", sessionId: "session-a" };
+    },
+  });
+  const timeoutResponse = await timedOut.createAssignment(
+    new Request(`${origin}/api/judge-assignments`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        judgeId: "judge-a",
+        pairingId: "pairing-a1",
+        position: "PRESIDING",
+      }),
+    })
+  );
+  assert.equal(timeoutResponse.status, 503);
+  assert.deepEqual(await json(timeoutResponse), { error: "SERVICE_UNAVAILABLE" });
+  assert.equal(timeoutAttempts, 1);
 });

@@ -24,6 +24,7 @@ import { createInvitationSendingService } from "../lib/identity/invitation-sendi
 import {
   assertPostgresqlConcurrencyCatalogCounts,
   assertOwnedFixtureIds,
+  connectPostgresqlConcurrencyParticipants,
   createPostgresqlConcurrencyRunScope,
   createTransactionBarrierDatabase,
   createTransactionDiagnostic,
@@ -32,6 +33,7 @@ import {
   ownedFixtureId,
   POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
+  POSTGRESQL_CONCURRENCY_TIMING,
   runEvidencePreservingScenario,
   type PostgresqlConcurrencyCatalogCounts,
   type TransactionDiagnostic,
@@ -119,6 +121,17 @@ function pooledClient(url: string) {
     TRIALTAB_DATABASE_BACKEND: "postgresql",
     TRIALTAB_POSTGRES_DATABASE_URL: url,
   });
+}
+
+function raceClient(url: string): ApplicationPrismaClient {
+  const adapter = new PrismaNeon({ connectionString: url });
+  return new NativePostgresqlPrismaClient({
+    adapter,
+    transactionOptions: {
+      maxWait: POSTGRESQL_CONCURRENCY_TIMING.transactionMaxWaitMs,
+      timeout: POSTGRESQL_CONCURRENCY_TIMING.transactionTimeoutMs,
+    },
+  }) as unknown as ApplicationPrismaClient;
 }
 
 function directClient(url: string): ApplicationPrismaClient {
@@ -523,7 +536,7 @@ async function seedAssignment(
   });
 }
 
-function raceDatabases(
+async function raceDatabases(
   target: PostgresqlConcurrencyTarget,
   labels: readonly [string, string],
   options: Readonly<{
@@ -531,8 +544,12 @@ function raceDatabases(
     synchronizationPoint?: Parameters<typeof createTransactionBarrierDatabase>[0]["synchronizationPoint"];
   }>
 ) {
-  const barrier = new DeterministicBarrier(options.synchronized ? 2 : 1, 15_000);
-  const clients = [pooledClient(target.runtimeUrl), pooledClient(target.runtimeUrl)] as const;
+  const clients = [raceClient(target.runtimeUrl), raceClient(target.runtimeUrl)] as const;
+  await connectPostgresqlConcurrencyParticipants(clients);
+  const barrier = new DeterministicBarrier(
+    options.synchronized ? 2 : 1,
+    POSTGRESQL_CONCURRENCY_TIMING.barrierTimeoutMs
+  );
   const raceDiagnostics = labels.map((label) => createTransactionDiagnostic(label));
   const databases = clients.map((database, index) =>
     createTransactionBarrierDatabase({
@@ -663,7 +680,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
 
   test("race 1: competing Judges for one pairing position", { timeout: 60_000 }, async (t) =>
     runScenario(t, 1, async (fixture, synchronized) => {
-      const race = raceDatabases(target, ["position-a", "position-b"], {
+      const race = await raceDatabases(target, ["position-a", "position-b"], {
         synchronized,
       });
       try {
@@ -676,6 +693,20 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             request({ judgeId: fixture.judges[1], pairingId: fixture.pairings[0], position: "PRESIDING" })
           ),
         ]);
+        t.diagnostic(
+          JSON.stringify({
+            responseOutcomes: await Promise.all(
+              responses.map(async (response) => ({
+                status: response.status,
+                error:
+                  response.status >= 400
+                    ? ((await response.clone().json()) as { error?: unknown }).error
+                    : null,
+              }))
+            ),
+          })
+        );
+        diagnostics(t, race.diagnostics);
         assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409]);
         assert.equal(
           await pooled.judgeAssignment.count({
@@ -685,7 +716,6 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         );
         const rejected = responses.find(({ status }) => status === 409);
         assert.deepEqual(await responseBody(rejected!), { error: "ASSIGNMENT_CONFLICT" });
-        diagnostics(t, race.diagnostics);
       } finally {
         await race.disconnect();
       }
@@ -693,7 +723,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
 
   test("race 2: one Judge competing for two same-round pairings", { timeout: 60_000 }, async (t) =>
     runScenario(t, 2, async (fixture, synchronized) => {
-      const race = raceDatabases(target, ["round-a", "round-b"], {
+      const race = await raceDatabases(target, ["round-a", "round-b"], {
         synchronized,
       });
       try {
@@ -725,7 +755,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
   test("race 3: assignment removal versus first Draft creation", { timeout: 60_000 }, async (t) =>
     runScenario(t, 3, async (fixture, synchronized) => {
       await seedAssignment(pooled, fixture);
-      const race = raceDatabases(target, ["remove", "draft"], {
+      const race = await raceDatabases(target, ["remove", "draft"], {
         synchronized,
       });
       try {
@@ -765,7 +795,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
   test("race 4: reactivation versus position creation", { timeout: 60_000 }, async (t) =>
     runScenario(t, 4, async (fixture, synchronized) => {
       await seedAssignment(pooled, fixture, { status: "membership_revoked" });
-      const race = raceDatabases(target, ["reactivate", "create"], {
+      const race = await raceDatabases(target, ["reactivate", "create"], {
         synchronized,
       });
       try {
@@ -796,7 +826,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
   test("race 5: reactivation versus access revocation", { timeout: 60_000 }, async (t) =>
     runScenario(t, 5, async (fixture, synchronized) => {
       await seedAssignment(pooled, fixture, { status: "membership_revoked" });
-      const race = raceDatabases(target, ["reactivate", "revoke"], {
+      const race = await raceDatabases(target, ["reactivate", "revoke"], {
         synchronized,
       });
       try {
@@ -825,7 +855,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
   test("race 6: concurrent revoke/restore and competing restores", { timeout: 90_000 }, async (t) =>
     runScenario(t, 6, async (fixture, synchronized) => {
       await seedAssignment(pooled, fixture);
-      const firstRace = raceDatabases(target, ["revoke", "restore"], {
+      const firstRace = await raceDatabases(target, ["revoke", "restore"], {
         synchronized,
         synchronizationPoint: {
           kind: "delegate-operation",
@@ -855,7 +885,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         await firstRace.disconnect();
       }
 
-      const restoreRace = raceDatabases(target, ["restore-a", "restore-b"], {
+      const restoreRace = await raceDatabases(target, ["restore-a", "restore-b"], {
         synchronized,
       });
       try {
@@ -887,7 +917,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
   test("race 7: same-email and different-email invitation races", { timeout: 90_000 }, async (t) =>
     runScenario(t, 7, async (fixture, synchronized) => {
       const sameEmail = `${fixture.scope}-same@example.test`;
-      const sameRace = raceDatabases(target, ["same-email-a", "same-email-b"], {
+      const sameRace = await raceDatabases(target, ["same-email-a", "same-email-b"], {
         synchronized,
       });
       try {
@@ -915,7 +945,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         await sameRace.disconnect();
       }
 
-      const differentRace = raceDatabases(target, ["different-email-a", "different-email-b"], {
+      const differentRace = await raceDatabases(target, ["different-email-a", "different-email-b"], {
         synchronized,
       });
       try {
@@ -981,7 +1011,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         ...ballotContent(),
       });
 
-      const race = raceDatabases(target, ["reopen", "revoke"], {
+      const race = await raceDatabases(target, ["reopen", "revoke"], {
         synchronized,
       });
       try {
@@ -1042,7 +1072,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         pairingId: fixture.pairings[0],
         ...ballotContent(),
       });
-      const race = raceDatabases(target, ["submit", "revoke"], {
+      const race = await raceDatabases(target, ["submit", "revoke"], {
         synchronized,
       });
       try {
@@ -1093,7 +1123,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
 
   test("race 10: unrelated operations, real retries, and rollback", { timeout: 120_000 }, async (t) =>
     runScenario(t, 10, async (fixture, synchronized) => {
-      const race = raceDatabases(target, ["assignment", "invitation"], {
+      const race = await raceDatabases(target, ["assignment", "invitation"], {
         synchronized,
       });
       try {

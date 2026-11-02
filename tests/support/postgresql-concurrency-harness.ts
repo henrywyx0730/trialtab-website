@@ -17,6 +17,12 @@ export type TransactionDiagnostic = {
   errorCodes: string[];
 };
 
+export const POSTGRESQL_CONCURRENCY_TIMING = Object.freeze({
+  barrierTimeoutMs: 5_000,
+  transactionMaxWaitMs: 10_000,
+  transactionTimeoutMs: 20_000,
+});
+
 export type ScenarioDefinition = Readonly<{
   number: number;
   slug: string;
@@ -396,6 +402,28 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
 
 export function createTransactionDiagnostic(label: string): TransactionDiagnostic {
   return { label, attempts: 0, isolationLevels: [], errorCodes: [] };
+}
+
+type ConnectableDatabase = Readonly<{
+  $connect(): Promise<void>;
+  $disconnect(): Promise<void>;
+}>;
+
+export async function connectPostgresqlConcurrencyParticipants(
+  databases: readonly ConnectableDatabase[]
+) {
+  const results = await Promise.allSettled(
+    databases.map((database) => database.$connect())
+  );
+  const rejected = results.find(
+    (result): result is PromiseRejectedResult => result.status === "rejected"
+  );
+  if (rejected) {
+    await Promise.allSettled(
+      databases.map((database) => database.$disconnect())
+    );
+    throw rejected.reason;
+  }
 }
 
 export function createPostgresqlConcurrencyRunScope(slug: string) {

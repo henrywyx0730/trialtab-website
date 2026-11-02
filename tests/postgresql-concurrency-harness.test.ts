@@ -4,6 +4,7 @@ import test from "node:test";
 import {
   assertPostgresqlConcurrencyCatalogCounts,
   assertOwnedFixtureIds,
+  connectPostgresqlConcurrencyParticipants,
   createPostgresqlConcurrencyRunScope,
   createTransactionBarrierDatabase,
   createTransactionDiagnostic,
@@ -12,6 +13,7 @@ import {
   ownedFixtureId,
   POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
+  POSTGRESQL_CONCURRENCY_TIMING,
   runEvidencePreservingScenario,
 } from "./support/postgresql-concurrency-harness";
 
@@ -84,6 +86,17 @@ test("the PostgreSQL concurrency matrix defines all ten required races", () => {
       );
     }
   }
+});
+
+test("the artificial barrier expires before the test-only transaction budget", () => {
+  assert.ok(
+    POSTGRESQL_CONCURRENCY_TIMING.barrierTimeoutMs <
+      POSTGRESQL_CONCURRENCY_TIMING.transactionTimeoutMs
+  );
+  assert.ok(
+    POSTGRESQL_CONCURRENCY_TIMING.transactionMaxWaitMs <
+      POSTGRESQL_CONCURRENCY_TIMING.transactionTimeoutMs
+  );
 });
 
 test("deterministic barriers release only after unique participants arrive", async () => {
@@ -231,6 +244,74 @@ test("database errors are sanitized through nested Prisma and SQLSTATE causes", 
   assert.equal(databaseErrorCode({ code: "P2034" }), "P2034");
   assert.equal(databaseErrorCode({ cause: { sqlState: "40001" } }), "40001");
   assert.equal(databaseErrorCode(new Error("credential-bearing text")), null);
+});
+
+test("race participants finish independent connection startup before transactions begin", async () => {
+  const events: string[] = [];
+  const releases: Array<() => void> = [];
+  const databases = ["first", "second"].map((label) => ({
+    async $connect() {
+      events.push(`${label}:connect-start`);
+      await new Promise<void>((resolve) => releases.push(resolve));
+      events.push(`${label}:connect-complete`);
+    },
+    async $disconnect() {
+      events.push(`${label}:disconnect`);
+    },
+  }));
+
+  let connected = false;
+  const preparation = connectPostgresqlConcurrencyParticipants(databases).then(() => {
+    connected = true;
+  });
+  await Promise.resolve();
+
+  assert.deepEqual(events, ["first:connect-start", "second:connect-start"]);
+  assert.equal(connected, false);
+  releases[0]();
+  await Promise.resolve();
+  assert.equal(connected, false);
+  releases[1]();
+  await preparation;
+  assert.equal(connected, true);
+  assert.deepEqual(events, [
+    "first:connect-start",
+    "second:connect-start",
+    "first:connect-complete",
+    "second:connect-complete",
+  ]);
+});
+
+test("participant startup failure disconnects every independently created client", async () => {
+  const disconnected: string[] = [];
+  const databases = [
+    {
+      async $connect() {},
+      async $disconnect() {
+        disconnected.push("connected-client");
+      },
+    },
+    {
+      async $connect() {
+        throw Object.assign(new Error("sanitized startup failure"), {
+          code: "P1001",
+        });
+      },
+      async $disconnect() {
+        disconnected.push("failed-client");
+      },
+    },
+  ];
+
+  await assert.rejects(
+    connectPostgresqlConcurrencyParticipants(databases),
+    (error: unknown) =>
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "P1001"
+  );
+  assert.deepEqual(disconnected.sort(), ["connected-client", "failed-client"]);
 });
 
 test("run-scoped cleanup rejects foreign IDs and preserves evidence after failure", async () => {
