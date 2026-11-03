@@ -426,6 +426,125 @@ test("each Pairing position accepts only one active Judge, including concurrent 
     );
   }));
 
+test("a membership-revoked historical assignment does not reserve its position", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+
+    const created = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a1",
+          position: "PRESIDING",
+        },
+      })
+    );
+    assert.equal(created.status, 201);
+    const createdBody = (await json(created)) as Record<string, unknown>;
+    assert.equal(createdBody.judgeId, "judge-a2");
+    assert.equal(createdBody.pairingId, "pairing-a1");
+    assert.equal(createdBody.position, "PRESIDING");
+    assert.equal(createdBody.status, "assigned");
+
+    // The historical record is preserved, not deleted or implicitly restored.
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "assignment-a" },
+        })
+      ).status,
+      "membership_revoked"
+    );
+
+    // Exactly one authoritative owner occupies the position.
+    const authoritative = await database.judgeAssignment.findMany({
+      where: {
+        pairingId: "pairing-a1",
+        position: "PRESIDING",
+        status: { in: ["assigned", "submitted"] },
+      },
+    });
+    assert.deepEqual(
+      authoritative.map(({ judgeId }) => judgeId),
+      ["judge-a2"]
+    );
+
+    // The historical assignment cannot be reactivated over its replacement.
+    assert.equal(
+      (
+        await handlers.reactivateAssignment(
+          request("PATCH", {
+            userId: "admin-a",
+            body: { assignmentId: "assignment-a" },
+          })
+        )
+      ).status,
+      409
+    );
+    assert.equal(
+      (
+        await database.judgeAssignment.findUniqueOrThrow({
+          where: { id: "assignment-a" },
+        })
+      ).status,
+      "membership_revoked"
+    );
+  }));
+
+test("a submitted assignment still reserves its position", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "submitted" },
+    });
+    const created = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a1",
+          position: "PRESIDING",
+        },
+      })
+    );
+    assert.equal(created.status, 409);
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { pairingId: "pairing-a1", position: "PRESIDING" },
+      }),
+      1
+    );
+  }));
+
+test("a membership-revoked assignment still blocks the same Judge in the same round", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judgeAssignment.update({
+      where: { id: "assignment-a" },
+      data: { status: "membership_revoked" },
+    });
+    const created = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a",
+          pairingId: "pairing-a3",
+          position: "SCORING",
+        },
+      })
+    );
+    assert.equal(created.status, 409);
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { judgeId: "judge-a", pairingId: "pairing-a3" },
+      }),
+      0
+    );
+  }));
+
 test("a Judge cannot be assigned to two Pairings in the same round", () =>
   fixture(async ({ database, handlers, request }) => {
     const response = await handlers.createAssignment(

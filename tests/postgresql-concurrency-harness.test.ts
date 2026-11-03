@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import test from "node:test";
+import { pathToFileURL } from "node:url";
 
 import {
   assertPostgresqlConcurrencyCatalogCounts,
@@ -111,6 +114,7 @@ test("deterministic barriers release only after unique participants arrive", asy
   assert.equal(firstReleased, false);
   await Promise.all([first, barrier.wait("second")]);
   assert.equal(firstReleased, true);
+  assert.equal(barrier.synchronized, true);
   await barrier.wait("retry-after-release");
 });
 
@@ -122,6 +126,184 @@ test("deterministic barriers reject duplicate participants and bounded timeouts"
 
   const timeout = new DeterministicBarrier(2, 20);
   await assert.rejects(timeout.wait("only"), /timed out/u);
+});
+
+test("one arrival plus one withdrawal does not count as synchronization", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  const first = barrier.wait("first");
+  barrier.withdraw("second");
+  await assert.rejects(first, /incomplete/u);
+  assert.equal(barrier.synchronized, false);
+  assert.equal(barrier.settled, true);
+});
+
+test("a withdrawn label cannot subsequently arrive or satisfy the count", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  barrier.withdraw("second");
+  await assert.rejects(barrier.wait("second"), /incomplete/u);
+  await assert.rejects(barrier.wait("first"), /incomplete/u);
+  assert.equal(barrier.synchronized, false);
+});
+
+test("duplicate withdrawals cannot satisfy the participant count", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  const waiting = barrier.wait("waiting");
+  barrier.withdraw("gone");
+  barrier.withdraw("gone");
+  await assert.rejects(waiting, /incomplete/u);
+  assert.equal(barrier.synchronized, false);
+});
+
+test("failure before any waiter rejects a late waiter and never synchronizes", async () => {
+  const withdrawn = new DeterministicBarrier(2, 1_000);
+  withdrawn.withdraw("early");
+  assert.equal(withdrawn.settled, true);
+  assert.equal(withdrawn.synchronized, false);
+  await assert.rejects(withdrawn.wait("late"), /incomplete/u);
+
+  const cancelled = new DeterministicBarrier(2, 1_000);
+  cancelled.cancel();
+  assert.equal(cancelled.synchronized, false);
+  await assert.rejects(cancelled.wait("late"), /cancelled/u);
+
+  const timedOut = new DeterministicBarrier(2, 20);
+  await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+  assert.equal(timedOut.settled, true);
+  assert.equal(timedOut.synchronized, false);
+  await assert.rejects(timedOut.wait("late"), /timed out/u);
+});
+
+test("early barrier failure produces no unhandled rejection under strict mode", () => {
+  const harnessUrl = pathToFileURL(
+    resolve("tests/support/postgresql-concurrency-harness.ts")
+  ).href;
+  const script = `
+    import { DeterministicBarrier } from ${JSON.stringify(harnessUrl)};
+
+    const withdrawn = new DeterministicBarrier(2, 100);
+    withdrawn.withdraw("early");
+    if (withdrawn.synchronized) throw new Error("withdrawal must not synchronize");
+    try {
+      await withdrawn.wait("late");
+      throw new Error("late wait must reject");
+    } catch (error) {
+      if (!/incomplete/u.test(String(error?.message ?? ""))) throw error;
+    }
+
+    const cancelled = new DeterministicBarrier(2, 100);
+    cancelled.cancel();
+    if (cancelled.synchronized) throw new Error("cancellation must not synchronize");
+    try {
+      await cancelled.wait("late");
+      throw new Error("late wait must reject");
+    } catch (error) {
+      if (!/cancelled/u.test(String(error?.message ?? ""))) throw error;
+    }
+
+    const timedOut = new DeterministicBarrier(2, 20);
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 50));
+    if (timedOut.synchronized) throw new Error("timeout must not synchronize");
+    try {
+      await timedOut.wait("late");
+      throw new Error("late wait must reject");
+    } catch (error) {
+      if (!/timed out/u.test(String(error?.message ?? ""))) throw error;
+    }
+
+    process.stdout.write("ok");
+  `;
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--input-type=module",
+      "--unhandled-rejections=strict",
+      "-e",
+      script,
+    ],
+    { cwd: process.cwd(), encoding: "utf8", timeout: 10_000 }
+  );
+  assert.equal(
+    result.status,
+    0,
+    `subprocess exited ${result.status}; stderr: ${result.stderr}`
+  );
+  assert.match(result.stdout ?? "", /ok/u);
+});
+
+test("a retryable serialization conflict does not settle or fail the barrier", async () => {
+  const barrier = new DeterministicBarrier(2, 1_000);
+  const diagnostics = [
+    createTransactionDiagnostic("waiting"),
+    createTransactionDiagnostic("retrying"),
+  ];
+  type RetryTransaction = {
+    record: {
+      findUnique(): Promise<null>;
+      create(): Promise<{ id: string }>;
+    };
+  };
+  const makeDatabase = (label: string, code?: string) => ({
+    async $transaction(
+      operation: (transaction: RetryTransaction) => Promise<unknown>,
+      options?: { isolationLevel?: string }
+    ) {
+      void options;
+      return operation({
+        record: {
+          async findUnique() {
+            if (code) {
+              throw Object.assign(new Error("conflict"), { code });
+            }
+            return null;
+          },
+          async create() {
+            return { id: label };
+          },
+        },
+      });
+    },
+  });
+  const databases = [
+    createTransactionBarrierDatabase({
+      database: makeDatabase("waiting"),
+      barrier,
+      label: "waiting",
+      diagnostic: diagnostics[0],
+    }),
+    createTransactionBarrierDatabase({
+      database: makeDatabase("retrying", "P2034"),
+      barrier,
+      label: "retrying",
+      diagnostic: diagnostics[1],
+    }),
+  ];
+  const waiting = databases[0].$transaction(
+    async (transaction) => {
+      await transaction.record.findUnique();
+      return transaction.record.create();
+    },
+    { isolationLevel: "Serializable" }
+  );
+  const retrying = databases[1].$transaction(
+    async (transaction) => {
+      await transaction.record.findUnique();
+      return transaction.record.create();
+    },
+    { isolationLevel: "Serializable" }
+  );
+
+  await assert.rejects(
+    retrying,
+    (error: unknown) => databaseErrorCode(error) === "P2034"
+  );
+  assert.equal(barrier.settled, false);
+  assert.equal(barrier.synchronized, false);
+  assert.equal(diagnostics[1].events.at(-1)?.retryableSerializable, true);
+
+  barrier.cancel();
+  await assert.rejects(waiting, /cancelled/u);
 });
 
 test("the transaction wrapper pauses before first write and records isolation and codes", async () => {
@@ -270,6 +452,98 @@ test("the transaction wrapper can synchronize after an authoritative read", asyn
   await Promise.all([run("first"), run("second")]);
   assert.ok(events.indexOf("first:read") < events.indexOf("first:write"));
   assert.ok(events.indexOf("second:read") < events.indexOf("second:write"));
+});
+
+test("an early business rejection fails the barrier instead of passing or hanging", async () => {
+  const barrier = new DeterministicBarrier(2, 5_000);
+  type EarlyRejectTransaction = {
+    record: {
+      findUnique(): Promise<null>;
+      create(): Promise<{ id: string }>;
+    };
+  };
+  const makeDatabase = (label: string, rejectBeforeWrite = false) => ({
+    async $transaction(
+      operation: (transaction: EarlyRejectTransaction) => Promise<unknown>,
+      options?: { isolationLevel?: string }
+    ) {
+      void options;
+      return operation({
+        record: {
+          async findUnique() {
+            if (rejectBeforeWrite) {
+              throw Object.assign(new Error("ASSIGNMENT_CONFLICT"), {
+                code: "ASSIGNMENT_CONFLICT",
+              });
+            }
+            return null;
+          },
+          async create() {
+            return { id: label };
+          },
+        },
+      });
+    },
+  });
+  const diagnostics = [
+    createTransactionDiagnostic("waiting"),
+    createTransactionDiagnostic("rejecting"),
+  ];
+  const databases = [
+    createTransactionBarrierDatabase({
+      database: makeDatabase("waiting"),
+      barrier,
+      label: "waiting",
+      diagnostic: diagnostics[0],
+    }),
+    createTransactionBarrierDatabase({
+      database: makeDatabase("rejecting", true),
+      barrier,
+      label: "rejecting",
+      diagnostic: diagnostics[1],
+    }),
+  ];
+  const results = await Promise.allSettled(
+    databases.map((database) =>
+      database.$transaction(
+        async (transaction) => {
+          await transaction.record.findUnique();
+          return transaction.record.create();
+        },
+        { isolationLevel: "Serializable" }
+      )
+    )
+  );
+
+  // Neither participant may commit: the early business rejection makes the
+  // intended two-party synchronization impossible, so the waiting participant
+  // must reject with an incomplete-synchronization error rather than pass.
+  assert.deepEqual(
+    results.map(({ status }) => status),
+    ["rejected", "rejected"]
+  );
+  const waiting = results[0] as PromiseRejectedResult;
+  assert.match(String(waiting.reason?.message ?? ""), /incomplete/u);
+  assert.equal(barrier.synchronized, false);
+  assert.equal(barrier.settled, true);
+  assert.deepEqual(
+    diagnostics[0].events.map(({ stage }) => stage),
+    [
+      "transaction-acquisition-start",
+      "transaction-callback-entry",
+      "authoritative-reads-complete",
+      "barrier-entry",
+      "transaction-rolled-back",
+    ]
+  );
+  assert.deepEqual(
+    diagnostics[1].events.map(({ stage }) => stage),
+    [
+      "transaction-acquisition-start",
+      "transaction-callback-entry",
+      "transaction-rolled-back",
+    ]
+  );
 });
 
 test("database errors are sanitized through nested Prisma and SQLSTATE causes", () => {

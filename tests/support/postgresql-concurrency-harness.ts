@@ -260,8 +260,9 @@ export class DeterministicBarrier {
   readonly participants: number;
   readonly timeoutMs: number;
   #arrivals = new Set<string>();
-  #released = false;
+  #withdrawn = new Set<string>();
   #settled = false;
+  #synchronized = false;
   #resolve!: () => void;
   #reject!: (error: Error) => void;
   #promise: Promise<void>;
@@ -280,35 +281,68 @@ export class DeterministicBarrier {
       this.#resolve = resolve;
       this.#reject = reject;
     });
+    // Attach an internal rejection observer so an early failure (withdrawal,
+    // cancellation, or timeout) that occurs before any participant calls
+    // wait() never surfaces as an unhandled Promise rejection. wait() callers
+    // still observe the original rejection through their own returned promise.
+    this.#promise.catch(() => {});
     this.#timer = setTimeout(() => {
-      if (!this.#settled) {
-        this.#settled = true;
-        this.#reject(new Error("PostgreSQL concurrency barrier timed out."));
-      }
+      this.#fail(new Error("PostgreSQL concurrency barrier timed out."));
     }, timeoutMs);
   }
 
-  async wait(label: string) {
-    if (this.#released) return;
-    if (!label || this.#arrivals.has(label)) {
-      this.cancel(new Error("PostgreSQL concurrency barrier participant is invalid."));
-      return this.#promise;
-    }
-    this.#arrivals.add(label);
-    if (this.#arrivals.size === this.participants && !this.#settled) {
-      this.#released = true;
-      this.#settled = true;
-      clearTimeout(this.#timer);
-      this.#resolve();
-    }
-    return this.#promise;
+  get settled() {
+    return this.#settled;
   }
 
-  cancel(error = new Error("PostgreSQL concurrency barrier was cancelled.")) {
+  get synchronized() {
+    return this.#synchronized;
+  }
+
+  #fail(error: Error) {
     if (this.#settled) return;
     this.#settled = true;
     clearTimeout(this.#timer);
     this.#reject(error);
+  }
+
+  #complete() {
+    if (this.#settled) return;
+    this.#settled = true;
+    this.#synchronized = true;
+    clearTimeout(this.#timer);
+    this.#resolve();
+  }
+
+  async wait(label: string) {
+    if (this.#settled) return this.#promise;
+    if (!label || this.#arrivals.has(label) || this.#withdrawn.has(label)) {
+      this.#fail(
+        new Error("PostgreSQL concurrency barrier participant is invalid.")
+      );
+      return this.#promise;
+    }
+    this.#arrivals.add(label);
+    if (this.#arrivals.size === this.participants) {
+      this.#complete();
+    }
+    return this.#promise;
+  }
+
+  withdraw(label: string) {
+    // A single-participant barrier is a pass-through latch with no
+    // multi-party synchronization for a withdrawal to invalidate.
+    if (this.participants === 1) return;
+    if (this.#settled) return;
+    if (!label || this.#arrivals.has(label) || this.#withdrawn.has(label)) return;
+    this.#withdrawn.add(label);
+    this.#fail(
+      new Error("PostgreSQL concurrency barrier synchronization was incomplete.")
+    );
+  }
+
+  cancel(error = new Error("PostgreSQL concurrency barrier was cancelled.")) {
+    this.#fail(error);
   }
 }
 
@@ -494,6 +528,7 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
         });
         let callbackEntered = false;
         let callbackCompleted = false;
+        let arrivedAtBarrier = false;
         try {
           const result = await (target as {
             $transaction<TResult>(
@@ -525,6 +560,7 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
                         event.operation === synchronizationPoint.operation &&
                         event.phase === synchronizationPoint.phase;
                   if (matches) {
+                    arrivedAtBarrier = true;
                     recordTransactionEvent(input.diagnostic, {
                       stage: "barrier-entry",
                       attempt,
@@ -576,6 +612,19 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
           if (!input.diagnostic.errorFamilies.includes(details.family)) {
             input.diagnostic.errorFamilies.push(details.family);
           }
+          const retryableSerializable = details.codes.some(
+            (code) => code === "P2034" || code === "40001"
+          );
+          // A participant that rejects before reaching the synchronization
+          // point (for example a business conflict thrown during its
+          // authoritative reads) will never arrive. Fail the barrier so the
+          // other participants reject with a clear incomplete-synchronization
+          // error instead of hanging or falsely reporting a synchronized
+          // race. Retryable serialization conflicts are deliberately not
+          // withdrawn: the participant may re-run and still reach the point.
+          if (!arrivedAtBarrier && !retryableSerializable) {
+            input.barrier.withdraw(input.label);
+          }
           recordTransactionEvent(input.diagnostic, {
             stage: !callbackEntered
               ? "transaction-acquisition-failed"
@@ -585,9 +634,7 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
             attempt,
             errorFamily: details.family,
             errorCodes: details.codes,
-            retryableSerializable: details.codes.some(
-              (code) => code === "P2034" || code === "40001"
-            ),
+            retryableSerializable,
           });
           throw error;
         }

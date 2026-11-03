@@ -7,6 +7,7 @@ import {
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
+import { authoritativeJudgeAssignmentStatuses } from "./judge-assignment-authority";
 
 type AuthenticationContext = Readonly<{
   userId: string;
@@ -247,7 +248,11 @@ export function createJudgeAssignmentManagementHandlers(
           where: {
             OR: [
               { pairingId, judgeId },
-              { pairingId, position },
+              {
+                pairingId,
+                position,
+                status: { in: [...authoritativeJudgeAssignmentStatuses] },
+              },
               {
                 judgeId,
                 status: {
