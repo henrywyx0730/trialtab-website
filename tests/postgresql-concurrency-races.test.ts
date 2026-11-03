@@ -940,6 +940,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             request({ tournamentId: fixture.tournament, name: "Same Email B", email: sameEmail.toUpperCase() })
           ),
         ]);
+        diagnostics(t, sameRace.diagnostics);
         assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409]);
         const matching = await pooled.tournamentIdentity.findMany({
           where: { tournamentId: fixture.tournament, contactEmail: { not: null } },
@@ -950,7 +951,6 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
         );
         assert.equal(sameAuthorities.length, 1);
         assert.equal(sameAuthorities[0]?.activationCredentials.length, 1);
-        diagnostics(t, sameRace.diagnostics);
       } finally {
         await sameRace.disconnect();
       }
@@ -976,6 +976,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             })
           ),
         ]);
+        diagnostics(t, differentRace.diagnostics);
         assert.ok(responses.every(({ status }) => status === 201 || status === 409));
         const rejectedCount = responses.filter(({ status }) => status === 409).length;
         if (rejectedCount > 0) {
@@ -999,7 +1000,6 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
           },
         });
         assert.equal(differentAuthorities, committed);
-        diagnostics(t, differentRace.diagnostics);
       } finally {
         await differentRace.disconnect();
       }
@@ -1067,8 +1067,8 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             revisions: 2,
           });
         }
-        diagnostics(t, race.diagnostics);
       } finally {
+        diagnostics(t, race.diagnostics);
         await race.disconnect();
       }
     }));
@@ -1125,8 +1125,8 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             "membership_revoked"
           );
         }
-        diagnostics(t, race.diagnostics);
       } finally {
+        diagnostics(t, race.diagnostics);
         await race.disconnect();
       }
     }));

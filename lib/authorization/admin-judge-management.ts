@@ -4,6 +4,7 @@ import {
   Prisma,
   type PrismaClient,
 } from "@/app/generated/prisma/client";
+import { isRetryableSerializableTransactionError } from "@/lib/database/serializable-transaction";
 import {
   AuthenticationHttpError,
   readBoundedJsonObject,
@@ -164,12 +165,10 @@ function isConcurrentWriteError(error: unknown) {
     typeof error === "object" && error !== null && "code" in error
       ? String(error.code)
       : "";
-  return [
-    "P2002",
-    "P2034",
-    "SQLITE_BUSY",
-    "SQLITE_BUSY_SNAPSHOT",
-  ].includes(code);
+  return (
+    ["P2002", "P2034", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT"].includes(code) ||
+    isRetryableSerializableTransactionError(error)
+  );
 }
 
 function invitationStatus(

@@ -3,7 +3,10 @@ import { Prisma, type PrismaClient } from "@/app/generated/prisma/client";
 import { AuthorizationError } from "@/lib/authorization/authorization";
 import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
 import { calculateBallotResult } from "@/lib/ballots/ballot-result";
-import { runSerializableTransactionWithRetry } from "@/lib/database/serializable-transaction";
+import {
+  isRetryableSerializableTransactionError,
+  runSerializableTransactionWithRetry,
+} from "@/lib/database/serializable-transaction";
 
 export type BallotScoreInput = Readonly<{
   side: "P" | "D";
@@ -96,6 +99,7 @@ function translateStoreError(error: unknown): never {
   if (
     code === "P2002" ||
     code === "P2034" ||
+    isRetryableSerializableTransactionError(error) ||
     /unique constraint|database is locked|write conflict/i.test(message)
   ) {
     reject("CONCURRENT_MODIFICATION");

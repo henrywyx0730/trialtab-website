@@ -544,6 +544,34 @@ test("ADMIN reopening retries the complete Serializable transaction after P2034"
     assert.equal(reopened.revision.revisionNumber, 3);
   }));
 
+test("nested PostgreSQL serialization failures map to CONCURRENT_MODIFICATION", () =>
+  fixture(async ({ database }) => {
+    const nestedConflict = Object.assign(new Error("serialization failure"), {
+      name: "DriverAdapterError",
+      cause: { kind: "TransactionWriteConflict", originalCode: "40001" },
+    });
+    const failingDatabase = new Proxy(database, {
+      get(target, property, receiver) {
+        if (property !== "$transaction") {
+          return Reflect.get(target, property, receiver);
+        }
+        return async () => {
+          throw nestedConflict;
+        };
+      },
+    });
+    const failingLifecycle = createBallotLifecycleService({
+      database: failingDatabase,
+    });
+    await rejectsWithCode(
+      failingLifecycle.deleteBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: "unused-because-transaction-throws",
+      }),
+      "CONCURRENT_MODIFICATION"
+    );
+  }));
+
 test("ADMIN cannot reopen a submitted Ballot for a Judge without live access", () =>
   fixture(async ({ database, lifecycle }) => {
     const draft = await lifecycle.createJudgeDraft({

@@ -1060,3 +1060,71 @@ test("concurrent invitation and access operations return operation-specific conf
   assert.equal(revoked.status, 409);
   assert.deepEqual(await json(revoked), { error: "ACCESS_CONFLICT" });
 });
+
+test("nested PostgreSQL serialization failures map to operation-specific conflicts", async () => {
+  const nestedConflicts = [
+    Object.assign(new Error("serialization failure"), {
+      name: "DriverAdapterError",
+      cause: { kind: "TransactionWriteConflict", originalCode: "40001" },
+    }),
+    Object.assign(new Error("serialization failure"), {
+      meta: {
+        driverAdapterError: {
+          cause: { kind: "TransactionWriteConflict", originalCode: "40001" },
+        },
+      },
+    }),
+  ];
+
+  for (const nestedConflict of nestedConflicts) {
+    const handlers = createAdminJudgeManagementHandlers({
+      database: {
+        async $transaction() {
+          throw nestedConflict;
+        },
+      } as never,
+      async authenticateRead() {
+        return { userId: "admin-a", sessionId: "session-a" };
+      },
+      async authenticateMutation() {
+        return { userId: "admin-a", sessionId: "session-a" };
+      },
+      getInvitations() {
+        throw new Error("Invitation delivery must not run after a failed transaction.");
+      },
+      credentials: {
+        async revoke() {
+          throw new Error("Credential revocation must not run after a failed transaction.");
+        },
+      },
+    });
+
+    const invited = await handlers.inviteJudge(
+      new Request(`${origin}/api/judges`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          tournamentId: "tournament-a",
+          name: "Concurrent Judge",
+          email: "concurrent@example.test",
+        }),
+      })
+    );
+    assert.equal(invited.status, 409);
+    assert.deepEqual(await json(invited), { error: "OPERATION_CONFLICT" });
+
+    const revoked = await handlers.mutateJudge(
+      new Request(`${origin}/api/judges`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          action: "REVOKE_ACCESS",
+          tournamentId: "tournament-a",
+          judgeId: "judge-active",
+        }),
+      })
+    );
+    assert.equal(revoked.status, 409);
+    assert.deepEqual(await json(revoked), { error: "ACCESS_CONFLICT" });
+  }
+});
