@@ -13,7 +13,8 @@
     "prisma:generate": "prisma generate && prisma generate --config prisma/postgresql/prisma.validation.config.ts",
     "prebuild": "npm run prisma:generate",
     "pretest": "npm run prisma:generate",
-    "test": "tsx --test --test-concurrency=1 tests/*.test.ts",
+    "test": "tsx --test --test-concurrency=1 tests/*.test.ts && node --test tests/production-smoke.test.mjs",
+    "smoke:production": "node scripts/production-smoke.mjs",
     "test:e2e": "npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts",
     "test:e2e:postgresql": "TRIALTAB_E2E_DATABASE_BACKEND=postgresql npx --yes node@24.21.0 --import tsx scripts/e2e/run-playwright.ts",
     "db:migrate:postgresql": "node --import tsx scripts/postgresql/migrate-deploy.ts"

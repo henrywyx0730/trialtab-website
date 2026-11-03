@@ -54,9 +54,11 @@ identity to the application server.
 
 The remote suite is serial (`workers=1`) with retries disabled. It starts a
 dedicated local Webpack `next dev` server on `127.0.0.1:3417`; this validates
-browser behavior, not the production-build runtime. A separate local
-`npm run build` plus `next start` smoke test remains required for production
-runtime confidence.
+browser behavior, not the production-build runtime. The separate local
+`npm run smoke:production` script builds the application, starts the generated
+Next.js standalone server on `127.0.0.1`, and verifies liveness, readiness,
+the homepage, and fail-closed authentication against a disposable SQLite
+database. It never contacts Neon, Upstash, or Resend.
 
 On success, the runner verifies the expected Ballot and revision state, then
 discovers generated IDs only through the run's exact Tournament, identity,
