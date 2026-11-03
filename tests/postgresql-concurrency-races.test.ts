@@ -965,18 +965,32 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             request({
               tournamentId: fixture.tournament,
               name: "Different Email A",
-              email: `${fixture.scope}-different-a@example.test`,
+              email: `${fixture.scope}-diff-a@example.test`,
             })
           ),
           handlers[1].inviteJudge(
             request({
               tournamentId: fixture.tournament,
               name: "Different Email B",
-              email: `${fixture.scope}-different-b@example.test`,
+              email: `${fixture.scope}-diff-b@example.test`,
             })
           ),
         ]);
         diagnostics(t, differentRace.diagnostics);
+        const differentEmailOutcomes = await Promise.all(
+          responses.map(async (response) => {
+            const status = response.status;
+            const body =
+              status >= 400
+                ? ((await response.clone().json()) as { error?: unknown })
+                : null;
+            return {
+              status,
+              error: typeof body?.error === "string" ? body.error : null,
+            };
+          })
+        );
+        t.diagnostic(JSON.stringify({ differentEmailOutcomes }));
         assert.ok(responses.every(({ status }) => status === 201 || status === 409));
         const rejectedCount = responses.filter(({ status }) => status === 409).length;
         if (rejectedCount > 0) {
@@ -993,8 +1007,8 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             tournamentId: fixture.tournament,
             contactEmail: {
               in: [
-                `${fixture.scope}-different-a@example.test`,
-                `${fixture.scope}-different-b@example.test`,
+                `${fixture.scope}-diff-a@example.test`,
+                `${fixture.scope}-diff-b@example.test`,
               ],
             },
           },
@@ -1145,7 +1159,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             request({
               tournamentId: fixture.tournament,
               name: "Independent Invitation",
-              email: `${fixture.scope}-independent@example.test`,
+              email: `${fixture.scope}-ind@example.test`,
             })
           ),
         ]);
@@ -1158,7 +1172,7 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
           await pooled.tournamentIdentity.count({
             where: {
               tournamentId: fixture.tournament,
-              contactEmail: `${fixture.scope}-independent@example.test`,
+              contactEmail: `${fixture.scope}-ind@example.test`,
             },
           }),
           1
