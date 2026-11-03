@@ -1,7 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
 import { after, before, describe, test, type TestContext } from "node:test";
 
 import { PrismaNeon } from "@prisma/adapter-neon";
@@ -22,7 +19,6 @@ import type {
 import { createInvitationDeliveryTrackingService } from "../lib/identity/invitation-delivery-tracking";
 import { createInvitationSendingService } from "../lib/identity/invitation-sending";
 import {
-  assertPostgresqlConcurrencyCatalogCounts,
   assertOwnedFixtureIds,
   connectPostgresqlConcurrencyParticipants,
   createPostgresqlConcurrencyRunScope,
@@ -31,14 +27,16 @@ import {
   databaseErrorCode,
   DeterministicBarrier,
   ownedFixtureId,
-  POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
   POSTGRESQL_CONCURRENCY_TIMING,
   recordTransactionHttpOutcome,
   runEvidencePreservingScenario,
-  type PostgresqlConcurrencyCatalogCounts,
   type TransactionDiagnostic,
 } from "./support/postgresql-concurrency-harness";
+import {
+  POSTGRESQL_APPLICATION_TABLES,
+  verifyPostgresqlTestBaseline,
+} from "./support/postgresql-test-baseline";
 import {
   isPostgresqlConcurrencyRunEnabled,
   parsePostgresqlConcurrencyTarget,
@@ -48,32 +46,6 @@ import {
 
 const enabled = isPostgresqlConcurrencyRunEnabled(process.env);
 const now = new Date("2036-01-02T03:04:05.000Z");
-
-const appTables = [
-  "Tournament",
-  "User",
-  "Session",
-  "UserEmail",
-  "AuthenticationChallenge",
-  "AdminBootstrapGrant",
-  "TournamentMembership",
-  "TournamentIdentity",
-  "ActivationCredential",
-  "InvitationDeliveryAttempt",
-  "InvitationDeliveryProviderEvent",
-  "Team",
-  "Pairing",
-  "Ballot",
-  "BallotRevision",
-  "Score",
-  "Judge",
-  "JudgeConflict",
-  "TeamMember",
-  "RoundRoleAssignment",
-  "JudgeAssignment",
-  "AwardNomination",
-  "UserAccount",
-] as const;
 
 type Fixture = ReturnType<typeof fixtureIds>;
 
@@ -262,7 +234,7 @@ function diagnostics(testContext: TestContext, values: readonly TransactionDiagn
 }
 
 async function assertApplicationTablesEmpty(database: ApplicationPrismaClient) {
-  for (const table of appTables) {
+  for (const table of POSTGRESQL_APPLICATION_TABLES) {
     const rows = await database.$queryRawUnsafe<Array<{ count: bigint }>>(
       `SELECT COUNT(*)::bigint AS count FROM "${table}"`
     );
@@ -271,58 +243,7 @@ async function assertApplicationTablesEmpty(database: ApplicationPrismaClient) {
 }
 
 async function verifyBaseline(database: ApplicationPrismaClient, target: PostgresqlConcurrencyTarget) {
-  await verifyPostgresqlConcurrencyTarget(database, target);
-  const migrations = await database.$queryRaw<
-    Array<{
-      migration_name: string;
-      checksum: string;
-      finished_at: Date | null;
-      rolled_back_at: Date | null;
-    }>
-  >`
-    SELECT "migration_name", "checksum", "finished_at", "rolled_back_at"
-    FROM "_prisma_migrations"
-    ORDER BY "started_at" ASC
-  `;
-  const migrationsDirectory = join(
-    process.cwd(),
-    "prisma",
-    "postgresql",
-    "migrations"
-  );
-  const migrationDirectories = readdirSync(migrationsDirectory, {
-    withFileTypes: true,
-  })
-    .filter((entry) => entry.isDirectory())
-    .map(({ name }) => name)
-    .sort();
-  assert.deepEqual(migrationDirectories, ["0001_complete_foundation"]);
-  const migrationSql = readFileSync(
-    join(migrationsDirectory, "0001_complete_foundation", "migration.sql")
-  );
-  const expectedChecksum = createHash("sha256")
-    .update(migrationSql)
-    .digest("hex");
-  assert.equal(migrations.length, 1);
-  assert.equal(migrations[0]?.migration_name, "0001_complete_foundation");
-  assert.equal(migrations[0]?.checksum, expectedChecksum);
-  assert.ok(migrations[0]?.finished_at);
-  assert.equal(migrations[0]?.rolled_back_at, null);
-
-  const tables = await database.$queryRaw<Array<{ table_name: string }>>`
-    SELECT "tablename"::text AS "table_name"
-    FROM "pg_catalog"."pg_tables"
-    WHERE "schemaname" = 'public'
-    ORDER BY "tablename" ASC
-  `;
-  assert.deepEqual(
-    tables.map(({ table_name }) => table_name),
-    [...appTables, "_prisma_migrations"].sort()
-  );
-  const catalog = await database.$queryRawUnsafe<
-    PostgresqlConcurrencyCatalogCounts[]
-  >(POSTGRESQL_CONCURRENCY_CATALOG_QUERY);
-  assertPostgresqlConcurrencyCatalogCounts(catalog[0]);
+  await verifyPostgresqlTestBaseline({ database, target, requireEmpty: false });
 }
 
 async function seedFixture(database: ApplicationPrismaClient, fixture: Fixture) {

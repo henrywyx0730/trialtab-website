@@ -2,6 +2,11 @@ import { randomBytes } from "node:crypto";
 
 import type { ApplicationPrismaClient } from "../../../lib/database/application-prisma";
 import {
+  ADMIN_BOOTSTRAP_GRANT_LIFETIME_MS,
+  computeAdminBootstrapSelectorVerifier,
+  generateAdminBootstrapSelector,
+} from "../../../lib/identity/admin-bootstrap";
+import {
   createSessionLifecycleService,
 } from "../../../lib/identity/session-lifecycle";
 import {
@@ -21,6 +26,7 @@ export type BrowserTestFixtureIds = Readonly<{
   identities: readonly string[];
   assignments: readonly string[];
   sessions: readonly string[];
+  bootstrapGrants: readonly string[];
 }>;
 
 export type BrowserTestState = Readonly<{
@@ -57,6 +63,11 @@ export type BrowserTestState = Readonly<{
     }>;
   }>;
   emptyTournament: Readonly<{ id: string; name: string }>;
+  bootstrap: Readonly<{
+    tournament: Readonly<{ id: string; name: string }>;
+    grantSelector: string;
+    email: string;
+  }>;
   foreign: Readonly<{
     tournament: Readonly<{ id: string }>;
     pairing: Readonly<{ id: string }>;
@@ -96,6 +107,7 @@ export function createBrowserTestFixtureIds(
       id("tournament-6v6"),
       id("tournament-foreign"),
       id("tournament-empty"),
+      id("tournament-bootstrap"),
     ],
     teams: [
       id("team-101"),
@@ -160,6 +172,7 @@ export function createBrowserTestFixtureIds(
       id("assignment-judge-a-6v6"),
     ],
     sessions: [],
+    bootstrapGrants: [id("bootstrap-grant")],
   };
 }
 
@@ -202,6 +215,12 @@ export async function seedBrowserTestDatabase(input: {
     id: id("tournament-empty"),
     name: "TrialTab E2E Empty Invitational",
   };
+  const bootstrapTournament = {
+    id: id("tournament-bootstrap"),
+    name: "TrialTab E2E Bootstrap Invitational",
+  };
+  const bootstrapEmail = "bootstrap-admin@example.test";
+  const bootstrapGrantSelector = generateAdminBootstrapSelector();
   const sixPairing = { id: id("pairing-6v6") };
   const sixProsecution = { id: id("team-301"), teamNumber: "301" };
   const sixDefense = { id: id("team-302"), teamNumber: "302" };
@@ -271,7 +290,26 @@ export async function seedBrowserTestDatabase(input: {
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "opponent_adjusted_v2",
+      }, {
+        id: bootstrapTournament.id,
+        name: bootstrapTournament.name,
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
       }],
+    });
+    await database.adminBootstrapGrant.create({
+      data: {
+        id: id("bootstrap-grant"),
+        tournamentId: bootstrapTournament.id,
+        normalizedEmail: bootstrapEmail,
+        selectorVerifier: new Uint8Array(
+          computeAdminBootstrapSelectorVerifier(bootstrapGrantSelector)
+        ),
+        createdAt: now,
+        updatedAt: now,
+        expiresAt: new Date(now.getTime() + ADMIN_BOOTSTRAP_GRANT_LIFETIME_MS),
+      },
     });
     await database.team.createMany({
       data: [
@@ -676,6 +714,11 @@ export async function seedBrowserTestDatabase(input: {
         teams: { prosecution: sixProsecution, defense: sixDefense },
       },
       emptyTournament,
+      bootstrap: {
+        tournament: bootstrapTournament,
+        grantSelector: bootstrapGrantSelector,
+        email: bootstrapEmail,
+      },
       foreign: {
         tournament: foreignTournament,
         pairing: foreignPairing,

@@ -20,14 +20,15 @@ when preparing a new development machine.
 
 The same suite can target the authorized disposable Neon schema database with
 `npm run test:e2e:postgresql`. The runner requires the guarded
-`NEON_POC_DATABASE_URL`, `NEON_POC_DIRECT_URL`, and
-`NEON_POC_CONFIRM_DISPOSABLE` variables plus an exact
-`TRIALTAB_E2E_CONFIRM_REMOTE_WRITES=trialtab_poc_schema_01` confirmation. It
-verifies the database name, completed baseline migration, and empty application
-tables before seeding. Test records use a unique run identifier and are removed
-by their recorded IDs after Chromium exits. Connection URLs are never written
-to the browser fixture-state file or forwarded to the application under the PoC
-variable names.
+`TRIALTAB_CONCURRENCY_*` target variables documented in
+`docs/testing/postgresql-browser-e2e.md`, plus the exact browser-specific
+`TRIALTAB_E2E_CONFIRM_POSTGRES_WRITES=BROWSER_E2E:<database>@<branch-id>`
+confirmation. It verifies the canonical database marker, direct and pooled
+endpoints, completed baseline migration and checksum, complete schema catalog,
+and zero application rows before seeding. Test records use a unique run
+identifier and successful cleanup runs in one guarded transaction using only
+verified fixture IDs. Failed remote runs preserve their evidence. Connection
+URLs are never written to browser fixture state or reports.
 
 ## Getting Started
 

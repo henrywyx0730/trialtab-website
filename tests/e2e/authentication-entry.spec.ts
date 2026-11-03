@@ -3,12 +3,15 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Browser } from "@playwright/test";
 
 import type { BrowserTestState } from "./support/seed";
+import {
+  e2eEmailMessageCount,
+  waitForAuthenticationOtp,
+} from "./support/email-sink";
 
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
 if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
 
 const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
-const selector = "MDEyMzQ1Njc4OWFiY2RlZg";
 
 test.skip(
   process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official",
@@ -33,76 +36,17 @@ async function authenticatedContext(browser: Browser, token: string) {
 test("email OTP sign-in replaces the login route and logout restores signed-out state", async ({
   page,
 }) => {
-  let authenticated = false;
-
-  await page.route("**/api/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
-    if (path === "/api/auth/me") {
-      await route.fulfill({
-        status: authenticated ? 200 : 401,
-        contentType: "application/json",
-        body: JSON.stringify(
-          authenticated
-            ? {
-                authenticated: true,
-                user: { id: "browser-user" },
-                csrfToken: "browser-csrf",
-              }
-            : { authenticated: false }
-        ),
-      });
-      return;
-    }
-    if (path === "/api/auth/challenges") {
-      await route.fulfill({
-        status: 202,
-        contentType: "application/json",
-        body: JSON.stringify({ ok: true, selector }),
-      });
-      return;
-    }
-    if (path === "/api/auth/challenges/verify") {
-      expect(route.request().postDataJSON()).toEqual({
-        selector,
-        otp: "ABCD-2345",
-      });
-      authenticated = true;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({
-          ok: true,
-          user: { id: "browser-user" },
-          csrfToken: "browser-csrf",
-        }),
-      });
-      return;
-    }
-    if (path === "/api/auth/logout") {
-      authenticated = false;
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ ok: true }),
-      });
-      return;
-    }
-    if (path === "/api/tournaments") {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify([]),
-      });
-      return;
-    }
-    await route.continue();
-  });
-
+  const messageCount = e2eEmailMessageCount();
   await page.goto("/");
   await page.getByRole("link", { name: "Sign in with email" }).click();
-  await page.getByLabel("Email address").fill("judge@example.test");
+  await page.getByLabel("Email address").fill("judge-a@example.test");
   await page.getByRole("button", { name: "Send sign-in code" }).click();
-  await page.getByLabel("Sign-in code").fill("ABCD-2345");
+  const otp = await waitForAuthenticationOtp({
+    recipientEmail: "judge-a@example.test",
+    purpose: "SIGN_IN",
+    after: messageCount,
+  });
+  await page.getByLabel("Sign-in code").fill(otp);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 
   await expect(page).toHaveURL(/\/$/);

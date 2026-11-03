@@ -22,7 +22,7 @@ export function createPostgresqlPrismaClient(
   // boundary cast keeps domain services provider-neutral while their Prisma
   // namespaces remain nominally distinct.
   const nativeClient = new NativePostgresqlPrismaClient({ adapter });
-  if (!hasVercelDeploymentMarkers(environment)) {
+  if (!hasVercelDeploymentMarkers(environment) && !configuration.branchId) {
     return nativeClient as unknown as ApplicationPrismaClient;
   }
 

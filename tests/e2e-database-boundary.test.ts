@@ -8,6 +8,7 @@ import {
   sanitizeBrowserTestDatabaseState,
 } from "./e2e/support/database";
 import { createBrowserTestFixtureIds } from "./e2e/support/seed";
+import { assertPostgresqlBaselineMigration } from "./support/postgresql-test-baseline";
 import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
@@ -34,6 +35,8 @@ function postgresqlEnvironment() {
     TRIALTAB_CONCURRENCY_EXPECTED_DATA_PARTITION: "beta",
     TRIALTAB_CONCURRENCY_CONFIRM_WRITES:
       `CONCURRENCY_TEST:${databaseName}@${branchId}`,
+    TRIALTAB_E2E_CONFIRM_POSTGRES_WRITES:
+      `BROWSER_E2E:${databaseName}@${branchId}`,
   };
 }
 
@@ -47,6 +50,12 @@ test("browser tests keep SQLite as the default isolated backend", () => {
       applicationEnvironment: {
         DATABASE_URL: "file:/tmp/trialtab-e2e/test.db",
         TRIALTAB_DATABASE_BACKEND: "sqlite",
+        TRIALTAB_APPLICATION_MODE: "beta",
+        TRIALTAB_DATA_PARTITION: "beta",
+        NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "beta",
+        NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: "http://127.0.0.1:3418",
+        NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: "http://127.0.0.1:3417",
+        NUMT_PUBLIC_APP_ORIGIN: "http://127.0.0.1:3417",
       },
       databaseIdentity: "sqlite-disposable",
     }
@@ -63,6 +72,16 @@ test("PostgreSQL browser tests require matching guarded Neon URLs and write conf
   assert.deepEqual(configuration.applicationEnvironment, {
     TRIALTAB_DATABASE_BACKEND: "postgresql",
     TRIALTAB_POSTGRES_DATABASE_URL: pooledUrl,
+    TRIALTAB_POSTGRES_EXPECTED_DATABASE: databaseName,
+    TRIALTAB_POSTGRES_EXPECTED_HOST: directHost,
+    TRIALTAB_POSTGRES_EXPECTED_ROLE: role,
+    TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: branchId,
+    TRIALTAB_APPLICATION_MODE: "beta",
+    TRIALTAB_DATA_PARTITION: "beta",
+    NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "beta",
+    NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: "http://127.0.0.1:3418",
+    NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: "http://127.0.0.1:3417",
+    NUMT_PUBLIC_APP_ORIGIN: "http://127.0.0.1:3417",
   });
   assert.deepEqual(configuration.postgresqlTarget, {
     branchId,
@@ -76,14 +95,59 @@ test("PostgreSQL browser tests require matching guarded Neon URLs and write conf
 });
 
 test("PostgreSQL browser tests fail closed without exact remote-write authorization", () => {
-  for (const confirmation of [undefined, "CONCURRENCY_TEST:wrong@branch"]) {
+  for (const confirmation of [undefined, "BROWSER_E2E:wrong@branch"]) {
     assert.throws(
       () =>
         resolveBrowserTestDatabaseConfiguration({
           ...postgresqlEnvironment(),
-          TRIALTAB_CONCURRENCY_CONFIRM_WRITES: confirmation,
+          TRIALTAB_E2E_CONFIRM_POSTGRES_WRITES: confirmation,
         }),
       /browser database configuration is invalid/i
+    );
+  }
+});
+
+test("PostgreSQL browser tests reject inherited Official and deployment configuration", () => {
+  for (const override of [
+    { TRIALTAB_APPLICATION_MODE: "official" },
+    { TRIALTAB_DATA_PARTITION: "official" },
+    { NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "official" },
+    { NUMT_PUBLIC_APP_ORIGIN: "https://trialtab.org" },
+    { NODE_ENV: "production" },
+    { VERCEL: "1" },
+    { VERCEL_ENV: "production" },
+    { TRIALTAB_DEPLOYMENT_TARGET: "vercel" },
+  ]) {
+    assert.throws(
+      () =>
+        resolveBrowserTestDatabaseConfiguration({
+          ...postgresqlEnvironment(),
+          ...override,
+        }),
+      /browser database configuration is invalid/i
+    );
+  }
+});
+
+test("PostgreSQL browser baseline rejects mismatched or unfinished migration metadata", () => {
+  const completed = {
+    migration_name: "0001_complete_foundation",
+    checksum: "expected-checksum",
+    finished_at: new Date("2026-01-01T00:00:00.000Z"),
+    rolled_back_at: null,
+  };
+  assert.doesNotThrow(() =>
+    assertPostgresqlBaselineMigration([completed], "expected-checksum")
+  );
+  for (const migrations of [
+    [{ ...completed, checksum: "wrong" }],
+    [{ ...completed, finished_at: null }],
+    [{ ...completed, rolled_back_at: new Date("2026-01-02T00:00:00.000Z") }],
+    [completed, completed],
+  ]) {
+    assert.throws(
+      () => assertPostgresqlBaselineMigration(migrations, "expected-checksum"),
+      /baseline migration is invalid/i
     );
   }
 });
@@ -223,6 +287,66 @@ test("browser cleanup rejects fixture IDs outside the recorded ownership scope",
       /unowned cleanup scope/i
     );
     assert.equal(await database.tournament.count(), 1);
+  } finally {
+    await database.$disconnect();
+    temporary.cleanup();
+  }
+});
+
+test("browser cleanup rolls back every deletion when an unowned relationship blocks cleanup", async () => {
+  const temporary = createDisposableTestDatabase("trialtab-e2e-cleanup-rollback-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const configuration = resolveBrowserTestDatabaseConfiguration({
+    DATABASE_URL: temporary.databaseUrl,
+  });
+  const database = createBrowserTestDatabaseClient(configuration);
+  const fixtureId = "e2e-cleanup-rollback";
+  const fixtureIds = createBrowserTestFixtureIds(fixtureId);
+  try {
+    await database.tournament.create({
+      data: {
+        id: fixtureIds.tournaments[0],
+        name: "Rollback fixture",
+        rounds: 1,
+        format: "4v4",
+      },
+    });
+    await database.user.create({ data: { id: "unowned-cleanup-user" } });
+    await database.tournamentMembership.create({
+      data: {
+        id: "unowned-cleanup-membership",
+        userId: "unowned-cleanup-user",
+        tournamentId: fixtureIds.tournaments[0],
+        role: "JUDGE",
+      },
+    });
+
+    await assert.rejects(
+      cleanupBrowserTestDatabase({
+        configuration,
+        database,
+        state: {
+          database: {
+            backend: "sqlite",
+            databaseIdentity: configuration.databaseIdentity,
+          },
+          fixtureId,
+          fixtureIds,
+        },
+      })
+    );
+    assert.equal(
+      await database.tournament.count({
+        where: { id: fixtureIds.tournaments[0] },
+      }),
+      1
+    );
+    assert.equal(
+      await database.tournamentMembership.count({
+        where: { id: "unowned-cleanup-membership" },
+      }),
+      1
+    );
   } finally {
     await database.$disconnect();
     temporary.cleanup();

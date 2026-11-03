@@ -1,3 +1,7 @@
+import { PrismaNeon } from "@prisma/adapter-neon";
+
+import { PrismaClient as NativePostgresqlPrismaClient } from "../../../app/generated/prisma-postgresql/client";
+import { resolveApplicationModeConfiguration } from "../../../lib/application-mode";
 import {
   createApplicationPrismaClient,
   type ApplicationPrismaClient,
@@ -7,6 +11,10 @@ import {
   verifyPostgresqlConcurrencyTarget,
   type PostgresqlConcurrencyTarget,
 } from "../../support/postgresql-concurrency-target";
+import {
+  POSTGRESQL_APPLICATION_TABLES,
+  verifyPostgresqlTestBaseline,
+} from "../../support/postgresql-test-baseline";
 import {
   createBrowserTestFixtureIds,
   type BrowserTestFixtureIds,
@@ -26,31 +34,10 @@ export type BrowserTestDatabaseConfiguration = Readonly<{
   postgresqlTarget?: PostgresqlConcurrencyTarget;
 }>;
 
-export const applicationTables = [
-  "Tournament",
-  "User",
-  "Session",
-  "UserEmail",
-  "AuthenticationChallenge",
-  "AdminBootstrapGrant",
-  "TournamentMembership",
-  "TournamentIdentity",
-  "ActivationCredential",
-  "InvitationDeliveryAttempt",
-  "InvitationDeliveryProviderEvent",
-  "Team",
-  "Pairing",
-  "Ballot",
-  "BallotRevision",
-  "Score",
-  "Judge",
-  "JudgeConflict",
-  "TeamMember",
-  "RoundRoleAssignment",
-  "JudgeAssignment",
-  "AwardNomination",
-  "UserAccount",
-] as const;
+export const applicationTables = POSTGRESQL_APPLICATION_TABLES;
+
+const betaOrigin = "http://127.0.0.1:3417";
+const officialOrigin = "http://127.0.0.1:3418";
 
 function reject(): never {
   throw new Error(CONFIGURATION_ERROR);
@@ -65,16 +52,76 @@ export function resolveBrowserTestDatabaseConfiguration(
     if (!databaseUrl?.startsWith("file:/") || /dev\.db|\.backup\.db/i.test(databaseUrl)) {
       reject();
     }
+    const configuredMode = Boolean(
+      environment.TRIALTAB_APPLICATION_MODE ||
+        environment.TRIALTAB_DATA_PARTITION ||
+        environment.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE ||
+        environment.NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN ||
+        environment.NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN
+    );
+    let modeEnvironment: Readonly<Record<string, string>>;
+    if (configuredMode) {
+      try {
+        const mode = resolveApplicationModeConfiguration(environment);
+        if (mode.deployed || mode.currentOrigin !== betaOrigin) reject();
+        modeEnvironment = {
+          TRIALTAB_APPLICATION_MODE: mode.mode,
+          TRIALTAB_DATA_PARTITION: mode.dataPartition,
+          NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: mode.mode,
+          NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: mode.officialOrigin ?? "",
+          NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: mode.betaOrigin ?? "",
+          NUMT_PUBLIC_APP_ORIGIN: mode.currentOrigin,
+        };
+      } catch {
+        reject();
+      }
+    } else {
+      modeEnvironment = {
+        TRIALTAB_APPLICATION_MODE: "beta",
+        TRIALTAB_DATA_PARTITION: "beta",
+        NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "beta",
+        NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: officialOrigin,
+        NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: betaOrigin,
+        NUMT_PUBLIC_APP_ORIGIN: betaOrigin,
+      };
+    }
     return {
       backend: "sqlite",
       applicationEnvironment: {
         DATABASE_URL: databaseUrl,
         TRIALTAB_DATABASE_BACKEND: "sqlite",
+        ...modeEnvironment,
       },
       databaseIdentity: "sqlite-disposable",
     };
   }
   if (selected !== "postgresql") reject();
+
+  const forbiddenDeployment = [
+    "VERCEL",
+    "VERCEL_ENV",
+    "TRIALTAB_DEPLOYMENT_TARGET",
+  ].some((name) => environment[name] !== undefined);
+  const expectedOrUnset = [
+    ["TRIALTAB_APPLICATION_MODE", "beta"],
+    ["TRIALTAB_DATA_PARTITION", "beta"],
+    ["NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE", "beta"],
+    ["NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN", officialOrigin],
+    ["NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN", betaOrigin],
+    ["NUMT_PUBLIC_APP_ORIGIN", betaOrigin],
+  ] as const;
+  if (
+    forbiddenDeployment ||
+    environment.NODE_ENV === "production" ||
+    environment.DATABASE_URL?.trim() ||
+    environment.TRIALTAB_POSTGRES_DATABASE_URL?.trim() ||
+    expectedOrUnset.some(
+      ([name, expected]) =>
+        environment[name] !== undefined && environment[name] !== expected
+    )
+  ) {
+    reject();
+  }
 
   let target: PostgresqlConcurrencyTarget;
   try {
@@ -82,11 +129,27 @@ export function resolveBrowserTestDatabaseConfiguration(
   } catch {
     reject();
   }
+  if (
+    environment.TRIALTAB_E2E_CONFIRM_POSTGRES_WRITES?.trim() !==
+    `BROWSER_E2E:${target.databaseName}@${target.branchId}`
+  ) {
+    reject();
+  }
   return {
     backend: "postgresql",
     applicationEnvironment: {
       TRIALTAB_DATABASE_BACKEND: "postgresql",
       TRIALTAB_POSTGRES_DATABASE_URL: target.runtimeUrl,
+      TRIALTAB_POSTGRES_EXPECTED_DATABASE: target.databaseName,
+      TRIALTAB_POSTGRES_EXPECTED_HOST: target.directHost,
+      TRIALTAB_POSTGRES_EXPECTED_ROLE: target.role,
+      TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: target.branchId,
+      TRIALTAB_APPLICATION_MODE: "beta",
+      TRIALTAB_DATA_PARTITION: "beta",
+      NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "beta",
+      NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: officialOrigin,
+      NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: betaOrigin,
+      NUMT_PUBLIC_APP_ORIGIN: betaOrigin,
     },
     databaseIdentity: target.databaseName,
     postgresqlTarget: target,
@@ -122,23 +185,28 @@ export async function assertBrowserTestDatabaseReady(input: {
 }) {
   if (input.configuration.backend === "sqlite") return;
   if (!input.configuration.postgresqlTarget) reject();
-  await verifyPostgresqlConcurrencyTarget(
-    input.database,
-    input.configuration.postgresqlTarget
-  );
-
-  const migrations = await input.database.$queryRaw<Array<{ count: bigint }>>`
-    SELECT COUNT(*)::bigint AS count
-    FROM "_prisma_migrations"
-    WHERE "finished_at" IS NOT NULL AND "rolled_back_at" IS NULL
-  `;
-  if (migrations[0]?.count !== BigInt(1)) reject();
-
-  for (const table of applicationTables) {
-    const rows = await input.database.$queryRawUnsafe<Array<{ count: bigint }>>(
-      `SELECT COUNT(*)::bigint AS count FROM "${table}"`
-    );
-    if (rows[0]?.count !== BigInt(0)) reject();
+  try {
+    await verifyPostgresqlTestBaseline({
+      database: input.database,
+      target: input.configuration.postgresqlTarget,
+      requireEmpty: true,
+    });
+    const direct = new NativePostgresqlPrismaClient({
+      adapter: new PrismaNeon({
+        connectionString: input.configuration.postgresqlTarget.directUrl,
+      }),
+    }) as unknown as ApplicationPrismaClient;
+    try {
+      await verifyPostgresqlTestBaseline({
+        database: direct,
+        target: input.configuration.postgresqlTarget,
+        requireEmpty: true,
+      });
+    } finally {
+      await direct.$disconnect();
+    }
+  } catch {
+    reject();
   }
 }
 
@@ -175,141 +243,312 @@ export async function cleanupBrowserTestDatabase(input: {
     );
   }
 
-  const emailRows = await database.userEmail.findMany({
-    where: { id: { in: [...state.fixtureIds.userEmails] } },
-    select: { normalizedEmail: true },
+  const cleanupInTransaction = async (transaction: unknown) => {
+    const database = transaction as ApplicationPrismaClient;
+    if (configuration.backend === "postgresql") {
+      if (!configuration.postgresqlTarget) reject();
+      await verifyPostgresqlTestBaseline({
+        database,
+        target: configuration.postgresqlTarget,
+        requireEmpty: false,
+      });
+    }
+
+  const [tournamentRows, teamRows, pairingRows, judgeRows, fixedUserRows] =
+    await Promise.all([
+      database.tournament.findMany({
+        where: { id: { in: [...state.fixtureIds.tournaments] } },
+        select: { id: true },
+      }),
+      database.team.findMany({
+        where: { id: { in: [...state.fixtureIds.teams] } },
+        select: { id: true },
+      }),
+      database.pairing.findMany({
+        where: { id: { in: [...state.fixtureIds.pairings] } },
+        select: { id: true },
+      }),
+      database.judge.findMany({
+        where: { id: { in: [...state.fixtureIds.judges] } },
+        select: { id: true },
+      }),
+      database.user.findMany({
+        where: { id: { in: [...state.fixtureIds.users] } },
+        select: { id: true },
+      }),
+    ]);
+  const identityOwners = await database.tournamentIdentity.findMany({
+    where: { id: { in: [...state.fixtureIds.identities] } },
+    select: { id: true, claimedByUserId: true },
   });
+  const bootstrapGrants = await database.adminBootstrapGrant.findMany({
+    where: { id: { in: [...state.fixtureIds.bootstrapGrants] } },
+    select: { id: true, resultingUserId: true, tournamentId: true },
+  });
+  if (
+    bootstrapGrants.some(
+      (grant) => !state.fixtureIds.tournaments.includes(grant.tournamentId)
+    )
+  ) {
+    throw new Error("Browser fixture cleanup rejected an unowned bootstrap grant.");
+  }
+  const ownedUserIds = [
+    ...new Set([
+      ...fixedUserRows.map(({ id }) => id),
+      ...identityOwners.flatMap(({ claimedByUserId }) =>
+        claimedByUserId ? [claimedByUserId] : []
+      ),
+      ...bootstrapGrants.flatMap(({ resultingUserId }) =>
+        resultingUserId ? [resultingUserId] : []
+      ),
+    ]),
+  ];
+
+  const emailRows = await database.userEmail.findMany({
+    where: {
+      OR: [
+        { id: { in: [...state.fixtureIds.userEmails] } },
+        { userId: { in: ownedUserIds } },
+      ],
+    },
+    select: { id: true, normalizedEmail: true, userId: true },
+  });
+  if (emailRows.some(({ userId }) => !ownedUserIds.includes(userId))) {
+    throw new Error("Browser fixture cleanup rejected an unowned email.");
+  }
+  const ownedUserEmailIds = emailRows.map(({ id }) => id);
   const normalizedEmails = [
     ...emailRows.map(({ normalizedEmail }) => normalizedEmail),
     `${state.fixtureId}@example.test`,
   ];
+  const ids = <T extends { id: string }>(rows: readonly T[]) =>
+    [...new Set(rows.map(({ id }) => id))];
   const credentials = await database.activationCredential.findMany({
     where: { tournamentIdentityId: { in: [...state.fixtureIds.identities] } },
     select: { id: true },
   });
-  const credentialIds = credentials.map(({ id }) => id);
+  const credentialIds = ids(credentials);
   const deliveryAttempts = credentialIds.length
     ? await database.invitationDeliveryAttempt.findMany({
         where: { activationCredentialId: { in: credentialIds } },
         select: { id: true },
       })
     : [];
-  const deliveryAttemptIds = deliveryAttempts.map(({ id }) => id);
+  const deliveryAttemptIds = ids(deliveryAttempts);
+  const providerEvents = deliveryAttemptIds.length
+    ? await database.invitationDeliveryProviderEvent.findMany({
+        where: { invitationDeliveryAttemptId: { in: deliveryAttemptIds } },
+        select: { id: true },
+      })
+    : [];
+  const providerEventIds = ids(providerEvents);
   const ballots = await database.ballot.findMany({
     where: { pairingId: { in: [...state.fixtureIds.pairings] } },
     select: { id: true },
   });
-  const ballotIds = ballots.map(({ id }) => id);
-
-  if (ballotIds.length > 0) {
-    await database.ballotRevision.deleteMany({
-      where: { ballotId: { in: ballotIds } },
-    });
-    await database.score.deleteMany({ where: { ballotId: { in: ballotIds } } });
-    await database.awardNomination.deleteMany({
-      where: { ballotId: { in: ballotIds } },
-    });
-    await database.ballot.deleteMany({ where: { id: { in: ballotIds } } });
-  }
-
-  if (deliveryAttemptIds.length > 0) {
-    await database.invitationDeliveryProviderEvent.deleteMany({
-      where: { invitationDeliveryAttemptId: { in: deliveryAttemptIds } },
-    });
-    await database.invitationDeliveryAttempt.deleteMany({
-      where: { id: { in: deliveryAttemptIds } },
-    });
-  }
-  if (credentialIds.length > 0) {
-    await database.activationCredential.deleteMany({
-      where: { id: { in: credentialIds } },
-    });
-  }
-  await database.authenticationChallenge.deleteMany({
+  const ballotIds = ids(ballots);
+  const [revisions, scores, nominations] = ballotIds.length
+    ? await Promise.all([
+        database.ballotRevision.findMany({
+          where: { ballotId: { in: ballotIds } },
+          select: { id: true },
+        }),
+        database.score.findMany({
+          where: { ballotId: { in: ballotIds } },
+          select: { id: true },
+        }),
+        database.awardNomination.findMany({
+          where: { ballotId: { in: ballotIds } },
+          select: { id: true },
+        }),
+      ])
+    : [[], [], []];
+  const authenticationChallenges = await database.authenticationChallenge.findMany({
     where: {
       OR: [
-        { userId: { in: [...state.fixtureIds.users] } },
+        { userId: { in: ownedUserIds } },
         ...(normalizedEmails.length > 0
           ? [{ normalizedEmail: { in: normalizedEmails } }]
           : []),
       ],
     },
+    select: { id: true },
   });
-  await database.adminBootstrapGrant.deleteMany({
-    where: {
-      OR: [
-        { tournamentId: { in: [...state.fixtureIds.tournaments] } },
-        { resultingUserId: { in: [...state.fixtureIds.users] } },
-      ],
-    },
-  });
-
-  await database.roundRoleAssignment.deleteMany({
+  const roundRoles = await database.roundRoleAssignment.findMany({
     where: { pairingId: { in: [...state.fixtureIds.pairings] } },
+    select: { id: true },
   });
-  await database.judgeConflict.deleteMany({
+  const judgeConflicts = await database.judgeConflict.findMany({
     where: { judgeId: { in: [...state.fixtureIds.judges] } },
+    select: { id: true },
   });
-  await database.judgeAssignment.deleteMany({
+  const assignments = await database.judgeAssignment.findMany({
     where: { pairingId: { in: [...state.fixtureIds.pairings] } },
+    select: { id: true },
   });
-  await database.tournamentIdentity.deleteMany({
-    where: { id: { in: [...state.fixtureIds.identities] } },
-  });
-  await database.tournamentMembership.deleteMany({
+  const memberships = await database.tournamentMembership.findMany({
     where: {
-      userId: { in: [...state.fixtureIds.users] },
+      userId: { in: ownedUserIds },
       tournamentId: { in: [...state.fixtureIds.tournaments] },
     },
+    select: { id: true },
   });
-  await database.session.deleteMany({
-    where: { userId: { in: [...state.fixtureIds.users] } },
+  const sessions = await database.session.findMany({
+    where: { userId: { in: ownedUserIds } },
+    select: { id: true },
   });
-  await database.userEmail.deleteMany({
-    where: { id: { in: [...state.fixtureIds.userEmails] } },
-  });
-  await database.teamMember.deleteMany({
+  const teamMembers = await database.teamMember.findMany({
     where: { teamId: { in: [...state.fixtureIds.teams] } },
+    select: { id: true },
   });
-  await database.userAccount.deleteMany({
+  const userAccounts = await database.userAccount.findMany({
     where: { tournamentId: { in: [...state.fixtureIds.tournaments] } },
+    select: { id: true },
   });
-  await database.judge.deleteMany({
-    where: { id: { in: [...state.fixtureIds.judges] } },
-  });
-  await database.pairing.deleteMany({
-    where: { id: { in: [...state.fixtureIds.pairings] } },
-  });
-  await database.team.deleteMany({
-    where: { id: { in: [...state.fixtureIds.teams] } },
-  });
-  await database.user.deleteMany({
-    where: { id: { in: [...state.fixtureIds.users] } },
-  });
-  await database.tournament.deleteMany({
-    where: { id: { in: [...state.fixtureIds.tournaments] } },
-  });
+  const owned = {
+    tournaments: ids(tournamentRows),
+    users: ownedUserIds,
+    sessions: ids(sessions),
+    userEmails: ownedUserEmailIds,
+    authenticationChallenges: ids(authenticationChallenges),
+    bootstrapGrants: ids(bootstrapGrants),
+    memberships: ids(memberships),
+    identities: ids(identityOwners),
+    credentials: credentialIds,
+    deliveryAttempts: deliveryAttemptIds,
+    providerEvents: providerEventIds,
+    teams: ids(teamRows),
+    pairings: ids(pairingRows),
+    ballots: ballotIds,
+    revisions: ids(revisions),
+    scores: ids(scores),
+    judges: ids(judgeRows),
+    judgeConflicts: ids(judgeConflicts),
+    teamMembers: ids(teamMembers),
+    roundRoles: ids(roundRoles),
+    assignments: ids(assignments),
+    nominations: ids(nominations),
+    userAccounts: ids(userAccounts),
+  };
 
-  const residualCounts = await Promise.all([
-    database.tournament.count({
-      where: { id: { in: [...state.fixtureIds.tournaments] } },
-    }),
-    database.user.count({ where: { id: { in: [...state.fixtureIds.users] } } }),
-    database.team.count({ where: { id: { in: [...state.fixtureIds.teams] } } }),
-    database.pairing.count({
-      where: { id: { in: [...state.fixtureIds.pairings] } },
-    }),
-    database.judge.count({ where: { id: { in: [...state.fixtureIds.judges] } } }),
-    database.judgeAssignment.count({
-      where: { id: { in: [...state.fixtureIds.assignments] } },
-    }),
-    database.session.count({
-      where: { id: { in: [...state.fixtureIds.sessions] } },
-    }),
-    database.ballot.count({ where: { id: { in: ballotIds } } }),
-  ]);
-  if (residualCounts.some((count) => count !== 0)) {
-    throw new Error("Browser fixture cleanup left fixture-owned records.");
+  if (configuration.backend === "postgresql") {
+    const actualCounts = await Promise.all([
+      database.tournament.count(), database.user.count(), database.session.count(),
+      database.userEmail.count(), database.authenticationChallenge.count(),
+      database.adminBootstrapGrant.count(), database.tournamentMembership.count(),
+      database.tournamentIdentity.count(), database.activationCredential.count(),
+      database.invitationDeliveryAttempt.count(),
+      database.invitationDeliveryProviderEvent.count(), database.team.count(),
+      database.pairing.count(), database.ballot.count(), database.ballotRevision.count(),
+      database.score.count(), database.judge.count(), database.judgeConflict.count(),
+      database.teamMember.count(), database.roundRoleAssignment.count(),
+      database.judgeAssignment.count(), database.awardNomination.count(),
+      database.userAccount.count(),
+    ]);
+    const ownedCounts = Object.values(owned).map((values) => values.length);
+    if (JSON.stringify(actualCounts) !== JSON.stringify(ownedCounts)) {
+      throw new Error("Browser fixture cleanup found application data outside its ownership graph.");
+    }
+  }
+
+  async function deleteExact(
+    label: string,
+    expected: readonly string[],
+    operation: () => Promise<{ count: number }>
+  ) {
+    if (new Set(expected).size !== expected.length) {
+      throw new Error(`Browser fixture cleanup found duplicate ${label} IDs.`);
+    }
+    if (expected.length === 0) return;
+    const result = await operation();
+    if (result.count !== expected.length) {
+      throw new Error(`Browser fixture cleanup found an unexpected ${label} deletion count.`);
+    }
+  }
+
+  await deleteExact("provider event", owned.providerEvents, () =>
+    database.invitationDeliveryProviderEvent.deleteMany({ where: { id: { in: owned.providerEvents } } })
+  );
+  await deleteExact("delivery attempt", owned.deliveryAttempts, () =>
+    database.invitationDeliveryAttempt.deleteMany({ where: { id: { in: owned.deliveryAttempts } } })
+  );
+  await deleteExact("activation credential", owned.credentials, () =>
+    database.activationCredential.deleteMany({ where: { id: { in: owned.credentials } } })
+  );
+  await deleteExact("authentication challenge", owned.authenticationChallenges, () =>
+    database.authenticationChallenge.deleteMany({ where: { id: { in: owned.authenticationChallenges } } })
+  );
+  await deleteExact("Ballot revision", owned.revisions, () =>
+    database.ballotRevision.deleteMany({ where: { id: { in: owned.revisions } } })
+  );
+  await deleteExact("Score", owned.scores, () =>
+    database.score.deleteMany({ where: { id: { in: owned.scores } } })
+  );
+  await deleteExact("award nomination", owned.nominations, () =>
+    database.awardNomination.deleteMany({ where: { id: { in: owned.nominations } } })
+  );
+  await deleteExact("Ballot", owned.ballots, () =>
+    database.ballot.deleteMany({ where: { id: { in: owned.ballots } } })
+  );
+  await deleteExact("round role", owned.roundRoles, () =>
+    database.roundRoleAssignment.deleteMany({ where: { id: { in: owned.roundRoles } } })
+  );
+  await deleteExact("Judge conflict", owned.judgeConflicts, () =>
+    database.judgeConflict.deleteMany({ where: { id: { in: owned.judgeConflicts } } })
+  );
+  await deleteExact("Judge assignment", owned.assignments, () =>
+    database.judgeAssignment.deleteMany({ where: { id: { in: owned.assignments } } })
+  );
+  await deleteExact("Tournament identity", owned.identities, () =>
+    database.tournamentIdentity.deleteMany({ where: { id: { in: owned.identities } } })
+  );
+  await deleteExact("membership", owned.memberships, () =>
+    database.tournamentMembership.deleteMany({ where: { id: { in: owned.memberships } } })
+  );
+  await deleteExact("Session", owned.sessions, () =>
+    database.session.deleteMany({ where: { id: { in: owned.sessions } } })
+  );
+  await deleteExact("User email", owned.userEmails, () =>
+    database.userEmail.deleteMany({ where: { id: { in: owned.userEmails } } })
+  );
+  await deleteExact("bootstrap grant", owned.bootstrapGrants, () =>
+    database.adminBootstrapGrant.deleteMany({ where: { id: { in: owned.bootstrapGrants } } })
+  );
+  await deleteExact("Team member", owned.teamMembers, () =>
+    database.teamMember.deleteMany({ where: { id: { in: owned.teamMembers } } })
+  );
+  await deleteExact("User account", owned.userAccounts, () =>
+    database.userAccount.deleteMany({ where: { id: { in: owned.userAccounts } } })
+  );
+  await deleteExact("Judge", owned.judges, () =>
+    database.judge.deleteMany({ where: { id: { in: owned.judges } } })
+  );
+  await deleteExact("Pairing", owned.pairings, () =>
+    database.pairing.deleteMany({ where: { id: { in: owned.pairings } } })
+  );
+  await deleteExact("Team", owned.teams, () =>
+    database.team.deleteMany({ where: { id: { in: owned.teams } } })
+  );
+  await deleteExact("User", owned.users, () =>
+    database.user.deleteMany({ where: { id: { in: owned.users } } })
+  );
+  await deleteExact("Tournament", owned.tournaments, () =>
+    database.tournament.deleteMany({ where: { id: { in: owned.tournaments } } })
+  );
+  };
+
+  await database.$transaction(
+    async (transaction) => cleanupInTransaction(transaction),
+    configuration.backend === "postgresql"
+      ? { isolationLevel: "Serializable" }
+      : undefined
+  );
+  if (configuration.backend === "postgresql" && configuration.postgresqlTarget) {
+    await verifyPostgresqlTestBaseline({
+      database,
+      target: configuration.postgresqlTarget,
+      requireEmpty: true,
+    });
   }
 }
 

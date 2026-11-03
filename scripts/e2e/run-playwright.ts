@@ -25,6 +25,7 @@ const requiredNodeVersion = "v24.21.0";
 const baseURL = "http://127.0.0.1:3417";
 const csrfKey = Buffer.alloc(32, 41).toString("base64");
 const otpKey = Buffer.alloc(32, 43).toString("base64");
+const activationKey = Buffer.alloc(32, 44).toString("base64");
 const webhookSecret = `whsec_${Buffer.alloc(32, 42).toString("base64")}`;
 
 function assertOutsideRepository(path: string) {
@@ -57,6 +58,7 @@ async function main() {
 
   const temporary = createDisposableTestDatabase("trialtab-e2e-");
   const statePath = resolve(temporary.directory, "browser-state.json");
+  const emailSinkPath = resolve(temporary.directory, "email-messages.jsonl");
   let database: ReturnType<typeof createBrowserTestDatabaseClient> | undefined;
   let state: BrowserTestState | undefined;
   let cleanupScope:
@@ -71,6 +73,7 @@ async function main() {
     assertOutsideRepository(temporary.directory);
     assertOutsideRepository(temporary.databasePath);
     assertOutsideRepository(statePath);
+    assertOutsideRepository(emailSinkPath);
 
     const selectedBackend = process.env.TRIALTAB_E2E_DATABASE_BACKEND?.trim();
     if (!selectedBackend || selectedBackend === "sqlite") {
@@ -121,12 +124,26 @@ async function main() {
       mode: 0o600,
     });
     chmodSync(statePath, 0o600);
+    writeFileSync(emailSinkPath, "", { encoding: "utf8", mode: 0o600 });
+    chmodSync(emailSinkPath, 0o600);
 
     const safeParentEnvironment = { ...process.env };
     for (const name of Object.keys(safeParentEnvironment)) {
       if (
         name.startsWith("NEON_POC_") ||
-        name.startsWith("TRIALTAB_CONCURRENCY_")
+        name.startsWith("TRIALTAB_CONCURRENCY_") ||
+        name === "DATABASE_URL" ||
+        name === "TRIALTAB_POSTGRES_DATABASE_URL" ||
+        name === "TRIALTAB_E2E_EMAIL_SINK_PATH" ||
+        name === "TRIALTAB_APPLICATION_MODE" ||
+        name === "TRIALTAB_DATA_PARTITION" ||
+        name === "NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE" ||
+        name === "NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN" ||
+        name === "NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN" ||
+        name === "NUMT_PUBLIC_APP_ORIGIN" ||
+        name === "VERCEL" ||
+        name === "VERCEL_ENV" ||
+        name === "TRIALTAB_DEPLOYMENT_TARGET"
       ) {
         delete safeParentEnvironment[name];
       }
@@ -150,10 +167,16 @@ async function main() {
           NUMT_AUTH_CSRF_ACTIVE_KEY_VERSION: "e2e",
           NUMT_AUTH_OTP_HMAC_KEYS: `e2e:${otpKey}`,
           NUMT_AUTH_OTP_ACTIVE_KEY_VERSION: "e2e",
+          NUMT_ACTIVATION_ENCRYPTION_KEYS: `e2e:${activationKey}`,
+          NUMT_ACTIVATION_ACTIVE_KEY_VERSION: "e2e",
           NUMT_AUTH_DEVELOPMENT_RATE_LIMIT_BYPASS: "true",
           NUMT_RESEND_WEBHOOK_SECRET: webhookSecret,
           TRIALTAB_E2E_BASE_URL: baseURL,
           TRIALTAB_E2E_STATE_PATH: statePath,
+          ...(configuration.applicationEnvironment.TRIALTAB_APPLICATION_MODE ===
+          "beta"
+            ? { TRIALTAB_E2E_EMAIL_SINK_PATH: emailSinkPath }
+            : {}),
           ...(configuration.postgresqlTarget
             ? {
                 TRIALTAB_E2E_EXPECTED_DATABASE:

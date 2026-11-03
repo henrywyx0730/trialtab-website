@@ -1,4 +1,17 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
+
+import {
+  e2eEmailMessageCount,
+  waitForAuthenticationOtp,
+} from "./support/email-sink";
+import type { BrowserTestState } from "./support/seed";
+
+const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
+if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
+const state = JSON.parse(readFileSync(statePath, "utf8")) as BrowserTestState;
+const officialMode =
+  process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official";
 
 const grant = "A".repeat(43);
 const selectors = [
@@ -40,6 +53,30 @@ test("invalid bootstrap credentials remain generic through the real API", async 
 test("authorized bootstrap UI replaces selectors and restores the live session", async ({
   page,
 }) => {
+  if (!officialMode) {
+    const messageCount = e2eEmailMessageCount();
+    await page.goto("/admin/bootstrap");
+    await page
+      .getByLabel("Bootstrap credential")
+      .fill(state.bootstrap.grantSelector);
+    await page.getByRole("button", { name: "Request verification code" }).click();
+    const otp = await waitForAuthenticationOtp({
+      recipientEmail: state.bootstrap.email,
+      purpose: "ADMIN_BOOTSTRAP",
+      after: messageCount,
+    });
+    await page.getByLabel("Verification code").fill(otp);
+    await page
+      .getByRole("button", { name: "Complete administrator setup" })
+      .click();
+    await expect(
+      page.getByRole("heading", { name: "Administrator access is ready" })
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "Open the Admin Portal" })).toBeVisible();
+    expect(page.url()).not.toContain(state.bootstrap.grantSelector);
+    expect(page.url()).not.toContain(otp);
+    return;
+  }
   const challengeBodies: unknown[] = [];
   let challengeIndex = 0;
   let completionBody: unknown;

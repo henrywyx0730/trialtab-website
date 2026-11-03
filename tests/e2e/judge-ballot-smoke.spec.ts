@@ -233,6 +233,7 @@ async function browserRequestStatus(page: Page, path: string) {
     return {
       status: response.status,
       contentType: response.headers.get("content-type"),
+      body: await response.text(),
     };
   }, path);
 }
@@ -1241,6 +1242,10 @@ test("protected route families preserve scope, CSRF, and bounded public failures
       const response = await browserRequestStatus(page, path);
       expect(response.status, path).toBe(200);
       expect(response.contentType).toContain("text/csv");
+      expect(response.body).toContain("101");
+      expect(response.body).toContain("202");
+      expect(response.body).not.toContain("401");
+      expect(response.body).not.toContain("402");
     }
 
     const foreign = await browserGet(

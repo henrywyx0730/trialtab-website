@@ -83,7 +83,23 @@ export function resolvePostgresqlRuntimeConfiguration(
     invalidConfiguration();
   }
 
-  if (hasVercelDeploymentMarkers(environment)) {
+  const expectedIdentityVariables = [
+    environment.TRIALTAB_POSTGRES_EXPECTED_DATABASE,
+    environment.TRIALTAB_POSTGRES_EXPECTED_ROLE,
+    environment.TRIALTAB_POSTGRES_EXPECTED_HOST,
+    environment.TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID,
+  ];
+  const configuredExpectedIdentity = expectedIdentityVariables.filter(
+    (value) => value !== undefined
+  ).length;
+  if (
+    configuredExpectedIdentity !== 0 &&
+    configuredExpectedIdentity !== expectedIdentityVariables.length
+  ) {
+    invalidConfiguration();
+  }
+
+  if (hasVercelDeploymentMarkers(environment) || configuredExpectedIdentity > 0) {
     const expectedDatabase = environment.TRIALTAB_POSTGRES_EXPECTED_DATABASE?.trim();
     const expectedRole = environment.TRIALTAB_POSTGRES_EXPECTED_ROLE?.trim();
     const expectedHost = environment.TRIALTAB_POSTGRES_EXPECTED_HOST?.trim();

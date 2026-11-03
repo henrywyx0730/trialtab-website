@@ -95,6 +95,39 @@ test("a deployed PostgreSQL runtime is bound to the expected Neon identity", () 
   }
 });
 
+test("an explicitly bound local PostgreSQL runtime requires one complete identity", () => {
+  const local = {
+    TRIALTAB_DATABASE_BACKEND: "postgresql",
+    TRIALTAB_POSTGRES_DATABASE_URL: pooledUrl,
+    TRIALTAB_POSTGRES_EXPECTED_DATABASE: "trialtab_staging",
+    TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID: "br-staging-12345678",
+    TRIALTAB_POSTGRES_EXPECTED_HOST: "example.us-east-2.aws.neon.tech",
+    TRIALTAB_POSTGRES_EXPECTED_ROLE: "trialtab",
+  };
+  assert.deepEqual(resolvePostgresqlRuntimeConfiguration(local), {
+    backend: "postgresql",
+    branchId: "br-staging-12345678",
+    databaseName: "trialtab_staging",
+    databaseUrl: pooledUrl,
+    role: "trialtab",
+  });
+  for (const name of [
+    "TRIALTAB_POSTGRES_EXPECTED_DATABASE",
+    "TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID",
+    "TRIALTAB_POSTGRES_EXPECTED_HOST",
+    "TRIALTAB_POSTGRES_EXPECTED_ROLE",
+  ]) {
+    assert.throws(
+      () =>
+        resolvePostgresqlRuntimeConfiguration({
+          ...local,
+          [name]: undefined,
+        }),
+      PostgresqlRuntimeConfigurationError
+    );
+  }
+});
+
 test("PostgreSQL configuration errors never retain connection credentials", () => {
   const secret = "credential-that-must-not-leak";
   assert.throws(
