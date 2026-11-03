@@ -9,11 +9,13 @@ import {
   createTransactionBarrierDatabase,
   createTransactionDiagnostic,
   databaseErrorCode,
+  databaseErrorDetails,
   DeterministicBarrier,
   ownedFixtureId,
   POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
   POSTGRESQL_CONCURRENCY_TIMING,
+  recordTransactionHttpOutcome,
   runEvidencePreservingScenario,
 } from "./support/postgresql-concurrency-harness";
 
@@ -187,6 +189,36 @@ test("the transaction wrapper pauses before first write and records isolation an
   );
   assert.deepEqual(diagnostics[0].isolationLevels, ["Serializable"]);
   assert.deepEqual(diagnostics[1].errorCodes, ["P2034"]);
+  assert.deepEqual(diagnostics[1].errorFamilies, ["serialization-conflict"]);
+  assert.deepEqual(
+    diagnostics[0].events.map(({ stage }) => stage),
+    [
+      "transaction-acquisition-start",
+      "transaction-callback-entry",
+      "authoritative-reads-complete",
+      "barrier-entry",
+      "barrier-release",
+      "first-write-start",
+      "first-write-complete",
+      "transaction-callback-complete",
+      "transaction-committed",
+    ]
+  );
+  assert.deepEqual(
+    diagnostics[1].events.map(({ stage }) => stage),
+    [
+      "transaction-acquisition-start",
+      "transaction-callback-entry",
+      "authoritative-reads-complete",
+      "barrier-entry",
+      "barrier-release",
+      "first-write-start",
+      "transaction-rolled-back",
+    ]
+  );
+  assert.ok(
+    diagnostics.flatMap(({ events }) => events).every(({ elapsedMs }) => elapsedMs >= 0)
+  );
   assert.ok(events.indexOf("a:read") < events.indexOf("a:write"));
   assert.ok(events.indexOf("b:read") < events.indexOf("b:write"));
 });
@@ -243,7 +275,90 @@ test("the transaction wrapper can synchronize after an authoritative read", asyn
 test("database errors are sanitized through nested Prisma and SQLSTATE causes", () => {
   assert.equal(databaseErrorCode({ code: "P2034" }), "P2034");
   assert.equal(databaseErrorCode({ cause: { sqlState: "40001" } }), "40001");
+  assert.deepEqual(
+    databaseErrorDetails({
+      meta: {
+        driverAdapterError: {
+          cause: {
+            kind: "TransactionWriteConflict",
+            originalCode: "40001",
+            originalMessage: "must remain private",
+          },
+        },
+      },
+    }),
+    { family: "serialization-conflict", codes: ["40001"] }
+  );
+  assert.deepEqual(
+    databaseErrorDetails({
+      error: { user_facing_error: { error_code: "P2028" } },
+    }),
+    { family: "transaction-timeout", codes: ["P2028"] }
+  );
   assert.equal(databaseErrorCode(new Error("credential-bearing text")), null);
+});
+
+test("transaction diagnostics retain nested errors and final HTTP mapping", async () => {
+  const diagnostic = createTransactionDiagnostic("nested-commit-error");
+  const barrier = new DeterministicBarrier(1, 1_000);
+  await barrier.wait("pre-released");
+  const database = createTransactionBarrierDatabase({
+    database: {
+      async $transaction(
+        operation: (transaction: object) => Promise<unknown>,
+        options?: { isolationLevel?: string }
+      ) {
+        void options;
+        await operation({});
+        throw {
+          meta: {
+            driverAdapterError: {
+              cause: {
+                kind: "TransactionWriteConflict",
+                originalCode: "40001",
+                originalMessage: "must remain private",
+              },
+            },
+          },
+        };
+      },
+    },
+    barrier,
+    label: "nested-commit-error",
+    diagnostic,
+  });
+
+  await assert.rejects(
+    database.$transaction(async () => ({ ok: true }), {
+      isolationLevel: "Serializable",
+    })
+  );
+  recordTransactionHttpOutcome(diagnostic, {
+    status: 503,
+    error: "SERVICE_UNAVAILABLE",
+  });
+
+  assert.deepEqual(diagnostic.errorCodes, ["40001"]);
+  assert.deepEqual(diagnostic.errorFamilies, ["serialization-conflict"]);
+  assert.deepEqual(
+    diagnostic.events.map(({ stage }) => stage),
+    [
+      "transaction-acquisition-start",
+      "transaction-callback-entry",
+      "transaction-callback-complete",
+      "transaction-commit-failed",
+      "http-response",
+    ]
+  );
+  const failed = diagnostic.events.find(
+    ({ stage }) => stage === "transaction-commit-failed"
+  );
+  assert.deepEqual(failed?.errorCodes, ["40001"]);
+  assert.equal(failed?.retryableSerializable, true);
+  const response = diagnostic.events.at(-1);
+  assert.equal(response?.httpStatus, 503);
+  assert.equal(response?.httpError, "SERVICE_UNAVAILABLE");
+  assert.doesNotMatch(JSON.stringify(diagnostic), /must remain private/u);
 });
 
 test("race participants finish independent connection startup before transactions begin", async () => {

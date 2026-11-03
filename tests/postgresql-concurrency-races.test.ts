@@ -34,6 +34,7 @@ import {
   POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
   POSTGRESQL_CONCURRENCY_SCENARIOS,
   POSTGRESQL_CONCURRENCY_TIMING,
+  recordTransactionHttpOutcome,
   runEvidencePreservingScenario,
   type PostgresqlConcurrencyCatalogCounts,
   type TransactionDiagnostic,
@@ -241,11 +242,20 @@ function judgeManagementHandlers(database: ApplicationPrismaClient, fixture: Fix
 function diagnostics(testContext: TestContext, values: readonly TransactionDiagnostic[]) {
   testContext.diagnostic(
     JSON.stringify(
-      values.map(({ label, attempts, isolationLevels, errorCodes }) => ({
+      values.map(({
         label,
         attempts,
         isolationLevels,
         errorCodes,
+        errorFamilies,
+        events,
+      }) => ({
+        label,
+        attempts,
+        isolationLevels,
+        errorCodes,
+        errorFamilies,
+        events,
       }))
     )
   );
@@ -693,19 +703,19 @@ describe("authorized disposable PostgreSQL concurrency races", { skip: !enabled,
             request({ judgeId: fixture.judges[1], pairingId: fixture.pairings[0], position: "PRESIDING" })
           ),
         ]);
-        t.diagnostic(
-          JSON.stringify({
-            responseOutcomes: await Promise.all(
-              responses.map(async (response) => ({
-                status: response.status,
-                error:
-                  response.status >= 400
-                    ? ((await response.clone().json()) as { error?: unknown }).error
-                    : null,
-              }))
-            ),
-          })
+        const responseOutcomes = await Promise.all(
+          responses.map(async (response) => ({
+            status: response.status,
+            error:
+              response.status >= 400
+                ? ((await response.clone().json()) as { error?: unknown }).error
+                : null,
+          }))
         );
+        responseOutcomes.forEach((outcome, index) => {
+          recordTransactionHttpOutcome(race.diagnostics[index], outcome);
+        });
+        t.diagnostic(JSON.stringify({ responseOutcomes }));
         diagnostics(t, race.diagnostics);
         assert.deepEqual(responses.map(({ status }) => status).sort(), [201, 409]);
         assert.equal(

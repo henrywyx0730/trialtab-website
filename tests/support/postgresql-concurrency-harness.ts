@@ -15,7 +15,43 @@ export type TransactionDiagnostic = {
   attempts: number;
   isolationLevels: string[];
   errorCodes: string[];
+  errorFamilies: string[];
+  events: TransactionDiagnosticEvent[];
+  startedAtMs: number;
 };
+
+export type TransactionDiagnosticEvent = Readonly<{
+  stage:
+    | "transaction-acquisition-start"
+    | "transaction-callback-entry"
+    | "transaction-callback-complete"
+    | "authoritative-reads-complete"
+    | "barrier-entry"
+    | "barrier-release"
+    | "first-write-start"
+    | "first-write-complete"
+    | "retry-attempt-start"
+    | "transaction-committed"
+    | "transaction-acquisition-failed"
+    | "transaction-commit-failed"
+    | "transaction-rolled-back"
+    | "http-response";
+  attempt: number;
+  elapsedMs: number;
+  acquisitionMs?: number;
+  delegate?: string;
+  operation?: string;
+  errorFamily?: string;
+  errorCodes?: string[];
+  retryableSerializable?: boolean;
+  httpStatus?: number;
+  httpError?: string | null;
+}>;
+
+export type SanitizedDatabaseError = Readonly<{
+  family: string;
+  codes: string[];
+}>;
 
 export const POSTGRESQL_CONCURRENCY_TIMING = Object.freeze({
   barrierTimeoutMs: 5_000,
@@ -276,14 +312,89 @@ export class DeterministicBarrier {
   }
 }
 
-export function databaseErrorCode(error: unknown): string | null {
-  if (typeof error !== "object" || error === null) return null;
-  if ("code" in error && typeof error.code === "string") return error.code;
-  if ("sqlState" in error && typeof error.sqlState === "string") {
-    return error.sqlState;
+export function databaseErrorDetails(error: unknown): SanitizedDatabaseError {
+  const codes = new Set<string>();
+  const kinds = new Set<string>();
+  const visited = new Set<object>();
+
+  function inspect(value: unknown, depth: number) {
+    if (depth > 8 || typeof value !== "object" || value === null) return;
+    if (visited.has(value)) return;
+    visited.add(value);
+    const record = value as Record<string, unknown>;
+    for (const key of [
+      "code",
+      "sqlState",
+      "sqlstate",
+      "originalCode",
+      "error_code",
+    ]) {
+      const candidate = record[key];
+      if (
+        typeof candidate === "string" &&
+        (/^P\d{4}$/u.test(candidate) || /^[0-9A-Z]{5}$/u.test(candidate))
+      ) {
+        codes.add(candidate);
+      }
+    }
+    if (typeof record.kind === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(record.kind)) {
+      kinds.add(record.kind);
+    }
+    for (const key of [
+      "cause",
+      "meta",
+      "driverAdapterError",
+      "user_facing_error",
+      "error",
+    ]) {
+      inspect(record[key], depth + 1);
+    }
   }
-  if ("cause" in error) return databaseErrorCode(error.cause);
-  return null;
+
+  inspect(error, 0);
+  const orderedCodes = [...codes].sort((left, right) => {
+    const priority = (code: string) =>
+      code === "P2034" ? 0 : code === "40001" ? 1 : code === "P2028" ? 2 : 3;
+    return priority(left) - priority(right) || left.localeCompare(right);
+  });
+  const family =
+    orderedCodes.some((code) => code === "P2034" || code === "40001") ||
+    kinds.has("TransactionWriteConflict")
+      ? "serialization-conflict"
+      : orderedCodes.includes("P2028")
+        ? "transaction-timeout"
+        : orderedCodes.some((code) => ["P1001", "P1008", "P1017"].includes(code))
+          ? "connection"
+          : kinds.has("GenericJs") || kinds.has("postgres")
+            ? "driver-adapter"
+            : "unclassified";
+  return { family, codes: orderedCodes };
+}
+
+export function databaseErrorCode(error: unknown): string | null {
+  return databaseErrorDetails(error).codes[0] ?? null;
+}
+
+function recordTransactionEvent(
+  diagnostic: TransactionDiagnostic,
+  event: Omit<TransactionDiagnosticEvent, "elapsedMs">
+) {
+  diagnostic.events.push({
+    ...event,
+    elapsedMs: Math.max(0, Date.now() - diagnostic.startedAtMs),
+  });
+}
+
+export function recordTransactionHttpOutcome(
+  diagnostic: TransactionDiagnostic,
+  input: Readonly<{ status: number; error: unknown }>
+) {
+  recordTransactionEvent(diagnostic, {
+    stage: "http-response",
+    attempt: diagnostic.attempts,
+    httpStatus: input.status,
+    httpError: typeof input.error === "string" ? input.error : null,
+  });
 }
 
 export type TransactionSynchronizationPoint = Readonly<
@@ -368,31 +479,116 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
         options?: { isolationLevel?: string }
       ) => {
         input.diagnostic.attempts += 1;
+        const attempt = input.diagnostic.attempts;
+        const acquisitionStartedAt = Date.now();
         input.diagnostic.isolationLevels.push(options?.isolationLevel ?? "ReadCommitted");
+        if (attempt > 1) {
+          recordTransactionEvent(input.diagnostic, {
+            stage: "retry-attempt-start",
+            attempt,
+          });
+        }
+        recordTransactionEvent(input.diagnostic, {
+          stage: "transaction-acquisition-start",
+          attempt,
+        });
+        let callbackEntered = false;
+        let callbackCompleted = false;
         try {
-          return await (target as {
+          const result = await (target as {
             $transaction<TResult>(
               callback: (transaction: object) => Promise<TResult>,
               options?: { isolationLevel?: string }
             ): Promise<TResult>;
           }).$transaction(
-            (transaction) =>
-              operation(
+            async (transaction) => {
+              callbackEntered = true;
+              recordTransactionEvent(input.diagnostic, {
+                stage: "transaction-callback-entry",
+                attempt,
+                acquisitionMs: Math.max(0, Date.now() - acquisitionStartedAt),
+              });
+              const operationResult = await operation(
                 wrapTransactionClient(transaction, async (event) => {
+                  if (event.phase === "before" && event.isFirstWrite) {
+                    recordTransactionEvent(input.diagnostic, {
+                      stage: "authoritative-reads-complete",
+                      attempt,
+                      delegate: event.delegate,
+                      operation: event.operation,
+                    });
+                  }
                   const matches =
                     synchronizationPoint.kind === "before-first-write"
                       ? event.phase === "before" && event.isFirstWrite
                       : event.delegate === synchronizationPoint.delegate &&
                         event.operation === synchronizationPoint.operation &&
                         event.phase === synchronizationPoint.phase;
-                  if (matches) await input.barrier.wait(input.label);
+                  if (matches) {
+                    recordTransactionEvent(input.diagnostic, {
+                      stage: "barrier-entry",
+                      attempt,
+                      delegate: event.delegate,
+                      operation: event.operation,
+                    });
+                    await input.barrier.wait(input.label);
+                    recordTransactionEvent(input.diagnostic, {
+                      stage: "barrier-release",
+                      attempt,
+                      delegate: event.delegate,
+                      operation: event.operation,
+                    });
+                  }
+                  if (event.isFirstWrite) {
+                    recordTransactionEvent(input.diagnostic, {
+                      stage:
+                        event.phase === "before"
+                          ? "first-write-start"
+                          : "first-write-complete",
+                      attempt,
+                      delegate: event.delegate,
+                      operation: event.operation,
+                    });
+                  }
                 })
-              ),
+              );
+              callbackCompleted = true;
+              recordTransactionEvent(input.diagnostic, {
+                stage: "transaction-callback-complete",
+                attempt,
+              });
+              return operationResult;
+            },
             options
           );
+          recordTransactionEvent(input.diagnostic, {
+            stage: "transaction-committed",
+            attempt,
+          });
+          return result;
         } catch (error) {
-          const code = databaseErrorCode(error);
-          if (code) input.diagnostic.errorCodes.push(code);
+          const details = databaseErrorDetails(error);
+          for (const code of details.codes) {
+            if (!input.diagnostic.errorCodes.includes(code)) {
+              input.diagnostic.errorCodes.push(code);
+            }
+          }
+          if (!input.diagnostic.errorFamilies.includes(details.family)) {
+            input.diagnostic.errorFamilies.push(details.family);
+          }
+          recordTransactionEvent(input.diagnostic, {
+            stage: !callbackEntered
+              ? "transaction-acquisition-failed"
+              : callbackCompleted
+                ? "transaction-commit-failed"
+                : "transaction-rolled-back",
+            attempt,
+            errorFamily: details.family,
+            errorCodes: details.codes,
+            retryableSerializable: details.codes.some(
+              (code) => code === "P2034" || code === "40001"
+            ),
+          });
           throw error;
         }
       };
@@ -401,7 +597,15 @@ export function createTransactionBarrierDatabase<TDatabase extends object>(input
 }
 
 export function createTransactionDiagnostic(label: string): TransactionDiagnostic {
-  return { label, attempts: 0, isolationLevels: [], errorCodes: [] };
+  return {
+    label,
+    attempts: 0,
+    isolationLevels: [],
+    errorCodes: [],
+    errorFamilies: [],
+    events: [],
+    startedAtMs: Date.now(),
+  };
 }
 
 type ConnectableDatabase = Readonly<{
