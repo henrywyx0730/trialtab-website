@@ -890,3 +890,96 @@ test("storage and authentication infrastructure failures remain bounded", async 
   assert.deepEqual(await json(timeoutResponse), { error: "SERVICE_UNAVAILABLE" });
   assert.equal(timeoutAttempts, 1);
 });
+
+test("a nested commit conflict retries fresh assignment reads and returns 409", () =>
+  fixture(async ({ database, request }) => {
+    const { createJudgeAssignmentManagementHandlers } = await import(
+      "../lib/authorization/judge-assignment-management"
+    );
+    const nestedFailure = Object.assign(new Error("generic adapter failure"), {
+      code: "P2036",
+      meta: {
+        driverAdapterError: Object.assign(new Error("private driver failure"), {
+          name: "DriverAdapterError",
+          cause: {
+            kind: "TransactionWriteConflict",
+            originalCode: "40001",
+            originalMessage: "private PostgreSQL detail",
+          },
+        }),
+      },
+    });
+    let serializableAttempts = 0;
+    const retryingDatabase = new Proxy(database, {
+      get(target, property, receiver) {
+        if (property !== "$transaction") {
+          return Reflect.get(target, property, receiver);
+        }
+        return async (
+          operation: Parameters<typeof database.$transaction>[0],
+          options?: { isolationLevel?: "Serializable" }
+        ) => {
+          if (options?.isolationLevel === "Serializable") {
+            serializableAttempts += 1;
+            if (serializableAttempts === 1) {
+              await assert.rejects(
+                database.$transaction(async (transaction) => {
+                  await (operation as (value: typeof transaction) => Promise<unknown>)(
+                    transaction
+                  );
+                  throw nestedFailure;
+                }),
+                nestedFailure
+              );
+              await database.judgeAssignment.create({
+                data: {
+                  id: "assignment-competing-winner",
+                  judgeId: "judge-a",
+                  pairingId: "pairing-a2",
+                  position: "PRESIDING",
+                },
+              });
+              throw nestedFailure;
+            }
+          }
+          return database.$transaction(operation as never, options as never);
+        };
+      },
+    });
+    const handlers = createJudgeAssignmentManagementHandlers({
+      database: retryingDatabase,
+      async authenticateRead() {
+        return { userId: "admin-a", sessionId: "session-a" };
+      },
+      async authenticateMutation() {
+        return { userId: "admin-a", sessionId: "session-a" };
+      },
+    });
+
+    const response = await handlers.createAssignment(
+      request("POST", {
+        userId: "admin-a",
+        body: {
+          judgeId: "judge-a2",
+          pairingId: "pairing-a2",
+          position: "PRESIDING",
+        },
+      })
+    );
+
+    assert.equal(response.status, 409);
+    assert.deepEqual(await json(response), { error: "ASSIGNMENT_CONFLICT" });
+    assert.equal(serializableAttempts, 2);
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { pairingId: "pairing-a2", position: "PRESIDING" },
+      }),
+      1
+    );
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { judgeId: "judge-a2", pairingId: "pairing-a2" },
+      }),
+      0
+    );
+  }));
