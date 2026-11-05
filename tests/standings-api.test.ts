@@ -168,6 +168,37 @@ test("standings APIs are isolated, versioned, precise, and fail safely", async (
     );
     assert.equal("formula" in createdTournament, false);
 
+    database
+      .prepare(
+        `INSERT INTO Tournament (
+          id, name, rounds, format, rankingFormulaVersion
+        ) VALUES (?, ?, ?, ?, ?)`
+      )
+      .run("exact-ties", "Exact Ties", 4, "4v4", "opponent_adjusted_v2");
+    insertAdminMembership(database, "exact-ties");
+    insertTeam(database, "tie-10", "exact-ties", "10");
+    insertTeam(database, "tie-2", "exact-ties", "2");
+
+    const tiedStandingsResponse = await getStandings(
+      new Request("http://localhost/api/standings?tournamentId=exact-ties")
+    );
+    assert.equal(tiedStandingsResponse.status, 200);
+    const tiedStandings = (await tiedStandingsResponse.json()) as {
+      standings: Array<{ rank: number; teamNumber: string }>;
+    };
+    assert.deepEqual(
+      tiedStandings.standings.map(({ rank }) => rank),
+      [1, 1]
+    );
+
+    const tiedExportResponse = await exportStandings(
+      new Request("http://localhost/api/export/standings?tournamentId=exact-ties")
+    );
+    assert.equal(tiedExportResponse.status, 200);
+    const tiedCsvRows = (await tiedExportResponse.text()).trim().split("\n");
+    assert.equal(tiedCsvRows.length, 3);
+    assert.ok(tiedCsvRows.slice(1).every((row) => row.startsWith('"1",')));
+
     insertTeam(database, "A", tournament.id, "1");
     insertTeam(database, "B", tournament.id, "2");
     insertPairing(database, {

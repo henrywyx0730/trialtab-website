@@ -2,6 +2,7 @@ import { createHmac, pbkdf2Sync } from "node:crypto";
 
 import type { PrismaClient } from "@/app/generated/prisma/client";
 import { OfficialScoringPolicyError } from "@/lib/scoring/official-scoring-policy";
+import { rankStandings } from "@/lib/standings";
 import { calculateTournamentStandings } from "@/lib/standings/service";
 import {
   StandingsDataIntegrityError,
@@ -150,8 +151,8 @@ function snapshotStandings(tournament: LoadedTournament): SnapshotStandings {
     }
     return {
       status: "AVAILABLE",
-      rows: calculation.standings.map((standing, index) => ({
-        rank: index + 1,
+      rows: rankStandings(calculation).map(({ rank, standing }) => ({
+        rank,
         teamNumber: standing.teamNumber,
         rankingWins: standing.rankingWins,
         rawWins: standing.rawWins,

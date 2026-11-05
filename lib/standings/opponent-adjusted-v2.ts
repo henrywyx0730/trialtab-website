@@ -82,7 +82,7 @@ export function sortOpponentAdjustedStandings(
   if (b.rankingWins !== a.rankingWins) return b.rankingWins - a.rankingWins;
   if (b.OAP !== a.OAP) return b.OAP - a.OAP;
   if (b.PD !== a.PD) return b.PD - a.PD;
-  return compareTeamNumbers(a.teamNumber, b.teamNumber);
+  return 0;
 }
 
 export function calculateOpponentAdjustedV2Standings(
@@ -221,5 +221,9 @@ export function calculateOpponentAdjustedV2Standings(
     return publicStanding;
   });
 
-  return standings.sort(sortOpponentAdjustedStandings);
+  return standings.sort(
+    (a, b) =>
+      sortOpponentAdjustedStandings(a, b) ||
+      compareTeamNumbers(a.teamNumber, b.teamNumber)
+  );
 }

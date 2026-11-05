@@ -1,5 +1,6 @@
 import type { PrismaClient } from "@/app/generated/prisma/client";
 import {
+  rankStandings,
   StandingsDataIntegrityError,
   UNSUPPORTED_RANKING_FORMULA_MESSAGE,
   UnsupportedRankingFormulaError,
@@ -206,8 +207,8 @@ export function createProtectedTournamentReadHandlers(options: {
         rankingFormulaVersion: tournament.rankingFormulaVersion,
       },
       formula: calculation.metadata,
-      standings: calculation.standings.map((standing, index) => ({
-        rank: index + 1,
+      standings: rankStandings(calculation).map(({ rank, standing }) => ({
+        rank,
         ...standing,
         S:
           calculation.version === "legacy_v1"
@@ -693,7 +694,7 @@ export function createProtectedTournamentReadHandlers(options: {
           ...metricHeaders,
           "opponents",
         ],
-        ...calculation.standings.map((standing, index) => {
+        ...rankStandings(calculation).map(({ rank, standing }) => {
           const metrics = calculation.metadata.usesCS
             ? [
                 standing.PD,
@@ -706,7 +707,7 @@ export function createProtectedTournamentReadHandlers(options: {
                 standing.S,
               ];
           return [
-            index + 1,
+            rank,
             standing.teamNumber,
             standing.teamName ?? "",
             calculation.version,

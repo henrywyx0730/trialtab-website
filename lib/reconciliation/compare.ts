@@ -16,7 +16,7 @@
 // Browser-safe: every lookup keyed by file content uses Map, never an object.
 
 import { calculateBallotResult } from "../ballots/ballot-result";
-import { calculateStandings } from "../standings";
+import { calculateStandings, rankStandings } from "../standings";
 
 import {
   describeScoreKey,
@@ -317,8 +317,8 @@ function recomputeStandings(snapshot: ReconciliationSnapshot) {
           })),
       }))
   );
-  return calculation.standings.map((standing, index) => ({
-    rank: index + 1,
+  return rankStandings(calculation).map(({ rank, standing }) => ({
+    rank,
     teamNumber: standing.teamNumber,
     rankingWins: standing.rankingWins,
     rawWins: standing.rawWins,

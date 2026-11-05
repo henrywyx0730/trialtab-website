@@ -42,7 +42,7 @@ export const rankingFormulaMetadata: Record<
     shortExplanation:
       "Official W remains dominant, with margin performance adjusted by opponent strength.",
     primaryFormula: "S = 100W + 20 × OAP",
-    rankingOrder: "S, Official W, OAP, cumulative raw PD, Team #.",
+    rankingOrder: "S, Official W, OAP, cumulative raw PD.",
     columns: [
       ...commonColumns,
       { key: "OAP", label: "OAP" },
@@ -66,7 +66,7 @@ For PD_b ≥ 0: opponentFactor_b = (0.5 + opponentWinRate(i, j)) / 1.5.
 For PD_b < 0: opponentFactor_b = (1.5 - opponentWinRate(i, j)) / 1.5.
 ballotContribution_b = marginFactor_b × opponentFactor_b.
 
-Tied score ballots give both teams 0.5 Raw W and contribute zero OAP because PD is zero. All Loss affects Official W only. Championship ballots are excluded. Larger margins have diminishing additional effect. A 0.5 Official W advantage cannot be overturned by OAP.`,
+Tied score ballots give both teams 0.5 Raw W and contribute zero OAP because PD is zero. All Loss affects Official W only. Championship ballots are excluded. Larger margins have diminishing additional effect. A 0.5 Official W advantage cannot be overturned by OAP. Teams with identical ranking metrics remain tied; Team Number only stabilizes their display order.`,
   },
 };
 

@@ -279,7 +279,7 @@ test("a half Official W advantage dominates opposite OAP extremes", () => {
   assert.ok(opponentAdjustedScore(0.5, -1) > opponentAdjustedScore(0, 1));
 });
 
-test("v2 sorting uses full precision and numeric team numbers", () => {
+test("v2 sorting uses full precision without turning Team Number into a tiebreaker", () => {
   const base = {
     teamName: null,
     W: 1,
@@ -307,8 +307,9 @@ test("v2 sorting uses full precision and numeric team numbers", () => {
   values.sort(sortOpponentAdjustedStandings);
   assert.deepEqual(
     values.map((value) => value.teamId),
-    ["precise", "two", "ten"]
+    ["precise", "ten", "two"]
   );
+  assert.equal(sortOpponentAdjustedStandings(values[1], values[2]), 0);
 });
 
 test("formula metadata exposes version-specific official columns and documentation", () => {
@@ -320,6 +321,8 @@ test("formula metadata exposes version-specific official columns and documentati
   assert.ok(legacy.columns.some((column) => column.key === "CS"));
   assert.equal(adjusted.usesCS, false);
   assert.equal(adjusted.usesOAP, true);
+  assert.doesNotMatch(adjusted.rankingOrder, /Team #/);
+  assert.match(adjusted.fullExplanation, /identical ranking metrics remain tied/i);
   assert.ok(!adjusted.columns.some((column) => column.key === "CS"));
   for (const key of ["rankingWins", "OAP", "PD", "S"]) {
     assert.ok(adjusted.columns.some((column) => column.key === key));

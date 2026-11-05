@@ -416,8 +416,14 @@ function parseStandings(value: unknown, teamNumbers: ReadonlySet<string>): Snaps
   if (new Set(rows.map(({ teamNumber }) => teamNumber)).size !== rows.length) {
     fail("standings.rows", "must not repeat a team.");
   }
-  if (rows.some((row, index) => row.rank !== index + 1)) {
-    fail("standings.rows", "must be ranked 1, 2, 3, … in order.");
+  if (
+    rows.some((row, index) => {
+      if (index === 0) return row.rank !== 1;
+      const previous = rows[index - 1].rank;
+      return row.rank !== previous && row.rank !== index + 1;
+    })
+  ) {
+    fail("standings.rows", "must use ordered competition ranks such as 1, 1, 3.");
   }
   return { status, rows };
 }

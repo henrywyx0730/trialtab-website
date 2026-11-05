@@ -13,6 +13,7 @@ import type {
 } from "./standings/types";
 
 export { isRankingFormulaVersion } from "./standings/metadata";
+export { rankStandings } from "./standings/ranking";
 export {
   StandingsDataIntegrityError,
   UNSUPPORTED_RANKING_FORMULA_MESSAGE,
