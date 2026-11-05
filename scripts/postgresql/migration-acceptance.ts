@@ -28,6 +28,52 @@ const PERSISTENT_BETA_BRANCH_ID = "br-sweet-bonus-b8zw7grz";
 const PREVIOUS_DISPOSABLE_BRANCH_ID = "br-cold-brook-b8fp04vp";
 const EXPECTED_DATABASE = "neondb";
 
+export const MIGRATION_ACCEPTANCE_STAGES = [
+  "CONFIG_INVALID",
+  "NEON_PARENT_VERIFICATION_FAILED",
+  "DATABASE_CONNECT_FAILED",
+  "INHERITED_MARKER_MISMATCH",
+  "PRE_SNAPSHOT_FAILED",
+  "FIXTURE_PREPARATION_FAILED",
+  "CHILD_MARKER_UPDATE_FAILED",
+  "GUARDED_MIGRATION_FAILED",
+  "RUNTIME_ACL_APPLY_FAILED",
+  "RUNTIME_ACL_VERIFY_FAILED",
+  "BACKFILL_VERIFICATION_FAILED",
+  "CATALOG_VERIFICATION_FAILED",
+  "POSTFLIGHT_FAILED",
+] as const;
+
+export type MigrationAcceptanceStage =
+  (typeof MIGRATION_ACCEPTANCE_STAGES)[number];
+
+export const MIGRATION_ACCEPTANCE_ERROR_CATEGORIES = [
+  "CONFIGURATION",
+  "AUTHENTICATION",
+  "TIMEOUT",
+  "CONNECTIVITY",
+  "UPSTREAM_RESPONSE",
+  "IDENTITY_MISMATCH",
+  "READ_FAILED",
+  "TRANSACTION_FAILED",
+  "WRITE_FAILED",
+  "SUBPROCESS_FAILED",
+  "AUTHORIZATION_MISMATCH",
+  "BACKFILL_MISMATCH",
+  "CATALOG_MISMATCH",
+  "UNKNOWN",
+] as const;
+
+export type MigrationAcceptanceErrorCategory =
+  (typeof MIGRATION_ACCEPTANCE_ERROR_CATEGORIES)[number];
+
+export type MigrationAcceptanceFailure = Readonly<{
+  stage: MigrationAcceptanceStage;
+  category: MigrationAcceptanceErrorCategory;
+  persistentWritesMayHaveOccurred: boolean;
+  operatorInvestigationRequired: boolean;
+}>;
+
 // The 23 pre-0002 application tables plus the new TournamentRoleGrant table.
 export const EXPECTED_PRE_MIGRATION_TABLES = Object.freeze([
   "Tournament",
@@ -106,14 +152,183 @@ export type GrantRow = Readonly<{
 }>;
 
 export class MigrationAcceptanceError extends Error {
-  constructor(message = CONFIGURATION_ERROR) {
+  readonly safeCategory?: MigrationAcceptanceErrorCategory;
+
+  constructor(
+    message = CONFIGURATION_ERROR,
+    safeCategory?: MigrationAcceptanceErrorCategory
+  ) {
     super(message);
     this.name = "MigrationAcceptanceError";
+    this.safeCategory = safeCategory;
   }
 }
 
-function reject(message = CONFIGURATION_ERROR): never {
-  throw new MigrationAcceptanceError(message);
+export class MigrationAcceptanceDiagnosticError extends Error {
+  readonly failure: MigrationAcceptanceFailure;
+
+  constructor(failure: MigrationAcceptanceFailure) {
+    super("PostgreSQL migration acceptance stage failed.");
+    this.name = "MigrationAcceptanceDiagnosticError";
+    this.failure = Object.freeze({ ...failure });
+  }
+}
+
+export async function runMigrationAcceptanceStage<T>(
+  stage: MigrationAcceptanceStage,
+  persistentWritesMayHaveOccurred: boolean,
+  operation: () => Promise<T> | T
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    if (error instanceof MigrationAcceptanceDiagnosticError) throw error;
+    throw new MigrationAcceptanceDiagnosticError({
+      stage,
+      category: classifyMigrationAcceptanceError(stage, error),
+      persistentWritesMayHaveOccurred,
+      operatorInvestigationRequired: true,
+    });
+  }
+}
+
+export function formatMigrationAcceptanceFailure(error: unknown): string {
+  const failure =
+    error instanceof MigrationAcceptanceDiagnosticError
+      ? error.failure
+      : {
+          stage: "CONFIG_INVALID" as const,
+          category: "UNKNOWN" as const,
+          persistentWritesMayHaveOccurred: false,
+          operatorInvestigationRequired: true,
+        };
+  return [
+    "migration-acceptance: FAIL",
+    `stage=${failure.stage}`,
+    `category=${failure.category}`,
+    `persistent_writes=${failure.persistentWritesMayHaveOccurred ? "possible" : "not-indicated"}`,
+    `operator_investigation=${failure.operatorInvestigationRequired ? "required" : "not-required"}`,
+  ].join(" ") + "\n";
+}
+
+export async function runMigrationAcceptanceCli(
+  operation: () => Promise<void>,
+  writeError: (message: string) => void = (message) =>
+    process.stderr.write(message)
+): Promise<0 | 1> {
+  try {
+    await operation();
+    return 0;
+  } catch (error) {
+    writeError(formatMigrationAcceptanceFailure(error));
+    return 1;
+  }
+}
+
+function defaultCategoryForStage(
+  stage: MigrationAcceptanceStage
+): MigrationAcceptanceErrorCategory {
+  switch (stage) {
+    case "CONFIG_INVALID":
+      return "CONFIGURATION";
+    case "NEON_PARENT_VERIFICATION_FAILED":
+      return "UPSTREAM_RESPONSE";
+    case "DATABASE_CONNECT_FAILED":
+      return "CONNECTIVITY";
+    case "INHERITED_MARKER_MISMATCH":
+      return "IDENTITY_MISMATCH";
+    case "PRE_SNAPSHOT_FAILED":
+    case "POSTFLIGHT_FAILED":
+      return "READ_FAILED";
+    case "FIXTURE_PREPARATION_FAILED":
+      return "TRANSACTION_FAILED";
+    case "CHILD_MARKER_UPDATE_FAILED":
+    case "RUNTIME_ACL_APPLY_FAILED":
+      return "WRITE_FAILED";
+    case "GUARDED_MIGRATION_FAILED":
+      return "SUBPROCESS_FAILED";
+    case "RUNTIME_ACL_VERIFY_FAILED":
+      return "AUTHORIZATION_MISMATCH";
+    case "BACKFILL_VERIFICATION_FAILED":
+      return "BACKFILL_MISMATCH";
+    case "CATALOG_VERIFICATION_FAILED":
+      return "CATALOG_MISMATCH";
+  }
+}
+
+function structuredErrorSignals(error: unknown): Set<string | number> {
+  const signals = new Set<string | number>();
+  const queue: Array<{ value: unknown; depth: number }> = [
+    { value: error, depth: 0 },
+  ];
+  const seen = new Set<object>();
+  while (queue.length > 0 && seen.size < 12) {
+    const current = queue.shift();
+    if (
+      !current ||
+      current.depth > 4 ||
+      typeof current.value !== "object" ||
+      current.value === null
+    ) {
+      continue;
+    }
+    if (seen.has(current.value)) continue;
+    seen.add(current.value);
+    const record = current.value as Record<string, unknown>;
+    for (const key of ["code", "name", "status", "statusCode"] as const) {
+      const value = record[key];
+      if (typeof value === "string" || typeof value === "number") {
+        signals.add(value);
+      }
+    }
+    for (const key of ["cause", "meta", "error"] as const) {
+      if (record[key] !== undefined) {
+        queue.push({ value: record[key], depth: current.depth + 1 });
+      }
+    }
+  }
+  return signals;
+}
+
+function classifyMigrationAcceptanceError(
+  stage: MigrationAcceptanceStage,
+  error: unknown
+): MigrationAcceptanceErrorCategory {
+  if (error instanceof MigrationAcceptanceError && error.safeCategory) {
+    return error.safeCategory;
+  }
+  const signals = structuredErrorSignals(error);
+  if (
+    signals.has(401) ||
+    signals.has(403) ||
+    signals.has("P1000") ||
+    signals.has("28P01")
+  ) {
+    return "AUTHENTICATION";
+  }
+  if (
+    signals.has("ETIMEDOUT") ||
+    signals.has("UND_ERR_CONNECT_TIMEOUT") ||
+    signals.has("AbortError")
+  ) {
+    return "TIMEOUT";
+  }
+  if (
+    signals.has("ECONNREFUSED") ||
+    signals.has("ENOTFOUND") ||
+    signals.has("EAI_AGAIN") ||
+    signals.has("P1001")
+  ) {
+    return "CONNECTIVITY";
+  }
+  return defaultCategoryForStage(stage);
+}
+
+function reject(
+  message = CONFIGURATION_ERROR,
+  safeCategory?: MigrationAcceptanceErrorCategory
+): never {
+  throw new MigrationAcceptanceError(message, safeCategory);
 }
 
 function required(environment: Readonly<Record<string, string | undefined>>, name: string) {
@@ -234,6 +449,14 @@ export function assertMigrationAcceptance(
   pre: MigrationSnapshot,
   post: MigrationSnapshot
 ): void {
+  assertMigrationCatalogAcceptance(pre, post);
+  assertMigrationBackfillAcceptance(pre, post);
+}
+
+export function assertMigrationCatalogAcceptance(
+  pre: MigrationSnapshot,
+  post: MigrationSnapshot
+): void {
   if (pre.memberships.length === 0) {
     reject(VERIFICATION_ERROR);
   }
@@ -248,6 +471,26 @@ export function assertMigrationAcceptance(
     reject(VERIFICATION_ERROR);
   }
 
+  if (JSON.stringify(post.memberships) !== JSON.stringify(pre.memberships)) {
+    reject(VERIFICATION_ERROR);
+  }
+
+  if (
+    !pre.migrationNames.includes("0001_complete_foundation") ||
+    !post.migrationNames.includes("0001_complete_foundation") ||
+    !post.migrationNames.includes("0002_add_tournament_role_grants")
+  ) {
+    reject(VERIFICATION_ERROR);
+  }
+}
+
+export function assertMigrationBackfillAcceptance(
+  pre: MigrationSnapshot,
+  post: MigrationSnapshot
+): void {
+  if (pre.memberships.length === 0) {
+    reject(VERIFICATION_ERROR);
+  }
   if (JSON.stringify(post.memberships) !== JSON.stringify(pre.memberships)) {
     reject(VERIFICATION_ERROR);
   }
@@ -267,14 +510,6 @@ export function assertMigrationAcceptance(
     if (grantsByMembership.get(membership.id) !== membership.role) {
       reject(VERIFICATION_ERROR);
     }
-  }
-
-  if (
-    !pre.migrationNames.includes("0001_complete_foundation") ||
-    !post.migrationNames.includes("0001_complete_foundation") ||
-    !post.migrationNames.includes("0002_add_tournament_role_grants")
-  ) {
-    reject(VERIFICATION_ERROR);
   }
 }
 
@@ -358,13 +593,28 @@ export async function verifyBranchParentViaNeonApi(
       `https://console.neon.tech/api/v2/projects/${input.projectId}/branches/${input.branchId}`,
       { headers: { Authorization: `Bearer ${input.apiKey}` } }
     );
-  } catch {
-    reject("Neon branch metadata could not be fetched");
+  } catch (error) {
+    reject(
+      "Neon branch metadata could not be fetched",
+      classifyMigrationAcceptanceError("NEON_PARENT_VERIFICATION_FAILED", error)
+    );
   }
-  if (!response.ok) reject("Neon branch metadata could not be fetched");
-  const branch = (await response.json()) as { id?: string; parent_id?: string };
+  if (!response.ok) {
+    reject(
+      "Neon branch metadata could not be fetched",
+      response.status === 401 || response.status === 403
+        ? "AUTHENTICATION"
+        : "UPSTREAM_RESPONSE"
+    );
+  }
+  let branch: { id?: string; parent_id?: string };
+  try {
+    branch = (await response.json()) as { id?: string; parent_id?: string };
+  } catch {
+    reject("Neon branch metadata response is invalid", "UPSTREAM_RESPONSE");
+  }
   if (branch.id !== input.branchId || branch.parent_id !== input.expectedParentId) {
-    reject(VERIFICATION_ERROR);
+    reject(VERIFICATION_ERROR, "IDENTITY_MISMATCH");
   }
 }
 
@@ -373,10 +623,13 @@ export async function verifyBranchParentViaNeonApi(
 // each) only when the inherited database lacks coverage AND the operator
 // authorized fixture writes. Real inherited rows are never modified. All writes
 // run inside one transaction so a failure leaves no partial fixtures.
-async function prepareSyntheticFixtures(
+export async function prepareSyntheticFixtures(
   database: {
-    $transaction<T>(operation: (transaction: unknown) => Promise<T>): Promise<T>;
-    $executeRawUnsafe(query: string): Promise<unknown>;
+    $transaction<T>(
+      operation: (transaction: {
+        $executeRawUnsafe(query: string): Promise<unknown>;
+      }) => Promise<T>
+    ): Promise<T>;
   },
   existing: readonly MembershipSnapshotRow[],
   allowFixtures: boolean
@@ -388,25 +641,63 @@ async function prepareSyntheticFixtures(
 
   const now = new Date().toISOString();
   const tournamentId = `${SYNTHETIC_FIXTURE_PREFIX}tournament`;
-  await database.$transaction(async () => {
-    await database.$executeRawUnsafe(
+  await database.$transaction(async (transaction) => {
+    await transaction.$executeRawUnsafe(
       `INSERT INTO "Tournament" ("id", "name", "rounds", "format", "rankingFormulaVersion", "createdAt")
        VALUES ('${tournamentId}', 'Synthetic Acceptance Tournament', 4, '4v4', 'opponent_adjusted_v2', '${now}')`
     );
     for (const role of SYNTHETIC_FIXTURE_ROLES) {
       const userId = `${SYNTHETIC_FIXTURE_PREFIX}user-${role.toLowerCase()}`;
       const membershipId = `${SYNTHETIC_FIXTURE_PREFIX}membership-${role.toLowerCase()}`;
-      await database.$executeRawUnsafe(
+      await transaction.$executeRawUnsafe(
         `INSERT INTO "User" ("id", "createdAt", "updatedAt")
          VALUES ('${userId}', '${now}', '${now}')`
       );
-      await database.$executeRawUnsafe(
+      await transaction.$executeRawUnsafe(
         `INSERT INTO "TournamentMembership" ("id", "userId", "tournamentId", "role", "createdAt", "updatedAt")
          VALUES ('${membershipId}', '${userId}', '${tournamentId}', '${role}', '${now}', '${now}')`
       );
     }
   });
   return true;
+}
+
+async function verifyDatabaseConnection(
+  database: { $queryRawUnsafe<T>(query: string): Promise<T> },
+  target: MigrationAcceptanceTarget
+) {
+  const rows = await database.$queryRawUnsafe<
+    Array<{ database_name: string; role_name: string }>
+  >(`
+    SELECT current_database()::text AS database_name,
+           current_user::text AS role_name
+  `);
+  if (
+    rows.length !== 1 ||
+    rows[0]?.database_name !== target.databaseName ||
+    rows[0]?.role_name !== target.role
+  ) {
+    reject(VERIFICATION_ERROR);
+  }
+}
+
+export async function runGuardedMigration(
+  environment: Readonly<Record<string, string>>,
+  invoke: (
+    environment: Readonly<Record<string, string>>
+  ) => Promise<number> = async (childEnvironment) =>
+    new Promise<number>((resolve) => {
+      const child = spawn("npm", ["run", "db:migrate:postgresql"], {
+        env: { ...process.env, ...childEnvironment },
+        stdio: "ignore",
+        shell: false,
+      });
+      child.once("error", () => resolve(1));
+      child.once("exit", (code) => resolve(code ?? 1));
+    })
+): Promise<void> {
+  const status = await invoke(environment);
+  if (status !== 0) reject(VERIFICATION_ERROR);
 }
 
 // Applies the exact new-table runtime ACL as the owner role: only
@@ -442,107 +733,147 @@ async function verifyEffectiveRuntimePrivileges(
   assertRuntimeGrantAcl({ [NEW_MIGRATION_TABLE]: [...granted] });
 }
 
-// The operator CLI. Follows the required acceptance order and never retries or
-// cleans up a failed run.
-async function main(): Promise<void> {
-  const target = resolveMigrationAcceptanceTarget(process.env);
+type AcceptanceDatabase = {
+  $queryRawUnsafe<T>(query: string): Promise<T>;
+  $executeRawUnsafe(query: string): Promise<unknown>;
+  $transaction<T>(
+    operation: (transaction: {
+      $executeRawUnsafe(query: string): Promise<unknown>;
+    }) => Promise<T>
+  ): Promise<T>;
+  $disconnect(): Promise<void>;
+};
+
+// The operator CLI. Follows the required acceptance order, never retries, and
+// reports only allowlisted stage metadata.
+async function executeMigrationAcceptance(): Promise<void> {
+  const target = await runMigrationAcceptanceStage(
+    "CONFIG_INVALID",
+    false,
+    () => resolveMigrationAcceptanceTarget(process.env)
+  );
   const allowFixtures = process.argv.includes("--allow-fixtures");
   const environment = migrationEnvironmentForTarget(target);
-
-  const { PrismaNeon } = await import("@prisma/adapter-neon");
-  const { PrismaClient } = await import(
-    "../../app/generated/prisma-postgresql/client"
-  );
-
-  const adapter = new PrismaNeon({ connectionString: target.directUrl });
-  const database = new PrismaClient({ adapter });
+  let database: AcceptanceDatabase | null = null;
+  let persistentWritesMayHaveOccurred = false;
 
   try {
-    // 0. Independently verify the actual child branch parent_id from trusted
-    //    Neon API metadata (the operator PARENT confirmation is not sufficient).
-    await verifyBranchParentViaNeonApi({
-      projectId: target.projectId,
-      apiKey: target.apiKey,
-      branchId: target.branchId,
-      expectedParentId: target.parentBranchId,
-    });
+    await runMigrationAcceptanceStage(
+      "NEON_PARENT_VERIFICATION_FAILED",
+      false,
+      () =>
+        verifyBranchParentViaNeonApi({
+          projectId: target.projectId,
+          apiKey: target.apiKey,
+          branchId: target.branchId,
+          expectedParentId: target.parentBranchId,
+        })
+    );
 
-    // 1. Verify the exact child branch and inherited database marker (parent).
-    await verifyInheritedMarker(database, target);
+    database = await runMigrationAcceptanceStage(
+      "DATABASE_CONNECT_FAILED",
+      false,
+      async () => {
+        const { PrismaNeon } = await import("@prisma/adapter-neon");
+        const { PrismaClient } = await import(
+          "../../app/generated/prisma-postgresql/client"
+        );
+        const candidate = new PrismaClient({
+          adapter: new PrismaNeon({ connectionString: target.directUrl }),
+        }) as unknown as AcceptanceDatabase;
+        try {
+          await verifyDatabaseConnection(candidate, target);
+          return candidate;
+        } catch (error) {
+          await candidate.$disconnect().catch(() => undefined);
+          throw error;
+        }
+      }
+    );
 
-    // 2. Capture pre-migration evidence (inherited memberships).
-    const inheritedMemberships = await snapshotMemberships(database);
+    await runMigrationAcceptanceStage(
+      "INHERITED_MARKER_MISMATCH",
+      false,
+      () => verifyInheritedMarker(database!, target)
+    );
 
-    // 3. Prepare authorized old-schema fixtures if required roles are missing.
-    await prepareSyntheticFixtures(database, inheritedMemberships, allowFixtures);
+    const inheritedMemberships = await runMigrationAcceptanceStage(
+      "PRE_SNAPSHOT_FAILED",
+      false,
+      () => snapshotMemberships(database!)
+    );
 
-    // Re-snapshot the full pre state (inherited + any fixtures).
-    const preCounts = await snapshotTableCounts(database, [
-      ...EXPECTED_PRE_MIGRATION_TABLES,
-    ]);
-    const preMemberships = await snapshotMemberships(database);
-    const preMigrations = await snapshotMigrations(database);
-    const pre: MigrationSnapshot = {
-      tableCounts: preCounts,
-      memberships: preMemberships,
-      migrationNames: preMigrations,
-      roleGrants: [],
-    };
+    const fixturesCreated = await runMigrationAcceptanceStage(
+      "FIXTURE_PREPARATION_FAILED",
+      true,
+      () => prepareSyntheticFixtures(database!, inheritedMemberships, allowFixtures)
+    );
+    persistentWritesMayHaveOccurred = fixturesCreated;
 
-    // 4. Rebind the copied database identity marker to the child branch.
-    await updateMarkerToChild(database, target);
+    const pre = await runMigrationAcceptanceStage(
+      "PRE_SNAPSHOT_FAILED",
+      persistentWritesMayHaveOccurred,
+      async (): Promise<MigrationSnapshot> => ({
+        tableCounts: await snapshotTableCounts(database!, [
+          ...EXPECTED_PRE_MIGRATION_TABLES,
+        ]),
+        memberships: await snapshotMemberships(database!),
+        migrationNames: await snapshotMigrations(database!),
+        roleGrants: [],
+      })
+    );
 
-    // 5. Run the existing guarded migration workflow.
-    const status = await new Promise<number>((resolve) => {
-      const child = spawn("npm", ["run", "db:migrate:postgresql"], {
-        env: { ...process.env, ...environment },
-        stdio: "inherit",
-        shell: false,
-      });
-      child.once("error", () => resolve(1));
-      child.once("exit", (code) => resolve(code ?? 1));
-    });
-    if (status !== 0) {
-      process.stderr.write(
-        "migration-acceptance: guarded migration failed; evidence preserved; no retry performed.\n"
-      );
-      process.exitCode = 1;
-      return;
-    }
+    await runMigrationAcceptanceStage(
+      "CHILD_MARKER_UPDATE_FAILED",
+      true,
+      () => updateMarkerToChild(database!, target)
+    );
 
-    // 6. Apply the exact new-table runtime ACL as the owner role.
-    await applyRuntimeGrantAcl(database, target.role);
+    await runMigrationAcceptanceStage(
+      "GUARDED_MIGRATION_FAILED",
+      true,
+      () => runGuardedMigration(environment)
+    );
+    await runMigrationAcceptanceStage(
+      "RUNTIME_ACL_APPLY_FAILED",
+      true,
+      () => applyRuntimeGrantAcl(database!, target.role)
+    );
+    await runMigrationAcceptanceStage(
+      "RUNTIME_ACL_VERIFY_FAILED",
+      true,
+      () => verifyEffectiveRuntimePrivileges(database!, target.role)
+    );
 
-    // 7. Verify effective runtime privileges.
-    await verifyEffectiveRuntimePrivileges(database, target.role);
+    const post = await runMigrationAcceptanceStage(
+      "POSTFLIGHT_FAILED",
+      true,
+      async (): Promise<MigrationSnapshot> => ({
+        tableCounts: await snapshotTableCounts(database!, [
+          ...EXPECTED_POST_MIGRATION_TABLES,
+        ]),
+        memberships: await snapshotMemberships(database!),
+        migrationNames: await snapshotMigrations(database!),
+        roleGrants: await snapshotGrants(database!),
+      })
+    );
 
-    // 8. Verify catalog, data preservation, and backfill.
-    const postCounts = await snapshotTableCounts(database, [
-      ...EXPECTED_POST_MIGRATION_TABLES,
-    ]);
-    const postMemberships = await snapshotMemberships(database);
-    const postMigrations = await snapshotMigrations(database);
-    const postGrants = await snapshotGrants(database);
-    const post: MigrationSnapshot = {
-      tableCounts: postCounts,
-      memberships: postMemberships,
-      migrationNames: postMigrations,
-      roleGrants: postGrants,
-    };
+    await runMigrationAcceptanceStage(
+      "CATALOG_VERIFICATION_FAILED",
+      true,
+      () => assertMigrationCatalogAcceptance(pre, post)
+    );
+    await runMigrationAcceptanceStage(
+      "BACKFILL_VERIFICATION_FAILED",
+      true,
+      () => assertMigrationBackfillAcceptance(pre, post)
+    );
 
-    assertMigrationAcceptance(pre, post);
-
-    // 9. Postflight PASS is only reached after the ACL check passes.
     process.stdout.write(
       "migration-acceptance: PASS (catalog, data preservation, backfill, and ACL verified).\n"
     );
-  } catch (error) {
-    process.stderr.write(
-      `migration-acceptance: ${error instanceof Error ? error.message : CONFIGURATION_ERROR}\n`
-    );
-    process.exitCode = 1;
   } finally {
-    await database.$disconnect();
+    if (database) await database.$disconnect().catch(() => undefined);
   }
 }
 
@@ -593,5 +924,7 @@ if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
-  void main();
+  void runMigrationAcceptanceCli(executeMigrationAcceptance).then((exitCode) => {
+    process.exitCode = exitCode;
+  });
 }

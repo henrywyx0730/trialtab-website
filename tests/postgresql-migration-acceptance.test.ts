@@ -8,14 +8,25 @@ import test from "node:test";
 import {
   EXPECTED_POST_MIGRATION_TABLES,
   EXPECTED_PRE_MIGRATION_TABLES,
+  MIGRATION_ACCEPTANCE_ERROR_CATEGORIES,
+  MIGRATION_ACCEPTANCE_STAGES,
   MigrationAcceptanceError,
+  MigrationAcceptanceDiagnosticError,
   NEW_MIGRATION_TABLE,
+  assertMigrationBackfillAcceptance,
+  assertMigrationCatalogAcceptance,
   assertMigrationAcceptance,
   assertRuntimeGrantAcl,
+  formatMigrationAcceptanceFailure,
   migrationEnvironmentForTarget,
+  prepareSyntheticFixtures,
   requiredRolesCovered,
   resolveMigrationAcceptanceTarget,
+  runGuardedMigration,
+  runMigrationAcceptanceCli,
+  runMigrationAcceptanceStage,
   verifyBranchParentViaNeonApi,
+  type MigrationAcceptanceStage,
   type MigrationSnapshot,
 } from "../scripts/postgresql/migration-acceptance";
 
@@ -420,4 +431,305 @@ test("verifyBranchParentViaNeonApi fails closed on wrong parent, wrong branch, o
       ),
     MigrationAcceptanceError
   );
+});
+
+async function capturedFailure(
+  stage: MigrationAcceptanceStage,
+  persistentWritesMayHaveOccurred: boolean,
+  error: unknown = new Error("synthetic failure")
+) {
+  try {
+    await runMigrationAcceptanceStage(
+      stage,
+      persistentWritesMayHaveOccurred,
+      async () => {
+        throw error;
+      }
+    );
+  } catch (caught) {
+    assert.ok(caught instanceof MigrationAcceptanceDiagnosticError);
+    return caught;
+  }
+  assert.fail("Expected a stage diagnostic failure.");
+}
+
+test("diagnostic stages are stable and allowlisted", () => {
+  assert.deepEqual(MIGRATION_ACCEPTANCE_STAGES, [
+    "CONFIG_INVALID",
+    "NEON_PARENT_VERIFICATION_FAILED",
+    "DATABASE_CONNECT_FAILED",
+    "INHERITED_MARKER_MISMATCH",
+    "PRE_SNAPSHOT_FAILED",
+    "FIXTURE_PREPARATION_FAILED",
+    "CHILD_MARKER_UPDATE_FAILED",
+    "GUARDED_MIGRATION_FAILED",
+    "RUNTIME_ACL_APPLY_FAILED",
+    "RUNTIME_ACL_VERIFY_FAILED",
+    "BACKFILL_VERIFICATION_FAILED",
+    "CATALOG_VERIFICATION_FAILED",
+    "POSTFLIGHT_FAILED",
+  ]);
+  assert.deepEqual(MIGRATION_ACCEPTANCE_ERROR_CATEGORIES, [
+    "CONFIGURATION",
+    "AUTHENTICATION",
+    "TIMEOUT",
+    "CONNECTIVITY",
+    "UPSTREAM_RESPONSE",
+    "IDENTITY_MISMATCH",
+    "READ_FAILED",
+    "TRANSACTION_FAILED",
+    "WRITE_FAILED",
+    "SUBPROCESS_FAILED",
+    "AUTHORIZATION_MISMATCH",
+    "BACKFILL_MISMATCH",
+    "CATALOG_MISMATCH",
+    "UNKNOWN",
+  ]);
+});
+
+test("missing configuration reports CONFIG_INVALID and exits non-zero", async () => {
+  let output = "";
+  const exitCode = await runMigrationAcceptanceCli(
+    () =>
+      runMigrationAcceptanceStage("CONFIG_INVALID", false, () => {
+        resolveMigrationAcceptanceTarget({});
+      }),
+    (message) => {
+      output += message;
+    }
+  );
+  assert.equal(exitCode, 1);
+  assert.match(output, /stage=CONFIG_INVALID/u);
+  assert.match(output, /category=CONFIGURATION/u);
+  assert.match(output, /persistent_writes=not-indicated/u);
+});
+
+test("Neon 401, timeout, and wrong parent share a safe parent-verification stage", async () => {
+  const cases: Array<{
+    category: string;
+    fetchImpl: typeof fetch;
+  }> = [
+    {
+      category: "AUTHENTICATION",
+      fetchImpl: (async () =>
+        new Response("unauthorized", { status: 401 })) as typeof fetch,
+    },
+    {
+      category: "TIMEOUT",
+      fetchImpl: (async () => {
+        throw Object.assign(new Error("synthetic-api-key timeout"), {
+          cause: { code: "ETIMEDOUT" },
+        });
+      }) as typeof fetch,
+    },
+    {
+      category: "IDENTITY_MISMATCH",
+      fetchImpl: (async () =>
+        Response.json({
+          id: childBranchId,
+          parent_id: "br-wrong-parent-000000",
+        })) as typeof fetch,
+    },
+  ];
+  for (const { category, fetchImpl } of cases) {
+    const failure = await (async () => {
+      try {
+        await runMigrationAcceptanceStage(
+          "NEON_PARENT_VERIFICATION_FAILED",
+          false,
+          () =>
+            verifyBranchParentViaNeonApi(
+              {
+                projectId: "synthetic-project",
+                apiKey: "synthetic-api-key",
+                branchId: childBranchId,
+                expectedParentId: "br-sweet-bonus-b8zw7grz",
+              },
+              fetchImpl
+            )
+        );
+      } catch (error) {
+        assert.ok(error instanceof MigrationAcceptanceDiagnosticError);
+        return error;
+      }
+      assert.fail("Expected Neon parent verification to fail.");
+    })();
+    const message = formatMigrationAcceptanceFailure(failure);
+    assert.match(message, /stage=NEON_PARENT_VERIFICATION_FAILED/u);
+    assert.match(message, new RegExp(`category=${category}`, "u"));
+    assert.doesNotMatch(message, /synthetic-api-key|unauthorized|timeout/u);
+  }
+});
+
+test("connection, marker, migration, ACL, and postflight failures retain their exact stages", async () => {
+  for (const stage of [
+    "DATABASE_CONNECT_FAILED",
+    "INHERITED_MARKER_MISMATCH",
+    "GUARDED_MIGRATION_FAILED",
+    "RUNTIME_ACL_APPLY_FAILED",
+    "RUNTIME_ACL_VERIFY_FAILED",
+    "POSTFLIGHT_FAILED",
+  ] as const) {
+    const writes = ![
+      "DATABASE_CONNECT_FAILED",
+      "INHERITED_MARKER_MISMATCH",
+    ].includes(stage);
+    const failure = await capturedFailure(stage, writes);
+    assert.equal(failure.failure.stage, stage);
+    assert.equal(failure.failure.persistentWritesMayHaveOccurred, writes);
+  }
+});
+
+test("a guarded migration subprocess failure is sanitized and not retried", async () => {
+  let invocations = 0;
+  const failure = await (async () => {
+    try {
+      await runMigrationAcceptanceStage(
+        "GUARDED_MIGRATION_FAILED",
+        true,
+        () =>
+          runGuardedMigration(
+            { TRIALTAB_POSTGRES_DIRECT_URL: "synthetic-secret-url" },
+            async () => {
+              invocations += 1;
+              return 1;
+            }
+          )
+      );
+    } catch (error) {
+      assert.ok(error instanceof MigrationAcceptanceDiagnosticError);
+      return error;
+    }
+    assert.fail("Expected guarded migration failure.");
+  })();
+  assert.equal(invocations, 1);
+  const message = formatMigrationAcceptanceFailure(failure);
+  assert.match(message, /stage=GUARDED_MIGRATION_FAILED/u);
+  assert.match(message, /category=SUBPROCESS_FAILED/u);
+  assert.doesNotMatch(message, /synthetic-secret-url/u);
+});
+
+test("fixture transaction failures are classified and use only the transaction client", async () => {
+  let transactionCalls = 0;
+  let transactionWrites = 0;
+  const database = {
+    async $transaction<T>(
+      operation: (transaction: {
+        $executeRawUnsafe(query: string): Promise<unknown>;
+      }) => Promise<T>
+    ) {
+      transactionCalls += 1;
+      return operation({
+        async $executeRawUnsafe() {
+          transactionWrites += 1;
+          throw new Error("synthetic-password fixture failure");
+        },
+      });
+    },
+  };
+
+  const failure = await (async () => {
+    try {
+      await runMigrationAcceptanceStage(
+        "FIXTURE_PREPARATION_FAILED",
+        true,
+        () => prepareSyntheticFixtures(database, [], true)
+      );
+    } catch (error) {
+      assert.ok(error instanceof MigrationAcceptanceDiagnosticError);
+      return error;
+    }
+    assert.fail("Expected fixture preparation to fail.");
+  })();
+  assert.equal(transactionCalls, 1);
+  assert.equal(transactionWrites, 1);
+  assert.equal(failure.failure.persistentWritesMayHaveOccurred, true);
+  assert.doesNotMatch(
+    formatMigrationAcceptanceFailure(failure),
+    /synthetic-password/u
+  );
+});
+
+test("catalog and backfill mismatches receive distinct diagnostics", async () => {
+  const pre = preSnapshot();
+  const catalogMismatch = acceptedPostSnapshot(pre);
+  const backfillMismatch = acceptedPostSnapshot(pre);
+  const catalogFailure = await (async () => {
+    try {
+      await runMigrationAcceptanceStage(
+        "CATALOG_VERIFICATION_FAILED",
+        true,
+        () =>
+          assertMigrationCatalogAcceptance(pre, {
+            ...catalogMismatch,
+            migrationNames: ["0001_complete_foundation"],
+          })
+      );
+    } catch (error) {
+      assert.ok(error instanceof MigrationAcceptanceDiagnosticError);
+      return error;
+    }
+    assert.fail("Expected catalog verification to fail.");
+  })();
+  const backfillFailure = await (async () => {
+    try {
+      await runMigrationAcceptanceStage(
+        "BACKFILL_VERIFICATION_FAILED",
+        true,
+        () =>
+          assertMigrationBackfillAcceptance(pre, {
+            ...backfillMismatch,
+            roleGrants: [],
+          })
+      );
+    } catch (error) {
+      assert.ok(error instanceof MigrationAcceptanceDiagnosticError);
+      return error;
+    }
+    assert.fail("Expected backfill verification to fail.");
+  })();
+  assert.match(
+    formatMigrationAcceptanceFailure(catalogFailure),
+    /stage=CATALOG_VERIFICATION_FAILED/u
+  );
+  assert.match(
+    formatMigrationAcceptanceFailure(backfillFailure),
+    /stage=BACKFILL_VERIFICATION_FAILED/u
+  );
+});
+
+test("diagnostics never include raw exceptions, API keys, passwords, URLs, or headers", async () => {
+  const secrets = [
+    "neon_api_key_secret",
+    "database-password-secret",
+    "postgresql://owner:database-password-secret@host/neondb",
+    "Authorization: Bearer neon_api_key_secret",
+  ];
+  const failure = await capturedFailure(
+    "DATABASE_CONNECT_FAILED",
+    false,
+    new Error(secrets.join(" "))
+  );
+  const message = formatMigrationAcceptanceFailure(failure);
+  for (const secret of secrets) assert.doesNotMatch(message, new RegExp(secret));
+  assert.match(message, /stage=DATABASE_CONNECT_FAILED/u);
+});
+
+test("a partial-write failure is not retried and the CLI remains non-zero", async () => {
+  let attempts = 0;
+  let output = "";
+  const exitCode = await runMigrationAcceptanceCli(
+    () =>
+      runMigrationAcceptanceStage("CHILD_MARKER_UPDATE_FAILED", true, () => {
+        attempts += 1;
+        throw new Error("ambiguous write outcome");
+      }),
+    (message) => {
+      output += message;
+    }
+  );
+  assert.equal(attempts, 1);
+  assert.equal(exitCode, 1);
+  assert.match(output, /persistent_writes=possible/u);
+  assert.match(output, /operator_investigation=required/u);
 });
