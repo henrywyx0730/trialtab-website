@@ -1,0 +1,423 @@
+// Synthetic tests for the PostgreSQL migration acceptance harness. These
+// exercise the target guard, snapshot comparison, and runtime ACL without any
+// database connection. No real credential or endpoint is present.
+
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  EXPECTED_POST_MIGRATION_TABLES,
+  EXPECTED_PRE_MIGRATION_TABLES,
+  MigrationAcceptanceError,
+  NEW_MIGRATION_TABLE,
+  assertMigrationAcceptance,
+  assertRuntimeGrantAcl,
+  migrationEnvironmentForTarget,
+  requiredRolesCovered,
+  resolveMigrationAcceptanceTarget,
+  verifyBranchParentViaNeonApi,
+  type MigrationSnapshot,
+} from "../scripts/postgresql/migration-acceptance";
+
+const childBranchId = "br-migration-acceptance-123456";
+const childHost = "ep-child-clearance.us-east-1.aws.neon.tech";
+
+function acceptanceEnvironment(overrides: Record<string, string | undefined> = {}) {
+  return {
+    TRIALTAB_MIGRATION_ACCEPTANCE_BRANCH_ID: childBranchId,
+    TRIALTAB_MIGRATION_ACCEPTANCE_PARENT_BRANCH_ID: "br-sweet-bonus-b8zw7grz",
+    TRIALTAB_MIGRATION_ACCEPTANCE_PROJECT_ID: "broad-water-07781056",
+    TRIALTAB_MIGRATION_ACCEPTANCE_NEON_API_KEY: "synthetic-neon-api-key",
+    TRIALTAB_MIGRATION_ACCEPTANCE_HOST: childHost,
+    TRIALTAB_MIGRATION_ACCEPTANCE_DATABASE: "neondb",
+    TRIALTAB_MIGRATION_ACCEPTANCE_PARTITION: "beta",
+    TRIALTAB_MIGRATION_ACCEPTANCE_ROLE: "neondb_owner",
+    TRIALTAB_MIGRATION_ACCEPTANCE_DIRECT_URL:
+      `postgresql://neondb_owner:synthetic@${childHost}/neondb?sslmode=require`,
+    TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM: `ACCEPTANCE:neondb@${childBranchId}`,
+    TRIALTAB_MIGRATION_ACCEPTANCE_PARENT_CONFIRM:
+      `PARENT:${childBranchId}:br-sweet-bonus-b8zw7grz`,
+    ...overrides,
+  };
+}
+
+function preSnapshot(): MigrationSnapshot {
+  const tableCounts = Object.fromEntries(
+    EXPECTED_PRE_MIGRATION_TABLES.map((table, index) => [table, index + 1])
+  );
+  return {
+    tableCounts,
+    memberships: [
+      { id: "m-admin", userId: "u-admin", tournamentId: "t-1", role: "ADMIN" },
+      { id: "m-judge", userId: "u-judge", tournamentId: "t-1", role: "JUDGE" },
+      {
+        id: "m-participant",
+        userId: "u-participant",
+        tournamentId: "t-1",
+        role: "PARTICIPANT",
+      },
+    ],
+    migrationNames: ["0001_complete_foundation"],
+    roleGrants: [],
+  };
+}
+
+function acceptedPostSnapshot(pre: MigrationSnapshot): MigrationSnapshot {
+  return {
+    tableCounts: {
+      ...pre.tableCounts,
+      [NEW_MIGRATION_TABLE]: pre.memberships.length,
+    },
+    memberships: pre.memberships,
+    migrationNames: ["0001_complete_foundation", "0002_add_tournament_role_grants"],
+    roleGrants: pre.memberships.map(({ id, role }) => ({
+      membershipId: id,
+      role,
+    })),
+  };
+}
+
+test("acceptance target accepts the exact new child branch and Beta partition", () => {
+  const target = resolveMigrationAcceptanceTarget(acceptanceEnvironment());
+  assert.equal(target.branchId, childBranchId);
+  assert.equal(target.directHost, childHost);
+  assert.equal(target.databaseName, "neondb");
+  assert.equal(target.dataPartition, "beta");
+});
+
+test("acceptance target rejects the Persistent Beta branch", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_BRANCH_ID: "br-sweet-bonus-b8zw7grz",
+          TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM:
+            "ACCEPTANCE:neondb@br-sweet-bonus-b8zw7grz",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance target rejects the previous disposable branch", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_BRANCH_ID: "br-cold-brook-b8fp04vp",
+          TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM:
+            "ACCEPTANCE:neondb@br-cold-brook-b8fp04vp",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance target rejects Official partition and non-neondb database", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_PARTITION: "official",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_DATABASE: "otherdb",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance target fails closed on missing variables and mismatched confirmation", () => {
+  assert.throws(() => resolveMigrationAcceptanceTarget({}), MigrationAcceptanceError);
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({ TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM: "wrong" })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance target rejects pooled hosts and non-TLS URLs", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_HOST: "ep-child-pooler.us-east-1.aws.neon.tech",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_DIRECT_URL:
+            `postgresql://neondb_owner:synthetic@${childHost}/neondb`,
+        })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("migrationEnvironmentForTarget reuses the guarded workflow variables", () => {
+  const target = resolveMigrationAcceptanceTarget(acceptanceEnvironment());
+  const environment = migrationEnvironmentForTarget(target);
+  assert.equal(environment.TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID, childBranchId);
+  assert.equal(environment.TRIALTAB_POSTGRES_EXPECTED_HOST, childHost);
+  assert.equal(environment.TRIALTAB_POSTGRES_EXPECTED_DATABASE, "neondb");
+  assert.equal(environment.TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION, "beta");
+  assert.equal(environment.TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT, "staging");
+  assert.equal(
+    environment.TRIALTAB_POSTGRES_MIGRATION_CONFIRM,
+    `staging:neondb@${childHost}`
+  );
+});
+
+test("acceptance passes when history, counts, and grants are preserved", () => {
+  const pre = preSnapshot();
+  assert.doesNotThrow(() =>
+    assertMigrationAcceptance(pre, acceptedPostSnapshot(pre))
+  );
+});
+
+test("acceptance rejects a changed legacy table count", () => {
+  const pre = preSnapshot();
+  const post = acceptedPostSnapshot(pre);
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...post,
+        tableCounts: { ...post.tableCounts, Ballot: post.tableCounts.Ballot + 1 },
+      }),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance rejects a missing or wrong-role grant", () => {
+  const pre = preSnapshot();
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...acceptedPostSnapshot(pre),
+        roleGrants: [],
+      }),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...acceptedPostSnapshot(pre),
+        roleGrants: [
+          { membershipId: "m-admin", role: "JUDGE" },
+          { membershipId: "m-judge", role: "JUDGE" },
+          { membershipId: "m-participant", role: "PARTICIPANT" },
+        ],
+      }),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance rejects extra or duplicate grants", () => {
+  const pre = preSnapshot();
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...acceptedPostSnapshot(pre),
+        roleGrants: [
+          ...acceptedPostSnapshot(pre).roleGrants,
+          { membershipId: "m-extra", role: "ADMIN" },
+        ],
+      }),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...acceptedPostSnapshot(pre),
+        roleGrants: [
+          { membershipId: "m-admin", role: "ADMIN" },
+          { membershipId: "m-admin", role: "ADMIN" },
+          { membershipId: "m-judge", role: "JUDGE" },
+        ],
+      }),
+    MigrationAcceptanceError
+  );
+});
+
+test("acceptance rejects a missing 0002 migration record", () => {
+  const pre = preSnapshot();
+  assert.throws(
+    () =>
+      assertMigrationAcceptance(pre, {
+        ...acceptedPostSnapshot(pre),
+        migrationNames: ["0001_complete_foundation"],
+      }),
+    MigrationAcceptanceError
+  );
+});
+
+test("runtime ACL allows only SELECT, INSERT, DELETE on TournamentRoleGrant", () => {
+  assert.doesNotThrow(() =>
+    assertRuntimeGrantAcl({
+      [NEW_MIGRATION_TABLE]: ["SELECT", "INSERT", "DELETE"],
+    })
+  );
+  for (const extra of ["UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"]) {
+    assert.throws(
+      () =>
+        assertRuntimeGrantAcl({
+          [NEW_MIGRATION_TABLE]: ["SELECT", "INSERT", "DELETE", extra],
+        }),
+      MigrationAcceptanceError
+    );
+  }
+  assert.throws(() => assertRuntimeGrantAcl({}), MigrationAcceptanceError);
+});
+
+test("post-migration table list is the pre list plus the new table", () => {
+  assert.equal(EXPECTED_PRE_MIGRATION_TABLES.length, 23);
+  assert.equal(EXPECTED_POST_MIGRATION_TABLES.length, 24);
+  assert.deepEqual(
+    [...EXPECTED_POST_MIGRATION_TABLES].sort(),
+    [...EXPECTED_PRE_MIGRATION_TABLES, NEW_MIGRATION_TABLE].sort()
+  );
+});
+
+test("acceptance target rejects an unknown parent branch and a mismatched parent confirmation", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_PARENT_BRANCH_ID: "br-unknown-parent-0000",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_PARENT_CONFIRM: "PARENT:wrong:wrong",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+});
+
+test("requiredRolesCovered distinguishes complete from incomplete legacy coverage", () => {
+  assert.equal(
+    requiredRolesCovered([
+      { id: "a", userId: "u1", tournamentId: "t", role: "ADMIN" },
+      { id: "b", userId: "u2", tournamentId: "t", role: "JUDGE" },
+      { id: "c", userId: "u3", tournamentId: "t", role: "PARTICIPANT" },
+    ]),
+    true
+  );
+  assert.equal(
+    requiredRolesCovered([
+      { id: "a", userId: "u1", tournamentId: "t", role: "ADMIN" },
+    ]),
+    false
+  );
+  assert.equal(requiredRolesCovered([]), false);
+});
+
+test("acceptance rejects an empty membership set (empty backfill proves nothing)", () => {
+  const pre: MigrationSnapshot = {
+    tableCounts: Object.fromEntries(
+      EXPECTED_PRE_MIGRATION_TABLES.map((table) => [table, 0])
+    ),
+    memberships: [],
+    migrationNames: ["0001_complete_foundation"],
+    roleGrants: [],
+  };
+  assert.throws(
+    () => assertMigrationAcceptance(pre, acceptedPostSnapshot(pre)),
+    MigrationAcceptanceError
+  );
+});
+
+test("verifyBranchParentViaNeonApi accepts the exact parent from Neon metadata", async () => {
+  await assert.doesNotReject(() =>
+    verifyBranchParentViaNeonApi(
+      {
+        projectId: "broad-water-07781056",
+        apiKey: "synthetic",
+        branchId: childBranchId,
+        expectedParentId: "br-sweet-bonus-b8zw7grz",
+      },
+      (async () =>
+        new Response(
+          JSON.stringify({
+            id: childBranchId,
+            parent_id: "br-sweet-bonus-b8zw7grz",
+          }),
+          { status: 200 }
+        )) as unknown as typeof fetch
+    )
+  );
+});
+
+test("verifyBranchParentViaNeonApi fails closed on wrong parent, wrong branch, or API failure", async () => {
+  const wrongParent = (async () =>
+    new Response(
+      JSON.stringify({ id: childBranchId, parent_id: "br-other-00000000" }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      verifyBranchParentViaNeonApi(
+        {
+          projectId: "p",
+          apiKey: "k",
+          branchId: childBranchId,
+          expectedParentId: "br-sweet-bonus-b8zw7grz",
+        },
+        wrongParent
+      ),
+    MigrationAcceptanceError
+  );
+
+  const wrongBranch = (async () =>
+    new Response(
+      JSON.stringify({ id: "br-other-00000000", parent_id: "br-sweet-bonus-b8zw7grz" }),
+      { status: 200 }
+    )) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      verifyBranchParentViaNeonApi(
+        {
+          projectId: "p",
+          apiKey: "k",
+          branchId: childBranchId,
+          expectedParentId: "br-sweet-bonus-b8zw7grz",
+        },
+        wrongBranch
+      ),
+    MigrationAcceptanceError
+  );
+
+  const apiFailure = (async () =>
+    new Response("{}", { status: 401 })) as unknown as typeof fetch;
+  await assert.rejects(
+    () =>
+      verifyBranchParentViaNeonApi(
+        {
+          projectId: "p",
+          apiKey: "k",
+          branchId: childBranchId,
+          expectedParentId: "br-sweet-bonus-b8zw7grz",
+        },
+        apiFailure
+      ),
+    MigrationAcceptanceError
+  );
+});
