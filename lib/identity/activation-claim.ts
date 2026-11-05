@@ -69,17 +69,20 @@ function abortClaim(code: ActivationClaimErrorCode): never {
   throw new ActivationClaimChallengeAbort(code);
 }
 
-async function invitedJudgeEmail(
+async function intendedInvitationEmail(
   database: PrismaClient | Prisma.TransactionClient,
   resolved: ClaimableActivationCredential
 ) {
-  if (resolved.identity.type !== "JUDGE") return null;
   const identity = await database.tournamentIdentity.findUnique({
     where: { id: resolved.identity.id },
     select: { type: true, contactEmail: true },
   });
-  if (identity?.type !== "JUDGE" || !identity.contactEmail) {
+  if (!identity || identity.type !== resolved.identity.type) {
     abortClaim("CLAIM_CONFLICT");
+  }
+  if (!identity.contactEmail) {
+    if (identity.type === "JUDGE") abortClaim("CLAIM_CONFLICT");
+    return null;
   }
   try {
     return normalizeAuthenticationEmail(identity.contactEmail).normalizedEmail;
@@ -88,12 +91,12 @@ async function invitedJudgeEmail(
   }
 }
 
-async function requireMatchingJudgeInvitationEmail(
+async function requireMatchingInvitationEmail(
   database: PrismaClient | Prisma.TransactionClient,
   resolved: ClaimableActivationCredential,
   normalizedEmail: string
 ) {
-  const invitedEmail = await invitedJudgeEmail(database, resolved);
+  const invitedEmail = await intendedInvitationEmail(database, resolved);
   if (invitedEmail !== null && invitedEmail !== normalizedEmail) {
     abortClaim("CLAIM_CONFLICT");
   }
@@ -329,7 +332,7 @@ export function createActivationClaimService(options: {
             activationId: input.activationId,
             now: operationNow,
           });
-          await requireMatchingJudgeInvitationEmail(
+          await requireMatchingInvitationEmail(
             transaction,
             resolved,
             normalized.normalizedEmail
@@ -384,7 +387,7 @@ export function createActivationClaimService(options: {
             throw error;
           });
 
-          await requireMatchingJudgeInvitationEmail(
+          await requireMatchingInvitationEmail(
             transaction,
             resolved,
             challenge.normalizedEmail
@@ -516,7 +519,7 @@ export function createActivationClaimService(options: {
           input.activationId,
           operationNow
         );
-        const invitedEmail = await invitedJudgeEmail(transaction, resolved);
+        const invitedEmail = await intendedInvitationEmail(transaction, resolved);
         if (invitedEmail !== null) {
           const ownsInvitedEmail = await transaction.userEmail.findFirst({
             where: {

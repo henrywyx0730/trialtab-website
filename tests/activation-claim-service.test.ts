@@ -332,6 +332,119 @@ test("Judge account establishment rejects a verified email that does not match t
     );
   }));
 
+test("Participant account establishment binds the intended email and preserves proofs on mismatch", () =>
+  withFixture(async (fixture) => {
+    await fixture.database.tournamentIdentity.update({
+      where: { id: "participant-identity" },
+      data: { contactEmail: "Participant-Invite@Example.Test" },
+    });
+    const issued = await fixture.issue("participant-identity");
+    assert.deepEqual(
+      await fixture.claims.prepareAccountEstablishment({
+        activationId: issued.activationId,
+        email: "forwarded-to@example.test",
+        now,
+      }),
+      { kind: "GENERIC_NOOP" }
+    );
+    assert.deepEqual(
+      await fixture.claims.prepareAccountEstablishment({
+        activationId: issued.activationId,
+        email: "participant-invite@example.test",
+        now,
+      }),
+      {
+        kind: "ELIGIBLE",
+        email: "participant-invite@example.test",
+        normalizedEmail: "participant-invite@example.test",
+      }
+    );
+    const forwardedChallenge = await fixture.challenges.issue({
+      purpose: "ACCOUNT_ESTABLISHMENT",
+      normalizedEmail: "forwarded-to@example.test",
+      now,
+    });
+
+    await assert.rejects(
+      fixture.claims.completeAccountEstablishment({
+        activationId: issued.activationId,
+        challengeSelector: forwardedChallenge.selector,
+        otp: forwardedChallenge.otp,
+        presentedSession: null,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "CLAIM_CONFLICT"
+    );
+
+    assert.equal(await fixture.database.user.count(), 0);
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(
+      (await fixture.database.tournamentIdentity.findUniqueOrThrow({
+        where: { id: "participant-identity" },
+      })).claimedByUserId,
+      null
+    );
+    assert.equal(
+      (await fixture.database.authenticationChallenge.findUniqueOrThrow({
+        where: { id: forwardedChallenge.challenge.id },
+      })).status,
+      "ACTIVE"
+    );
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+
+    const matchingChallenge = await fixture.challenges.issue({
+      purpose: "ACCOUNT_ESTABLISHMENT",
+      normalizedEmail: "participant-invite@example.test",
+      now,
+    });
+    const completed = await fixture.claims.completeAccountEstablishment({
+      activationId: issued.activationId,
+      challengeSelector: matchingChallenge.selector,
+      otp: matchingChallenge.otp,
+      presentedSession: null,
+      now,
+    });
+    const membership = await fixture.database.tournamentMembership.findUniqueOrThrow({
+      where: {
+        userId_tournamentId: {
+          userId: completed.user.id,
+          tournamentId: "tournament-1",
+        },
+      },
+    });
+    assert.equal(membership.role, "PARTICIPANT");
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: issued.credential.id },
+      })).status,
+      "CONSUMED"
+    );
+
+    await assert.rejects(
+      fixture.claims.completeAccountEstablishment({
+        activationId: issued.activationId,
+        challengeSelector: forwardedChallenge.selector,
+        otp: forwardedChallenge.otp,
+        presentedSession: null,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "ACTIVATION_INVALID_OR_UNAVAILABLE"
+    );
+  }));
+
 test("account establishment reuses an active email owner race and rejects a different browser account", () =>
   withFixture(async (fixture) => {
     const issued = await fixture.issue("judge-identity");
@@ -512,6 +625,87 @@ test("authenticated Judge claim requires ownership of the invited verified email
     );
   }));
 
+test("authenticated Participant claim requires ownership of the intended verified email", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "forwarded-user", "forwarded-to@example.test");
+    const issued = await fixture.issue("participant-identity");
+    const forwardedSession = await fixture.sessions.createForUser({
+      userId: "forwarded-user",
+      now,
+    });
+
+    await assert.rejects(
+      fixture.claims.claimAuthenticated({
+        activationId: issued.activationId,
+        userId: "forwarded-user",
+        sessionId: forwardedSession.session.id,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "CLAIM_CONFLICT"
+    );
+
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+    assert.equal(
+      (await fixture.database.tournamentIdentity.findUniqueOrThrow({
+        where: { id: "participant-identity" },
+      })).claimedByUserId,
+      null
+    );
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: forwardedSession.session.id },
+      })).revokedAt,
+      null
+    );
+
+    await createUser(
+      fixture,
+      "participant-user",
+      "PARTICIPANT-INVITE@example.test"
+    );
+    const participantSession = await fixture.sessions.createForUser({
+      userId: "participant-user",
+      now,
+    });
+    const claimed = await fixture.claims.claimAuthenticated({
+      activationId: issued.activationId,
+      userId: "participant-user",
+      sessionId: participantSession.session.id,
+      now,
+    });
+    assert.equal(claimed.claim.identityType, "PARTICIPANT");
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: participantSession.session.id },
+      })).revokeReason,
+      "SECURITY_ROTATION"
+    );
+
+    await assert.rejects(
+      fixture.claims.claimAuthenticated({
+        activationId: issued.activationId,
+        userId: "forwarded-user",
+        sessionId: forwardedSession.session.id,
+        now,
+      }),
+      (error: unknown) =>
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "ACTIVATION_INVALID_OR_UNAVAILABLE"
+    );
+  }));
+
 test("cross-role, ADMIN, and same-type identity conflicts preserve the credential and session", () =>
   withFixture(async (fixture) => {
     for (const role of ["PARTICIPANT", "ADMIN"] as const) {
@@ -564,7 +758,11 @@ test("cross-role, ADMIN, and same-type identity conflicts preserve the credentia
 
 test("matching participant membership is reused without widening authority", () =>
   withFixture(async (fixture) => {
-    await createUser(fixture, "participant-user");
+    await createUser(
+      fixture,
+      "participant-user",
+      "participant-invite@example.test"
+    );
     await fixture.database.tournamentMembership.create({
       data: {
         id: "participant-membership",
