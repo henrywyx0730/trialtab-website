@@ -17,6 +17,7 @@ import {
   assertMigrationCatalogAcceptance,
   assertMigrationAcceptance,
   assertRuntimeGrantAcl,
+  applyRuntimeGrantAcl,
   formatMigrationAcceptanceFailure,
   migrationEnvironmentForTarget,
   prepareSyntheticFixtures,
@@ -25,6 +26,7 @@ import {
   runGuardedMigration,
   runMigrationAcceptanceCli,
   runMigrationAcceptanceStage,
+  verifyEffectiveRuntimePrivileges,
   verifyBranchParentViaNeonApi,
   type MigrationAcceptanceStage,
   type MigrationSnapshot,
@@ -43,6 +45,7 @@ function acceptanceEnvironment(overrides: Record<string, string | undefined> = {
     TRIALTAB_MIGRATION_ACCEPTANCE_DATABASE: "neondb",
     TRIALTAB_MIGRATION_ACCEPTANCE_PARTITION: "beta",
     TRIALTAB_MIGRATION_ACCEPTANCE_ROLE: "neondb_owner",
+    TRIALTAB_MIGRATION_ACCEPTANCE_RUNTIME_ROLE: "trialtab_beta_runtime_01",
     TRIALTAB_MIGRATION_ACCEPTANCE_DIRECT_URL:
       `postgresql://neondb_owner:synthetic@${childHost}/neondb?sslmode=require`,
     TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM: `ACCEPTANCE:neondb@${childBranchId}`,
@@ -94,6 +97,29 @@ test("acceptance target accepts the exact new child branch and Beta partition", 
   assert.equal(target.directHost, childHost);
   assert.equal(target.databaseName, "neondb");
   assert.equal(target.dataPartition, "beta");
+  assert.equal(target.role, "neondb_owner");
+  assert.equal(target.runtimeRole, "trialtab_beta_runtime_01");
+});
+
+test("acceptance target requires the exact runtime ACL role", () => {
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_RUNTIME_ROLE: "neondb_owner",
+        })
+      ),
+    MigrationAcceptanceError
+  );
+  assert.throws(
+    () =>
+      resolveMigrationAcceptanceTarget(
+        acceptanceEnvironment({
+          TRIALTAB_MIGRATION_ACCEPTANCE_RUNTIME_ROLE: undefined,
+        })
+      ),
+    MigrationAcceptanceError
+  );
 });
 
 test("acceptance target rejects the Persistent Beta branch", () => {
@@ -281,7 +307,13 @@ test("runtime ACL allows only SELECT, INSERT, DELETE on TournamentRoleGrant", ()
       [NEW_MIGRATION_TABLE]: ["SELECT", "INSERT", "DELETE"],
     })
   );
-  for (const extra of ["UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"]) {
+  for (const extra of [
+    "UPDATE",
+    "TRUNCATE",
+    "REFERENCES",
+    "TRIGGER",
+    "MAINTAIN",
+  ]) {
     assert.throws(
       () =>
         assertRuntimeGrantAcl({
@@ -291,6 +323,72 @@ test("runtime ACL allows only SELECT, INSERT, DELETE on TournamentRoleGrant", ()
     );
   }
   assert.throws(() => assertRuntimeGrantAcl({}), MigrationAcceptanceError);
+});
+
+test("runtime ACL application is atomic and targets only the runtime role", async () => {
+  const target = resolveMigrationAcceptanceTarget(acceptanceEnvironment());
+  const statements: string[] = [];
+  let transactions = 0;
+
+  await applyRuntimeGrantAcl(
+    {
+      async $transaction(operation) {
+        transactions += 1;
+        return operation({
+          async $executeRawUnsafe(query) {
+            statements.push(query);
+            return 0;
+          },
+        });
+      },
+    },
+    target
+  );
+
+  assert.equal(transactions, 1);
+  assert.equal(statements.length, 2);
+  for (const statement of statements) {
+    assert.match(statement, /"trialtab_beta_runtime_01"/u);
+    assert.doesNotMatch(statement, /"neondb_owner"/u);
+  }
+  assert.match(statements[0] ?? "", /^GRANT SELECT, INSERT, DELETE/u);
+  assert.match(
+    statements[1] ?? "",
+    /^REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN/u
+  );
+});
+
+test("runtime ACL verification parameterizes the runtime role and table identity", async () => {
+  const target = resolveMigrationAcceptanceTarget(acceptanceEnvironment());
+  let capturedQuery = "";
+  let capturedValues: readonly unknown[] = [];
+
+  await verifyEffectiveRuntimePrivileges(
+    {
+      async $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T> {
+        capturedQuery = query;
+        capturedValues = values;
+        return [
+          { privilege: "SELECT", granted: true },
+          { privilege: "INSERT", granted: true },
+          { privilege: "DELETE", granted: true },
+          { privilege: "UPDATE", granted: false },
+          { privilege: "TRUNCATE", granted: false },
+          { privilege: "REFERENCES", granted: false },
+          { privilege: "TRIGGER", granted: false },
+          { privilege: "MAINTAIN", granted: false },
+        ] as T;
+      },
+    },
+    target
+  );
+
+  assert.match(capturedQuery, /has_table_privilege\(\$1, \$2,/u);
+  assert.deepEqual(capturedValues, [
+    "trialtab_beta_runtime_01",
+    'public."TournamentRoleGrant"',
+  ]);
+  assert.doesNotMatch(capturedQuery, /trialtab_beta_runtime_01|neondb_owner/u);
 });
 
 test("post-migration table list is the pre list plus the new table", () => {

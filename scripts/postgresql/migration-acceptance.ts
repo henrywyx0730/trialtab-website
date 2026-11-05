@@ -27,6 +27,7 @@ const VERIFICATION_ERROR = "PostgreSQL migration acceptance verification failed.
 const PERSISTENT_BETA_BRANCH_ID = "br-sweet-bonus-b8zw7grz";
 const PREVIOUS_DISPOSABLE_BRANCH_ID = "br-cold-brook-b8fp04vp";
 const EXPECTED_DATABASE = "neondb";
+const EXPECTED_RUNTIME_ROLE = "trialtab_beta_runtime_01";
 
 export const MIGRATION_ACCEPTANCE_STAGES = [
   "CONFIG_INVALID",
@@ -128,6 +129,7 @@ export type MigrationAcceptanceTarget = Readonly<{
   databaseName: typeof EXPECTED_DATABASE;
   dataPartition: "beta";
   role: string;
+  runtimeRole: typeof EXPECTED_RUNTIME_ROLE;
   directUrl: string;
   confirmation: string;
 }>;
@@ -364,6 +366,10 @@ export function resolveMigrationAcceptanceTarget(
   const databaseName = required(environment, "TRIALTAB_MIGRATION_ACCEPTANCE_DATABASE");
   const dataPartition = required(environment, "TRIALTAB_MIGRATION_ACCEPTANCE_PARTITION");
   const role = required(environment, "TRIALTAB_MIGRATION_ACCEPTANCE_ROLE");
+  const runtimeRole = required(
+    environment,
+    "TRIALTAB_MIGRATION_ACCEPTANCE_RUNTIME_ROLE"
+  );
   const directUrl = required(environment, "TRIALTAB_MIGRATION_ACCEPTANCE_DIRECT_URL");
   const confirmation = required(environment, "TRIALTAB_MIGRATION_ACCEPTANCE_CONFIRM");
   const parentConfirmation = required(
@@ -394,6 +400,7 @@ export function resolveMigrationAcceptanceTarget(
     databaseName !== EXPECTED_DATABASE ||
     dataPartition !== "beta" ||
     !/^[a-zA-Z_][a-zA-Z0-9_]{0,62}$/u.test(role) ||
+    runtimeRole !== EXPECTED_RUNTIME_ROLE ||
     !["postgres:", "postgresql:"].includes(parsed.protocol) ||
     !parsed.password ||
     !parsed.hostname.endsWith(".neon.tech") ||
@@ -419,6 +426,7 @@ export function resolveMigrationAcceptanceTarget(
     databaseName,
     dataPartition: "beta",
     role,
+    runtimeRole: EXPECTED_RUNTIME_ROLE,
     directUrl,
     confirmation,
   });
@@ -717,31 +725,45 @@ export async function runGuardedMigration(
 
 // Applies the exact new-table runtime ACL as the owner role: only
 // SELECT/INSERT/DELETE, explicitly revoking UPDATE/TRUNCATE/REFERENCES/TRIGGER.
-async function applyRuntimeGrantAcl(
-  database: { $executeRawUnsafe(query: string): Promise<unknown> },
-  role: string
+export async function applyRuntimeGrantAcl(
+  database: {
+    $transaction<T>(
+      operation: (transaction: {
+        $executeRawUnsafe(query: string): Promise<unknown>;
+      }) => Promise<T>
+    ): Promise<T>;
+  },
+  target: Pick<MigrationAcceptanceTarget, "runtimeRole">
 ): Promise<void> {
   const table = `"public"."${NEW_MIGRATION_TABLE}"`;
-  await database.$executeRawUnsafe(
-    `GRANT SELECT, INSERT, DELETE ON ${table} TO "${role}"`
-  );
-  await database.$executeRawUnsafe(
-    `REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON ${table} FROM "${role}"`
-  );
+  await database.$transaction(async (transaction) => {
+    await transaction.$executeRawUnsafe(
+      `GRANT SELECT, INSERT, DELETE ON ${table} TO "${target.runtimeRole}"`
+    );
+    await transaction.$executeRawUnsafe(
+      `REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN ON ${table} FROM "${target.runtimeRole}"`
+    );
+  });
 }
 
 // Verifies the effective runtime privileges on the new table are exactly
 // SELECT/INSERT/DELETE (no UPDATE/TRUNCATE/REFERENCES/TRIGGER/MAINTAIN).
-async function verifyEffectiveRuntimePrivileges(
-  database: { $queryRawUnsafe<T>(query: string): Promise<T> },
-  role: string
+export async function verifyEffectiveRuntimePrivileges(
+  database: {
+    $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T>;
+  },
+  target: Pick<MigrationAcceptanceTarget, "runtimeRole">
 ): Promise<void> {
   const rows = await database.$queryRawUnsafe<
     Array<{ privilege: string; granted: boolean }>
-  >(`
-    SELECT privilege.privilege, has_table_privilege("${role}", "public"."${NEW_MIGRATION_TABLE}", privilege.privilege) AS granted
-    FROM (VALUES ('SELECT'), ('INSERT'), ('DELETE'), ('UPDATE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER')) AS privilege(privilege)
-  `);
+  >(
+    `
+      SELECT privilege.privilege, has_table_privilege($1, $2, privilege.privilege) AS granted
+      FROM (VALUES ('SELECT'), ('INSERT'), ('DELETE'), ('UPDATE'), ('TRUNCATE'), ('REFERENCES'), ('TRIGGER'), ('MAINTAIN')) AS privilege(privilege)
+    `,
+    target.runtimeRole,
+    `public."${NEW_MIGRATION_TABLE}"`
+  );
   const granted = new Set(
     rows.filter(({ granted: flag }) => flag).map(({ privilege }) => privilege)
   );
@@ -749,7 +771,7 @@ async function verifyEffectiveRuntimePrivileges(
 }
 
 type AcceptanceDatabase = {
-  $queryRawUnsafe<T>(query: string): Promise<T>;
+  $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T>;
   $executeRawUnsafe(query: string): Promise<unknown>;
   $transaction<T>(
     operation: (transaction: {
@@ -852,12 +874,12 @@ async function executeMigrationAcceptance(): Promise<void> {
     await runMigrationAcceptanceStage(
       "RUNTIME_ACL_APPLY_FAILED",
       true,
-      () => applyRuntimeGrantAcl(database!, target.role)
+      () => applyRuntimeGrantAcl(database!, target)
     );
     await runMigrationAcceptanceStage(
       "RUNTIME_ACL_VERIFY_FAILED",
       true,
-      () => verifyEffectiveRuntimePrivileges(database!, target.role)
+      () => verifyEffectiveRuntimePrivileges(database!, target)
     );
 
     const post = await runMigrationAcceptanceStage(
