@@ -368,8 +368,10 @@ test("verifyBranchParentViaNeonApi accepts the exact parent from Neon metadata",
       (async () =>
         new Response(
           JSON.stringify({
-            id: childBranchId,
-            parent_id: "br-sweet-bonus-b8zw7grz",
+            branch: {
+              id: childBranchId,
+              parent_id: "br-sweet-bonus-b8zw7grz",
+            },
           }),
           { status: 200 }
         )) as unknown as typeof fetch
@@ -380,7 +382,9 @@ test("verifyBranchParentViaNeonApi accepts the exact parent from Neon metadata",
 test("verifyBranchParentViaNeonApi fails closed on wrong parent, wrong branch, or API failure", async () => {
   const wrongParent = (async () =>
     new Response(
-      JSON.stringify({ id: childBranchId, parent_id: "br-other-00000000" }),
+      JSON.stringify({
+        branch: { id: childBranchId, parent_id: "br-other-00000000" },
+      }),
       { status: 200 }
     )) as unknown as typeof fetch;
   await assert.rejects(
@@ -399,7 +403,12 @@ test("verifyBranchParentViaNeonApi fails closed on wrong parent, wrong branch, o
 
   const wrongBranch = (async () =>
     new Response(
-      JSON.stringify({ id: "br-other-00000000", parent_id: "br-sweet-bonus-b8zw7grz" }),
+      JSON.stringify({
+        branch: {
+          id: "br-other-00000000",
+          parent_id: "br-sweet-bonus-b8zw7grz",
+        },
+      }),
       { status: 200 }
     )) as unknown as typeof fetch;
   await assert.rejects(
@@ -431,6 +440,34 @@ test("verifyBranchParentViaNeonApi fails closed on wrong parent, wrong branch, o
       ),
     MigrationAcceptanceError
   );
+});
+
+test("verifyBranchParentViaNeonApi rejects missing or malformed branch envelopes", async () => {
+  const malformedBodies: unknown[] = [
+    {},
+    { id: childBranchId, parent_id: "br-sweet-bonus-b8zw7grz" },
+    { branch: null },
+    { branch: [] },
+    { branch: {} },
+    { branch: { id: 42, parent_id: "br-sweet-bonus-b8zw7grz" } },
+    { branch: { id: childBranchId, parent_id: 42 } },
+  ];
+
+  for (const body of malformedBodies) {
+    await assert.rejects(
+      () =>
+        verifyBranchParentViaNeonApi(
+          {
+            projectId: "p",
+            apiKey: "k",
+            branchId: childBranchId,
+            expectedParentId: "br-sweet-bonus-b8zw7grz",
+          },
+          (async () => Response.json(body)) as typeof fetch
+        ),
+      MigrationAcceptanceError
+    );
+  }
 });
 
 async function capturedFailure(
@@ -526,8 +563,10 @@ test("Neon 401, timeout, and wrong parent share a safe parent-verification stage
       category: "IDENTITY_MISMATCH",
       fetchImpl: (async () =>
         Response.json({
-          id: childBranchId,
-          parent_id: "br-wrong-parent-000000",
+          branch: {
+            id: childBranchId,
+            parent_id: "br-wrong-parent-000000",
+          },
         })) as typeof fetch,
     },
   ];

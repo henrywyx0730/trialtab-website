@@ -607,10 +607,25 @@ export async function verifyBranchParentViaNeonApi(
         : "UPSTREAM_RESPONSE"
     );
   }
-  let branch: { id?: string; parent_id?: string };
+  let payload: unknown;
   try {
-    branch = (await response.json()) as { id?: string; parent_id?: string };
+    payload = await response.json();
   } catch {
+    reject("Neon branch metadata response is invalid", "UPSTREAM_RESPONSE");
+  }
+  if (
+    typeof payload !== "object" ||
+    payload === null ||
+    Array.isArray(payload) ||
+    !("branch" in payload) ||
+    typeof payload.branch !== "object" ||
+    payload.branch === null ||
+    Array.isArray(payload.branch)
+  ) {
+    reject("Neon branch metadata response is invalid", "UPSTREAM_RESPONSE");
+  }
+  const branch = payload.branch as Record<string, unknown>;
+  if (typeof branch.id !== "string" || typeof branch.parent_id !== "string") {
     reject("Neon branch metadata response is invalid", "UPSTREAM_RESPONSE");
   }
   if (branch.id !== input.branchId || branch.parent_id !== input.expectedParentId) {
