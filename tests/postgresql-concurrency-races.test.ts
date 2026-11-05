@@ -286,6 +286,15 @@ async function seedFixture(database: ApplicationPrismaClient, fixture: Fixture) 
       })),
     ],
   });
+  await database.tournamentRoleGrant.createMany({
+    data: [
+      { membershipId: fixture.adminMembership, role: "ADMIN" },
+      ...fixture.judgeMemberships.map((membershipId) => ({
+        membershipId,
+        role: "JUDGE" as const,
+      })),
+    ],
+  });
   await database.team.createMany({
     data: fixture.teams.map((id, index) => ({
       id,
@@ -431,6 +440,9 @@ async function cleanupFixture(
     await database.tournamentIdentity.deleteMany({ where: { id: { in: identityIds } } });
   }
   if (membershipIds.length) {
+    await database.tournamentRoleGrant.deleteMany({
+      where: { membershipId: { in: membershipIds } },
+    });
     await database.tournamentMembership.deleteMany({ where: { id: { in: membershipIds } } });
   }
   await database.userEmail.deleteMany({ where: { id: { in: [...fixture.judgeEmails] } } });

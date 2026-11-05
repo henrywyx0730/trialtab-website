@@ -212,7 +212,9 @@ export function createJudgeAssignmentManagementHandlers(
                       status: true,
                       memberships: {
                         where: { tournamentId: authorized.tournamentId },
-                        select: { role: true },
+                        select: {
+                          roleGrants: { select: { role: true } },
+                        },
                       },
                     },
                   },
@@ -240,7 +242,9 @@ export function createJudgeAssignmentManagementHandlers(
           identity.type !== "JUDGE" ||
           identity.claimedByUser?.status !== "ACTIVE" ||
           identity.claimedByUser.memberships.length !== 1 ||
-          identity.claimedByUser.memberships[0].role !== "JUDGE"
+          !identity.claimedByUser.memberships[0].roleGrants.some(
+            ({ role }) => role === "JUDGE"
+          )
         ) {
           reject("ASSIGNMENT_CONFLICT");
         }
@@ -369,7 +373,9 @@ export function createJudgeAssignmentManagementHandlers(
                         status: true,
                         memberships: {
                           where: { tournamentId: authorized.tournamentId },
-                          select: { role: true },
+                          select: {
+                            roleGrants: { select: { role: true } },
+                          },
                         },
                       },
                     },
@@ -395,7 +401,9 @@ export function createJudgeAssignmentManagementHandlers(
           !identity.claimedByUserId ||
           identity.claimedByUser?.status !== "ACTIVE" ||
           identity.claimedByUser.memberships.length !== 1 ||
-          identity.claimedByUser.memberships[0].role !== "JUDGE" ||
+          !identity.claimedByUser.memberships[0].roleGrants.some(
+            ({ role }) => role === "JUDGE"
+          ) ||
           assignment.ballot?.lifecycleStatus === "SUBMITTED"
         ) {
           reject("ASSIGNMENT_CONFLICT");

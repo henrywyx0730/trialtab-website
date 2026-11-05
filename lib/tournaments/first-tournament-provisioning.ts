@@ -60,6 +60,7 @@ async function applicationRowCounts(transaction: Prisma.TransactionClient) {
     transaction.authenticationChallenge.count(),
     transaction.adminBootstrapGrant.count(),
     transaction.tournamentMembership.count(),
+    transaction.tournamentRoleGrant.count(),
     transaction.tournamentIdentity.count(),
     transaction.activationCredential.count(),
     transaction.invitationDeliveryAttempt.count(),

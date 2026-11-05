@@ -202,6 +202,7 @@ test("grant creation stores only a verifier, expires stale grants, and refuses a
         userId: "existing-admin",
         tournamentId: "tournament-2",
         role: "ADMIN",
+        roleGrants: { create: { role: "ADMIN" } },
       },
     });
     await expectBootstrapError(
@@ -270,6 +271,7 @@ test("grant creation commits stale expiry even when an existing ADMIN permanentl
         userId: "existing-admin",
         tournamentId: "tournament-1",
         role: "ADMIN",
+        roleGrants: { create: { role: "ADMIN" } },
       },
     });
 
@@ -506,6 +508,7 @@ test("disabled owners, membership/identity conflicts, different sessions, and la
             userId: item.userId,
             tournamentId: item.tournamentId,
             role: item.kind,
+            roleGrants: { create: { role: item.kind } },
           },
         });
       }
@@ -722,6 +725,7 @@ test("mismatched proof, late ADMIN, and downstream failure roll back challenge a
         userId: "late-admin",
         tournamentId: "tournament-1",
         role: "ADMIN",
+        roleGrants: { create: { role: "ADMIN" } },
       },
     });
     await expectBootstrapError(

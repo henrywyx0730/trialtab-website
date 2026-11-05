@@ -726,11 +726,13 @@ export async function verifyAdminJudgesBrowserTestDatabase(input: {
       })}`
     );
   }
-  const liveMembership = await input.database.tournamentMembership.count({
+  const liveMembership = await input.database.tournamentRoleGrant.count({
     where: {
-      userId: input.state.users.judgeD.id,
-      tournamentId: input.state.tournament.id,
       role: "JUDGE",
+      membership: {
+        userId: input.state.users.judgeD.id,
+        tournamentId: input.state.tournament.id,
+      },
     },
   });
   if (liveMembership !== 0) {

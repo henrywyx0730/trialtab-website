@@ -23,6 +23,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const adminContext: TournamentAdminContext = {
   userId: "admin-a",
@@ -325,6 +326,7 @@ test("real Session, CSRF, live role, and stored resource scope compose fail clos
         },
       ],
     });
+    await backfillFixtureRoleGrants(database);
     await database.team.createMany({
       data: [
         {

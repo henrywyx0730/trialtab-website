@@ -182,8 +182,14 @@ async function applyIdentityClaim(
         tournamentId: resolved.identity.tournamentId,
       },
     },
+    select: {
+      id: true,
+      roleGrants: { select: { role: true } },
+    },
   });
-  if (membership && membership.role !== requiredRole) {
+  const hasRequiredRole =
+    membership?.roleGrants.some(({ role }) => role === requiredRole) ?? false;
+  if (membership && !hasRequiredRole && requiredRole !== "JUDGE") {
     abortClaim("CLAIM_CONFLICT");
   }
 
@@ -205,6 +211,17 @@ async function applyIdentityClaim(
         role: requiredRole,
         createdAt: now,
         updatedAt: now,
+        roleGrants: {
+          create: { role: requiredRole, createdAt: now },
+        },
+      },
+    });
+  } else if (!hasRequiredRole) {
+    await transaction.tournamentRoleGrant.create({
+      data: {
+        membershipId: membership.id,
+        role: requiredRole,
+        createdAt: now,
       },
     });
   }

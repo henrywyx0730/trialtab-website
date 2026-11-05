@@ -20,7 +20,7 @@ export function selectAuthorizedJudgeTournament(
 }
 
 type TournamentMembershipOption = TournamentOption &
-  Readonly<{ role: string }>;
+  Readonly<{ roles: readonly string[] }>;
 
 export type TeamSummary = Readonly<{
   id: string;
@@ -182,7 +182,8 @@ function parseTournament(value: unknown): TournamentMembershipOption | null {
     !stringValue(value.name) ||
     !Number.isSafeInteger(value.rounds) ||
     (value.format !== "4v4" && value.format !== "6v6") ||
-    !stringValue(value.role)
+    !Array.isArray(value.roles) ||
+    value.roles.some((role) => !stringValue(role))
   ) {
     return null;
   }
@@ -191,7 +192,7 @@ function parseTournament(value: unknown): TournamentMembershipOption | null {
     name: value.name,
     rounds: value.rounds as number,
     format: value.format,
-    role: value.role,
+    roles: value.roles as string[],
   };
 }
 
@@ -494,7 +495,7 @@ export async function loadJudgeTournaments(
     return {
       kind: "OK",
       tournaments: (tournaments as TournamentMembershipOption[])
-        .filter(({ role }) => role === "JUDGE")
+        .filter(({ roles }) => roles.includes("JUDGE"))
         .map(({ id, name, rounds, format }) => ({ id, name, rounds, format })),
     };
   } catch {

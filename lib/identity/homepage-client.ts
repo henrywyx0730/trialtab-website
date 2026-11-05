@@ -7,7 +7,7 @@ export type HomepageTournament = Readonly<{
   rounds: number;
   format: string;
   rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
-  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
+  roles: readonly ("ADMIN" | "JUDGE" | "PARTICIPANT")[];
 }>;
 
 export type HomepageTournamentDestination = Readonly<{
@@ -44,9 +44,12 @@ function parseTournament(value: unknown): HomepageTournament | null {
     value.format.length === 0 ||
     (value.rankingFormulaVersion !== "legacy_v1" &&
       value.rankingFormulaVersion !== "opponent_adjusted_v2") ||
-    (value.role !== "ADMIN" &&
-      value.role !== "JUDGE" &&
-      value.role !== "PARTICIPANT")
+    !Array.isArray(value.roles) ||
+    value.roles.length === 0 ||
+    value.roles.some(
+      (role) => role !== "ADMIN" && role !== "JUDGE" && role !== "PARTICIPANT"
+    ) ||
+    new Set(value.roles).size !== value.roles.length
   ) {
     return null;
   }
@@ -57,27 +60,28 @@ function parseTournament(value: unknown): HomepageTournament | null {
     rounds: value.rounds as number,
     format: value.format,
     rankingFormulaVersion: value.rankingFormulaVersion,
-    role: value.role,
+    roles: value.roles as HomepageTournament["roles"],
   };
 }
 
-export function homepageTournamentDestination(
+export function homepageTournamentDestinations(
   tournament: HomepageTournament
-): HomepageTournamentDestination | null {
+): readonly HomepageTournamentDestination[] {
   const tournamentId = encodeURIComponent(tournament.id);
-  if (tournament.role === "ADMIN") {
-    return {
+  const destinations: HomepageTournamentDestination[] = [];
+  if (tournament.roles.includes("ADMIN")) {
+    destinations.push({
       href: `/admin?tournamentId=${tournamentId}`,
       label: "Manage tournament",
-    };
+    });
   }
-  if (tournament.role === "JUDGE") {
-    return {
+  if (tournament.roles.includes("JUDGE")) {
+    destinations.push({
       href: `/judge?tournamentId=${tournamentId}`,
       label: "Open Judge Portal",
-    };
+    });
   }
-  return null;
+  return destinations;
 }
 
 async function readJson(response: Response) {

@@ -229,6 +229,7 @@ test("runtime-role table privileges match current application operations", () =>
     Tournament: ["SELECT", "INSERT"],
     TournamentIdentity: ["SELECT", "INSERT", "UPDATE"],
     TournamentMembership: ["SELECT", "INSERT", "DELETE"],
+    TournamentRoleGrant: ["SELECT", "INSERT", "DELETE"],
     User: ["SELECT", "INSERT"],
     UserAccount: ["SELECT"],
     UserEmail: ["SELECT", "INSERT"],

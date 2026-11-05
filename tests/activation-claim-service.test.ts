@@ -18,6 +18,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const now = new Date("2030-01-02T03:04:05.000Z");
 const expiresAt = new Date(now.getTime() + 60 * 60 * 1000);
@@ -719,6 +720,7 @@ test("cross-role, ADMIN, and same-type identity conflicts preserve the credentia
           role,
         },
       });
+      await backfillFixtureRoleGrants(fixture.database);
       const identityId = role === "PARTICIPANT" ? "judge-identity" : "participant-identity";
       const issued = await fixture.issue(identityId);
       const session = await fixture.sessions.createForUser({ userId, now });
@@ -756,6 +758,58 @@ test("cross-role, ADMIN, and same-type identity conflicts preserve the credentia
     }
   }));
 
+test("an existing ADMIN can claim a matching JUDGE invitation without losing ADMIN", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "admin-judge-user", "judge-invite@example.test");
+    await fixture.database.tournamentMembership.create({
+      data: {
+        id: "admin-judge-membership",
+        userId: "admin-judge-user",
+        tournamentId: "tournament-1",
+        role: "ADMIN",
+      },
+    });
+    await backfillFixtureRoleGrants(fixture.database);
+    const issued = await fixture.issue("judge-identity");
+    const session = await fixture.sessions.createForUser({
+      userId: "admin-judge-user",
+      now,
+    });
+
+    const result = await fixture.claims.claimAuthenticated({
+      activationId: issued.activationId,
+      userId: "admin-judge-user",
+      sessionId: session.session.id,
+      now,
+    });
+
+    assert.equal(result.claim.identityType, "JUDGE");
+    assert.equal(await fixture.database.tournamentMembership.count(), 1);
+    assert.deepEqual(
+      (
+        await fixture.database.tournamentRoleGrant.findMany({
+          where: { membershipId: "admin-judge-membership" },
+          select: { role: true },
+          orderBy: { role: "asc" },
+        })
+      ).map(({ role }) => role),
+      ["ADMIN", "JUDGE"]
+    );
+    assert.equal(
+      (
+        await fixture.database.tournamentIdentity.findUniqueOrThrow({
+          where: { id: "judge-identity" },
+        })
+      ).claimedByUserId,
+      "admin-judge-user"
+    );
+
+    assert.deepEqual(
+      await fixture.claims.preview({ activationId: issued.activationId, now }),
+      { kind: "UNAVAILABLE" }
+    );
+  }));
+
 test("matching participant membership is reused without widening authority", () =>
   withFixture(async (fixture) => {
     await createUser(
@@ -771,6 +825,7 @@ test("matching participant membership is reused without widening authority", () 
         role: "PARTICIPANT",
       },
     });
+    await backfillFixtureRoleGrants(fixture.database);
     const issued = await fixture.issue("participant-identity");
     const session = await fixture.sessions.createForUser({
       userId: "participant-user",
@@ -813,6 +868,7 @@ test("a second same-type identity claim fails without reassignment", () =>
         role: "JUDGE",
       },
     });
+    await backfillFixtureRoleGrants(fixture.database);
     await fixture.database.tournamentIdentity.create({
       data: {
         id: "judge-identity-2",

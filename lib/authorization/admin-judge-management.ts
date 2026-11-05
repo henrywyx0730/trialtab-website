@@ -204,7 +204,11 @@ function accessStatus(identity: {
   claimedByUserId: string | null;
   claimedByUser: {
     status: "ACTIVE" | "DISABLED";
-    memberships: readonly { role: "ADMIN" | "JUDGE" | "PARTICIPANT" }[];
+    memberships: readonly {
+      roleGrants: readonly {
+        role: "ADMIN" | "JUDGE" | "PARTICIPANT";
+      }[];
+    }[];
   } | null;
 } | null) {
   if (!identity?.claimedByUserId) return "PENDING" as const;
@@ -212,7 +216,9 @@ function accessStatus(identity: {
   if (identity.claimedByUser.status === "DISABLED") return "DISABLED" as const;
   const membership = identity.claimedByUser.memberships[0];
   if (!membership) return "REVOKED" as const;
-  if (membership.role !== "JUDGE") return "CONFLICT" as const;
+  if (!membership.roleGrants.some(({ role }) => role === "JUDGE")) {
+    return "REVOKED" as const;
+  }
   return "ACTIVE" as const;
 }
 
@@ -249,7 +255,9 @@ async function loadDirectory(
               },
               memberships: {
                 where: { tournamentId },
-                select: { role: true },
+                select: {
+                  roleGrants: { select: { role: true } },
+                },
               },
             },
           },
@@ -506,7 +514,10 @@ export function createAdminJudgeManagementHandlers(
                         status: true,
                         memberships: {
                           where: { tournamentId },
-                          select: { role: true },
+                          select: {
+                            id: true,
+                            roleGrants: { select: { role: true } },
+                          },
                         },
                       },
                     },
@@ -524,22 +535,37 @@ export function createAdminJudgeManagementHandlers(
             ) {
               reject("JUDGE_NOT_FOUND");
             }
-            if (
-              !identity.claimedByUser ||
-              identity.claimedByUser.status !== "ACTIVE" ||
-              identity.claimedByUser.memberships.length !== 0
-            ) {
+            if (!identity.claimedByUser || identity.claimedByUser.status !== "ACTIVE") {
               reject("ACCESS_CONFLICT");
             }
-            await tx.tournamentMembership.create({
-              data: {
-                userId: identity.claimedByUserId,
-                tournamentId,
-                role: "JUDGE",
-                createdAt: now,
-                updatedAt: now,
-              },
-            });
+            const memberships = identity.claimedByUser.memberships;
+            if (memberships.length > 1) reject("ACCESS_CONFLICT");
+            const membership = memberships[0];
+            if (membership?.roleGrants.some(({ role }) => role === "JUDGE")) {
+              reject("ACCESS_CONFLICT");
+            }
+            if (membership) {
+              await tx.tournamentRoleGrant.create({
+                data: {
+                  membershipId: membership.id,
+                  role: "JUDGE",
+                  createdAt: now,
+                },
+              });
+            } else {
+              await tx.tournamentMembership.create({
+                data: {
+                  userId: identity.claimedByUserId,
+                  tournamentId,
+                  role: "JUDGE",
+                  createdAt: now,
+                  updatedAt: now,
+                  roleGrants: {
+                    create: { role: "JUDGE", createdAt: now },
+                  },
+                },
+              });
+            }
           }, {
             isolationLevel: Prisma.TransactionIsolationLevel.Serializable,
           });
@@ -586,14 +612,29 @@ export function createAdminJudgeManagementHandlers(
               },
               data: { status: "membership_revoked" },
             });
-            const removed = await tx.tournamentMembership.deleteMany({
+            const membership = await tx.tournamentMembership.findUnique({
               where: {
-                userId: identity.claimedByUserId,
-                tournamentId,
-                role: "JUDGE",
+                userId_tournamentId: {
+                  userId: identity.claimedByUserId,
+                  tournamentId,
+                },
               },
+              select: { id: true },
+            });
+            if (!membership) reject("ACCESS_CONFLICT");
+            const removed = await tx.tournamentRoleGrant.deleteMany({
+              where: { membershipId: membership.id, role: "JUDGE" },
             });
             if (removed.count !== 1) reject("ACCESS_CONFLICT");
+            const remainingRoles = await tx.tournamentRoleGrant.count({
+              where: { membershipId: membership.id },
+            });
+            if (remainingRoles === 0) {
+              const removedMembership = await tx.tournamentMembership.deleteMany({
+                where: { id: membership.id },
+              });
+              if (removedMembership.count !== 1) reject("ACCESS_CONFLICT");
+            }
           }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
         } catch (error) {
           if (isConcurrentWriteError(error)) reject("ACCESS_CONFLICT");

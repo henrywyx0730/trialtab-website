@@ -62,7 +62,7 @@ node --import tsx --test --test-concurrency=1 tests/postgresql-runtime-role-cont
 ## Contract coverage
 
 The suite verifies the canonical database identity marker, exact Beta partition,
-runtime role, direct/pooled endpoint correspondence, schema catalog, and all 23
+runtime role, direct/pooled endpoint correspondence, schema catalog, and all 24
 application table privileges. It requires no access to `_prisma_migrations`, no
 database or schema creation, no temporary objects, no administrative role
 attributes, no `neon_superuser` membership, and no `TRUNCATE`, `REFERENCES`,
@@ -72,4 +72,9 @@ The disposable-write mode additionally proves nested Ballot and Score creation,
 replacement, and deletion and confirms that schema creation and truncation are
 rejected. A failure must be treated as evidence; do not weaken the contract or
 point the write suite at persistent data to obtain a passing result.
+
+`TournamentRoleGrant` is intentionally limited to `SELECT`, `INSERT`, and
+`DELETE`. Role grants are immutable authority records; changing a role is an
+explicit revoke and grant, and the runtime role receives no schema, migration,
+truncate, trigger, reference, or grant-option authority.
 

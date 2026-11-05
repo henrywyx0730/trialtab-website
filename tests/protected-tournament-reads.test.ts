@@ -16,6 +16,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const origin = "https://numt.example";
 const now = new Date();
@@ -64,6 +65,7 @@ async function makeFixture() {
       { id: "membership-participant-a", userId: "participant-a", tournamentId: "tournament-a", role: "PARTICIPANT" },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101", name: "Alpha" },
@@ -233,13 +235,13 @@ test("tournament listing is live-membership scoped and minimally projected", () 
         "id",
         "name",
         "rankingFormulaVersion",
-        "role",
+        "roles",
         "rounds",
       ]);
     }
     assert.deepEqual(
-      Object.fromEntries(tournaments.map((entry) => [entry.id, entry.role])),
-      { "tournament-a": "ADMIN", "tournament-b": "JUDGE" }
+      Object.fromEntries(tournaments.map((entry) => [entry.id, entry.roles])),
+      { "tournament-a": ["ADMIN"], "tournament-b": ["JUDGE"] }
     );
 
     const outsider = await handlers.listTournaments(
@@ -706,9 +708,8 @@ test("participant membership and identity changes take effect on the next read",
       where: { id: "participant-identity-a" },
       data: { claimedByUserId: "participant-a", claimedAt: now },
     });
-    await database.tournamentMembership.update({
-      where: { id: "membership-participant-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "membership-participant-a", role: "PARTICIPANT" } },
     });
     assert.equal((await read()).status, 403);
   }));
@@ -754,9 +755,8 @@ test("membership changes take effect on the next protected read", () =>
         request("/api/teams?tournamentId=tournament-a", "admin-a")
       );
     assert.equal((await read()).status, 200);
-    await database.tournamentMembership.update({
-      where: { id: "membership-admin-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "membership-admin-a", role: "ADMIN" } },
     });
     assert.equal((await read()).status, 403);
     await database.tournamentMembership.delete({

@@ -11,6 +11,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type ModuleResolution = { shortCircuit?: boolean; url: string };
 
@@ -192,6 +193,7 @@ test("production Judge Ballot route enforces relational ownership and audited li
         },
       ],
     });
+    await backfillFixtureRoleGrants(prisma);
     await prisma.tournamentIdentity.createMany({
       data: [
         {
@@ -384,9 +386,10 @@ test("production Judge Ballot route enforces relational ownership and audited li
     );
     assert.equal(otherJudgeWrite.status, 404);
 
-    await prisma.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "PARTICIPANT" },
+    await prisma.tournamentRoleGrant.delete({
+      where: {
+        membershipId_role: { membershipId: "membership-judge-a", role: "JUDGE" },
+      },
     });
     const changedRole = await route.GET(
       new Request(`${origin}/api/judge/ballots?pairingId=pairing-a`, {
@@ -394,9 +397,8 @@ test("production Judge Ballot route enforces relational ownership and audited li
       })
     );
     assert.equal(changedRole.status, 403);
-    await prisma.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "JUDGE" },
+    await prisma.tournamentRoleGrant.create({
+      data: { membershipId: "membership-judge-a", role: "JUDGE" },
     });
 
     const saved = await route.PATCH(

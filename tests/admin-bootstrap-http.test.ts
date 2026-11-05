@@ -312,6 +312,7 @@ test("expired, consumed, admin-owned, disabled-owner, and unknown grants share t
         userId: "existing-admin",
         tournamentId: fixture.tournamentId,
         role: "ADMIN",
+        roleGrants: { create: { role: "ADMIN" } },
       },
     });
     const adminOwned = await fixture.handlers.requestChallenge(

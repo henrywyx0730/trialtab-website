@@ -16,6 +16,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 async function makeFixture() {
   const temporary = createDisposableTestDatabase("numt-authorization-policy-");
@@ -67,6 +68,7 @@ async function makeFixture() {
       },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       {
@@ -283,7 +285,7 @@ test("roles are exact and nonhierarchical", async () => {
       tournamentId: "tournament-a",
       allowedRoles: ["JUDGE"],
     });
-    assert.equal(judge.role, "JUDGE");
+    assert.deepEqual(judge.roles, ["JUDGE"]);
   });
 });
 
@@ -314,9 +316,13 @@ test("participant authorization requires the live membership and claimed TeamMem
       );
     }
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-participant-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.delete({
+      where: {
+        membershipId_role: {
+          membershipId: "membership-participant-a",
+          role: "PARTICIPANT",
+        },
+      },
     });
     await rejectsWithCode(
       policy.requireTournamentParticipant({
@@ -440,9 +446,13 @@ test("judge authorization requires the live JUDGE membership and claimed Judge i
       );
     }
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "PARTICIPANT" },
+    await database.tournamentRoleGrant.delete({
+      where: {
+        membershipId_role: {
+          membershipId: "membership-judge-a",
+          role: "JUDGE",
+        },
+      },
     });
     await rejectsWithCode(
       policy.requireTournamentJudge({
@@ -452,9 +462,8 @@ test("judge authorization requires the live JUDGE membership and claimed Judge i
       "FORBIDDEN"
     );
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "membership-judge-a", role: "JUDGE" },
     });
     await policy.requireTournamentJudge({
       userId: "judge-a",
@@ -598,6 +607,7 @@ test("judge identity and assignment inconsistencies fail closed without name fal
         role: "JUDGE",
       },
     });
+    await backfillFixtureRoleGrants(database);
     await rejectsWithCode(
       policy.requireTournamentJudge({
         userId: "judge-a",
@@ -613,7 +623,7 @@ test("judge authorization maps corrupt identity and storage failures to bounded 
     id: "membership-judge-a",
     userId: "judge-a",
     tournamentId: "tournament-a",
-    role: "JUDGE" as const,
+    roleGrants: [{ role: "JUDGE" as const }],
   };
   const throwingDelegate = {
     async findUnique() {
@@ -667,16 +677,20 @@ test("judge authorization maps corrupt identity and storage failures to bounded 
   );
 });
 
-test("membership role changes and deletion take effect without a new session", async () => {
+test("role grant changes and membership deletion take effect without a new session", async () => {
   await withFixture(async ({ database, policy }) => {
     await policy.requireTournamentAdmin({
       userId: "admin-a",
       tournamentId: "tournament-a",
     });
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-admin-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.delete({
+      where: {
+        membershipId_role: {
+          membershipId: "membership-admin-a",
+          role: "ADMIN",
+        },
+      },
     });
     await rejectsWithCode(
       policy.requireTournamentAdmin({
@@ -686,9 +700,8 @@ test("membership role changes and deletion take effect without a new session", a
       "FORBIDDEN"
     );
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-admin-a" },
-      data: { role: "ADMIN" },
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "membership-admin-a", role: "ADMIN" },
     });
     await policy.requireTournamentAdmin({
       userId: "admin-a",

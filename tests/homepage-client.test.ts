@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  homepageTournamentDestination,
+  homepageTournamentDestinations,
   loadHomepage,
 } from "../lib/identity/homepage-client";
 
@@ -43,24 +43,30 @@ const tournament = {
   rounds: 4,
   format: "4v4",
   rankingFormulaVersion: "legacy_v1",
-  role: "ADMIN",
+  roles: ["ADMIN"],
 } as const;
 
 test("homepage destinations derive only from validated live membership roles", () => {
-  assert.deepEqual(homepageTournamentDestination(tournament), {
-    href: "/admin?tournamentId=tournament-a",
-    label: "Manage tournament",
-  });
+  assert.deepEqual(homepageTournamentDestinations(tournament), [
+    { href: "/admin?tournamentId=tournament-a", label: "Manage tournament" },
+  ]);
   assert.deepEqual(
-    homepageTournamentDestination({ ...tournament, role: "JUDGE" }),
-    {
+    homepageTournamentDestinations({ ...tournament, roles: ["JUDGE"] }),
+    [{
       href: "/judge?tournamentId=tournament-a",
       label: "Open Judge Portal",
-    }
+    }]
   );
-  assert.equal(
-    homepageTournamentDestination({ ...tournament, role: "PARTICIPANT" }),
-    null
+  assert.deepEqual(
+    homepageTournamentDestinations({ ...tournament, roles: ["PARTICIPANT"] }),
+    []
+  );
+  assert.deepEqual(
+    homepageTournamentDestinations({ ...tournament, roles: ["ADMIN", "JUDGE"] }),
+    [
+      { href: "/admin?tournamentId=tournament-a", label: "Manage tournament" },
+      { href: "/judge?tournamentId=tournament-a", label: "Open Judge Portal" },
+    ]
   );
 });
 
@@ -159,7 +165,7 @@ test("homepage uses modern authentication and contains no browser-stored authori
   assert.match(source, /loadHomepage/);
   assert.match(source, /logoutAuthenticatedUser/);
   assert.match(source, /Signing out\.\.\.[\s\S]*Sign out/);
-  assert.match(source, /homepageTournamentDestination/);
+  assert.match(source, /homepageTournamentDestinations/);
   assert.match(source, /cursor-pointer/);
   assert.match(source, /hover:bg-neutral-50/);
   assert.match(source, /focus-visible:ring-2 focus-visible:ring-\[#0727bd\]/);

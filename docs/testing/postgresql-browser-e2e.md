@@ -40,9 +40,9 @@ establishes all of the following:
 3. The pooled and direct endpoints both authenticate to that same identity.
 4. `_prisma_migrations` contains exactly one finished, non-rolled-back
    `0001_complete_foundation` record with the committed checksum.
-5. The catalog contains 23 application tables, 17 enums, 51 application
-   indexes, one Prisma migration index, 30 foreign keys, and 38 CHECK constraints.
-6. Every one of the 23 application tables contains zero rows.
+5. The catalog contains 24 application tables, 17 enums, 54 application
+   indexes, one Prisma migration index, 31 foreign keys, and 38 CHECK constraints.
+6. Every one of the 24 application tables contains zero rows.
 7. The operator has supplied the exact concurrency and browser confirmations.
 
 Any missing, partial, inherited, or mismatched setting fails before fixture

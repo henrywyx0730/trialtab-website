@@ -56,7 +56,8 @@ function parseAdminTournament(value: unknown): AdminTournament | null {
     value.format.length === 0 ||
     (value.rankingFormulaVersion !== "legacy_v1" &&
       value.rankingFormulaVersion !== "opponent_adjusted_v2") ||
-    value.role !== "ADMIN"
+    !Array.isArray(value.roles) ||
+    !value.roles.includes("ADMIN")
   ) {
     return null;
   }
@@ -104,13 +105,15 @@ export async function loadAdminDashboard(
     for (const item of value) {
       if (
         !isObject(item) ||
-        (item.role !== "ADMIN" &&
-          item.role !== "JUDGE" &&
-          item.role !== "PARTICIPANT")
+        !Array.isArray(item.roles) ||
+        item.roles.some(
+          (role) =>
+            role !== "ADMIN" && role !== "JUDGE" && role !== "PARTICIPANT"
+        )
       ) {
         return { kind: "UNAVAILABLE" };
       }
-      if (item.role !== "ADMIN") continue;
+      if (!item.roles.includes("ADMIN")) continue;
 
       const tournament = parseAdminTournament(item);
       if (!tournament) return { kind: "UNAVAILABLE" };

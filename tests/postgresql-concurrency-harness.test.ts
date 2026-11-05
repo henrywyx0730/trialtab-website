@@ -33,9 +33,9 @@ test("catalog verification separates application and Prisma migration indexes", 
   );
   const valid = {
     enum_count: BigInt(17),
-    application_index_count: BigInt(51),
+    application_index_count: BigInt(54),
     migration_index_count: BigInt(1),
-    foreign_key_count: BigInt(30),
+    foreign_key_count: BigInt(31),
     check_count: BigInt(38),
   };
   assert.doesNotThrow(() => assertPostgresqlConcurrencyCatalogCounts(valid));

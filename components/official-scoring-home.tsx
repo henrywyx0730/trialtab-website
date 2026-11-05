@@ -30,7 +30,7 @@ function tournamentHref(path: string, tournamentId: string) {
 }
 
 function chooseInitialTournament(tournaments: readonly HomepageTournament[]) {
-  const admins = tournaments.filter(({ role }) => role === "ADMIN");
+  const admins = tournaments.filter(({ roles }) => roles.includes("ADMIN"));
   const remembered = window.localStorage.getItem("activeTournamentId");
   return admins.find(({ id }) => id === remembered)?.id ?? admins[0]?.id ?? "";
 }
@@ -57,7 +57,7 @@ export default function OfficialScoringHome() {
   const adminTournaments = useMemo(
     () =>
       state.kind === "AUTHENTICATED"
-        ? state.tournaments.filter(({ role }) => role === "ADMIN")
+        ? state.tournaments.filter(({ roles }) => roles.includes("ADMIN"))
         : [],
     [state]
   );
@@ -178,7 +178,7 @@ export default function OfficialScoringHome() {
                 available only through the authorized Judge Portal.
               </p>
               {state.tournaments
-                .filter(({ role }) => role === "JUDGE")
+                .filter(({ roles }) => roles.includes("JUDGE"))
                 .map((tournament) => (
                   <Link
                     key={tournament.id}

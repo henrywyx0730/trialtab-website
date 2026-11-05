@@ -13,6 +13,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const origin = "https://numt.example";
 const now = new Date("2030-01-02T03:04:05.000Z");
@@ -96,6 +97,7 @@ async function makeFixture() {
       },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101", name: "Alpha" },
@@ -397,15 +399,13 @@ test("assignment, membership, identity, and status changes take effect immediate
     await database.judgeAssignment.delete({ where: { id: "assignment-a3" } });
     assert.deepEqual(await json(await read()), []);
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "PARTICIPANT" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "membership-judge-a", role: "JUDGE" } },
     });
     assert.equal((await read()).status, 403);
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-judge-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "membership-judge-a", role: "JUDGE" },
     });
     await database.tournamentIdentity.update({
       where: { id: "identity-judge-a" },

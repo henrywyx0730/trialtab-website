@@ -147,6 +147,9 @@ async function cleanupRuntimeFixture(
   await database.tournamentIdentity.deleteMany({
     where: { id: { in: ["pg-judge-identity", "pg-claim-identity"] } },
   });
+  await database.tournamentRoleGrant.deleteMany({
+    where: { membership: { tournamentId: "pg-runtime-tournament", userId: { in: userIds } } },
+  });
   await database.tournamentMembership.deleteMany({
     where: { tournamentId: "pg-runtime-tournament", userId: { in: userIds } },
   });
@@ -280,6 +283,12 @@ test(
             tournamentId: "pg-runtime-tournament",
             role: "ADMIN",
           },
+        ],
+      });
+      await database.tournamentRoleGrant.createMany({
+        data: [
+          { membershipId: "pg-judge-membership", role: "JUDGE" },
+          { membershipId: "pg-admin-membership", role: "ADMIN" },
         ],
       });
       await database.team.createMany({

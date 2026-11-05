@@ -29,6 +29,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const origin = "https://trialtab.example";
 const now = new Date("2030-01-02T03:04:05.000Z");
@@ -124,6 +125,7 @@ async function makeFixture() {
       },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },

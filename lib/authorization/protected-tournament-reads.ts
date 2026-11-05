@@ -139,10 +139,10 @@ export function createProtectedTournamentReadHandlers(options: {
       userId,
       tournamentId,
     });
-    if (membership.role === "ADMIN") {
+    if (membership.roles.includes("ADMIN")) {
       return { kind: "ADMIN" as const };
     }
-    if (membership.role === "PARTICIPANT") {
+    if (membership.roles.includes("PARTICIPANT")) {
       return {
         kind: "PARTICIPANT" as const,
         participant: await policy.requireTournamentParticipant({
@@ -226,7 +226,10 @@ export function createProtectedTournamentReadHandlers(options: {
       const memberships = await database.tournamentMembership.findMany({
         where: { userId },
         select: {
-          role: true,
+          roleGrants: {
+            select: { role: true },
+            orderBy: [{ role: "asc" }, { id: "asc" }],
+          },
           tournament: {
             select: {
               id: true,
@@ -245,13 +248,13 @@ export function createProtectedTournamentReadHandlers(options: {
             b.tournament.createdAt.getTime() -
             a.tournament.createdAt.getTime()
         )
-        .map(({ role, tournament }) => ({
+        .map(({ roleGrants, tournament }) => ({
           id: tournament.id,
           name: tournament.name,
           rounds: tournament.rounds,
           format: tournament.format,
           rankingFormulaVersion: tournament.rankingFormulaVersion,
-          role,
+          roles: roleGrants.map(({ role }) => role),
         }));
       return privateJson(tournaments);
     });

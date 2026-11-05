@@ -20,6 +20,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type Format = "4v4" | "6v6";
 type Winner = "P" | "D" | "TIE";
@@ -120,6 +121,7 @@ test("a complete isolated tournament simulation preserves scoring, lifecycle, an
         },
       ],
     });
+    await backfillFixtureRoleGrants(database);
 
     const admin = createCriticalAdminMutationHandlers({
       database,
@@ -197,6 +199,7 @@ test("a complete isolated tournament simulation preserves scoring, lifecycle, an
         role: "JUDGE" as const,
       })),
     });
+    await backfillFixtureRoleGrants(database);
     await database.judge.createMany({
       data: judgeIds.map((id, index) => ({
         id,
@@ -471,6 +474,7 @@ test("a complete isolated tournament simulation preserves scoring, lifecycle, an
         role: "JUDGE",
       },
     });
+    await backfillFixtureRoleGrants(database);
     await database.judge.create({
       data: {
         id: "judge-record-6",

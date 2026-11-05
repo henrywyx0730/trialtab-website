@@ -9,7 +9,7 @@ type Tournament = {
   id: string;
   name: string;
   format: string;
-  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
+  roles: readonly ("ADMIN" | "JUDGE" | "PARTICIPANT")[];
 };
 
 type AwardStanding = {
@@ -165,7 +165,7 @@ export default function AwardsPage() {
       const data = await res.json();
 
       const adminTournaments = Array.isArray(data)
-        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        ? data.filter((tournament: Tournament) => tournament.roles.includes("ADMIN"))
         : [];
       setTournaments(adminTournaments);
       const requestedId = new URLSearchParams(window.location.search).get("tournamentId");

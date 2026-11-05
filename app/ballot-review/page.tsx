@@ -17,7 +17,7 @@ type Tournament = {
   name: string;
   rounds: number;
   format: string;
-  role: "ADMIN" | "JUDGE" | "PARTICIPANT";
+  roles: readonly ("ADMIN" | "JUDGE" | "PARTICIPANT")[];
 };
 
 type Team = {
@@ -131,7 +131,7 @@ export default function BallotReviewPage() {
       const data = await res.json();
 
       const adminTournaments = Array.isArray(data)
-        ? data.filter((tournament: Tournament) => tournament.role === "ADMIN")
+        ? data.filter((tournament: Tournament) => tournament.roles.includes("ADMIN"))
         : [];
       setTournaments(adminTournaments);
 

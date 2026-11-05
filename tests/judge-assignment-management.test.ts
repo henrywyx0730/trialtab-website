@@ -14,6 +14,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const origin = "https://numt.example";
 const now = new Date("2030-01-02T03:04:05.000Z");
@@ -58,6 +59,7 @@ async function makeFixture() {
       { id: "membership-participant-a", userId: "participant-a", tournamentId: "tournament-a", role: "PARTICIPANT" },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
@@ -590,6 +592,7 @@ test("assignment creation requires a claimed active Judge membership", () =>
         userId: "judge-user-a2",
         tournamentId: "tournament-a",
         role: "JUDGE",
+        roleGrants: { create: { role: "JUDGE" } },
       },
     });
     await database.user.update({
@@ -710,6 +713,7 @@ test("ADMIN explicitly reactivates a restored Judge assignment without changing 
         userId: "judge-user-a",
         tournamentId: "tournament-a",
         role: "JUDGE",
+        roleGrants: { create: { role: "JUDGE" } },
       },
     });
     const reactivated = await handlers.reactivateAssignment(

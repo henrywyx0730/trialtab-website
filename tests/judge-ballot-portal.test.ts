@@ -216,7 +216,7 @@ test("assigned pairing and own-ballot reads use only scoped production endpoints
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "legacy_v1",
-        role: "JUDGE",
+        roles: ["JUDGE"],
       },
       {
         id: "tournament-admin",
@@ -224,7 +224,7 @@ test("assigned pairing and own-ballot reads use only scoped production endpoints
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "opponent_adjusted_v2",
-        role: "ADMIN",
+        roles: ["ADMIN"],
       },
       {
         id: "tournament-future-role",
@@ -232,7 +232,7 @@ test("assigned pairing and own-ballot reads use only scoped production endpoints
         rounds: 4,
         format: "4v4",
         rankingFormulaVersion: "opponent_adjusted_v2",
-        role: "OBSERVER",
+        roles: ["OBSERVER"],
       },
     ])
   );

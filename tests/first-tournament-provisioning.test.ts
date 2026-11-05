@@ -378,6 +378,7 @@ test("PostgreSQL creation acquires the transaction-scoped initialization lock be
     authenticationChallenge: { count },
     adminBootstrapGrant: { count },
     tournamentMembership: { count },
+    tournamentRoleGrant: { count },
     tournamentIdentity: { count },
     activationCredential: { count },
     invitationDeliveryAttempt: { count },

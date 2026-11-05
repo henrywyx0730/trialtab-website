@@ -100,13 +100,21 @@ function insertAdminMembership(
   tournamentId: string
 ) {
   const now = new Date().toISOString();
+  const membershipId = `membership-${tournamentId}`;
   database
     .prepare(
       `INSERT INTO TournamentMembership (
         id, userId, tournamentId, role, createdAt, updatedAt
       ) VALUES (?, 'admin', ?, 'ADMIN', ?, ?)`
     )
-    .run(`membership-${tournamentId}`, tournamentId, now, now);
+    .run(membershipId, tournamentId, now, now);
+  database
+    .prepare(
+      `INSERT INTO TournamentRoleGrant (
+        id, membershipId, role, createdAt
+      ) VALUES (?, ?, 'ADMIN', ?)`
+    )
+    .run(`fixture:${membershipId}:ADMIN`, membershipId, now);
 }
 
 test("standings APIs are isolated, versioned, precise, and fail safely", async (t) => {

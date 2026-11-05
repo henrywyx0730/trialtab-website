@@ -23,6 +23,7 @@ const models = [
   "AuthenticationChallenge",
   "AdminBootstrapGrant",
   "TournamentMembership",
+  "TournamentRoleGrant",
   "TournamentIdentity",
   "ActivationCredential",
   "InvitationDeliveryAttempt",
@@ -73,15 +74,18 @@ test("the PostgreSQL schema preserves the complete production datamodel", () => 
 });
 
 test("the PostgreSQL migration creates every production table and enum", () => {
-  const migration = read(
+  const baseline = read(
     "prisma/postgresql/migrations/0001_complete_foundation/migration.sql"
   );
+  const migration = `${baseline}\n${read(
+    "prisma/postgresql/migrations/0002_add_tournament_role_grants/migration.sql"
+  )}`;
 
   for (const model of models) {
     assert.match(migration, new RegExp(`CREATE TABLE "${model}"`));
   }
   for (const entry of enums) {
-    assert.match(migration, new RegExp(`CREATE TYPE "${entry}" AS ENUM`));
+    assert.match(baseline, new RegExp(`CREATE TYPE "${entry}" AS ENUM`));
   }
   assert.doesNotMatch(
     migration,

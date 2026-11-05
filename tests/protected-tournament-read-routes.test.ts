@@ -10,6 +10,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type ModuleResolution = {
   shortCircuit?: boolean;
@@ -177,6 +178,7 @@ test("production protected GET routes enforce the shared modern Session boundary
         },
       ],
     });
+    await backfillFixtureRoleGrants(prisma);
     await prisma.team.createMany({
       data: [
         {

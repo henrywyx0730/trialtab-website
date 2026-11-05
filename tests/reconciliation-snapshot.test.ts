@@ -57,12 +57,19 @@ function seedMembership(
   role: "ADMIN" | "JUDGE"
 ) {
   const now = new Date().toISOString();
+  const membershipId = `membership-${userId}-${tournamentId}`;
   database
     .prepare(
       `INSERT INTO TournamentMembership (id, userId, tournamentId, role, createdAt, updatedAt)
        VALUES (?, ?, ?, ?, ?, ?)`
     )
-    .run(`membership-${userId}-${tournamentId}`, userId, tournamentId, role, now, now);
+    .run(membershipId, userId, tournamentId, role, now, now);
+  database
+    .prepare(
+      `INSERT INTO TournamentRoleGrant (id, membershipId, role, createdAt)
+       VALUES (?, ?, ?, ?)`
+    )
+    .run(`fixture:${membershipId}:${role}`, membershipId, role, now);
 }
 
 function seedTournament(

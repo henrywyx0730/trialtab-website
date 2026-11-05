@@ -48,6 +48,7 @@ export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
   Tournament: ["SELECT", "INSERT"],
   TournamentIdentity: ["SELECT", "INSERT", "UPDATE"],
   TournamentMembership: ["SELECT", "INSERT", "DELETE"],
+  TournamentRoleGrant: ["SELECT", "INSERT", "DELETE"],
   User: ["SELECT", "INSERT"],
   UserAccount: ["SELECT"],
   UserEmail: ["SELECT", "INSERT"],

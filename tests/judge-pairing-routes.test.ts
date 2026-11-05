@@ -10,6 +10,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type ModuleResolution = { shortCircuit?: boolean; url: string };
 
@@ -110,6 +111,7 @@ test("production Judge Pairing route uses the modern relational authority chain"
         },
       ],
     });
+    await backfillFixtureRoleGrants(prisma);
     await prisma.tournamentIdentity.create({
       data: {
         id: "identity-judge-a",

@@ -13,6 +13,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type Fixture = Awaited<ReturnType<typeof makeFixture>>;
 
@@ -113,6 +114,7 @@ async function makeFixture() {
       },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
@@ -939,9 +941,8 @@ test("live assignment, identity, membership, and tournament ownership are revali
       where: { id: "assignment-a" },
       data: { status: "assigned" },
     });
-    await database.tournamentMembership.update({
-      where: { id: "judge-membership" },
-      data: { role: "PARTICIPANT" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "judge-membership", role: "JUDGE" } },
     });
     await rejectsWithCode(
       lifecycle.saveJudgeBallot({
@@ -955,9 +956,8 @@ test("live assignment, identity, membership, and tournament ownership are revali
       "FORBIDDEN"
     );
 
-    await database.tournamentMembership.update({
-      where: { id: "judge-membership" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "judge-membership", role: "JUDGE" },
     });
     await database.tournamentIdentity.update({
       where: { id: "judge-identity" },

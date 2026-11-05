@@ -227,8 +227,21 @@ model TournamentMembership {
 
   user       User       @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
   tournament Tournament @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  roleGrants TournamentRoleGrant[]
 
   @@unique([userId, tournamentId])
+}
+
+model TournamentRoleGrant {
+  id           String                   @id @default(uuid())
+  membershipId String
+  role         TournamentMembershipRole
+  createdAt    DateTime                 @default(now())
+
+  membership TournamentMembership @relation(fields: [membershipId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([membershipId, role])
+  @@index([role, membershipId])
 }
 
 model TournamentIdentity {

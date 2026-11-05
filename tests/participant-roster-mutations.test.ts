@@ -14,6 +14,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const origin = "https://numt.example";
 const now = new Date("2030-01-02T03:04:05.000Z");
@@ -68,6 +69,7 @@ async function makeFixture() {
       { id: "membership-judge-a", userId: "judge-a", tournamentId: "tournament-a", role: "JUDGE" },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
@@ -301,15 +303,19 @@ test("ADMIN roster override remains independent of participant identity but enfo
 
 test("participant membership, identity, member, and pairing changes are rechecked inside each write", () =>
   fixture(async ({ database, handlers, request }) => {
-    await database.tournamentMembership.update({
-      where: { id: "membership-participant-a" },
-      data: { role: "JUDGE" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "membership-participant-a", role: "PARTICIPANT" } },
+    });
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "membership-participant-a", role: "JUDGE" },
     });
     assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 403);
 
-    await database.tournamentMembership.update({
-      where: { id: "membership-participant-a" },
-      data: { role: "PARTICIPANT" },
+    await database.tournamentRoleGrant.delete({
+      where: { membershipId_role: { membershipId: "membership-participant-a", role: "JUDGE" } },
+    });
+    await database.tournamentRoleGrant.create({
+      data: { membershipId: "membership-participant-a", role: "PARTICIPANT" },
     });
     await database.tournamentIdentity.update({
       where: { id: "identity-a" },

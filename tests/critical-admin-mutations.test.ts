@@ -20,6 +20,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 const now = new Date("2031-03-04T05:06:07.000Z");
 const origin = "https://numt.example";
@@ -131,6 +132,7 @@ async function makeFixture() {
       },
     ],
   });
+  await backfillFixtureRoleGrants(database);
   await database.team.createMany({
     data: [
       { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
@@ -816,9 +818,11 @@ test("live membership changes take effect on the next mutation without logout", 
       );
     }
     assert.equal((await rename("Allowed")).status, 200);
-    await database.tournamentMembership.update({ where: { id: "membership-admin-a" }, data: { role: "JUDGE" } });
+    await database.tournamentRoleGrant.delete({ where: { membershipId_role: { membershipId: "membership-admin-a", role: "ADMIN" } } });
+    await database.tournamentRoleGrant.create({ data: { membershipId: "membership-admin-a", role: "JUDGE" } });
     assert.equal((await rename("Judge denied")).status, 403);
-    await database.tournamentMembership.update({ where: { id: "membership-admin-a" }, data: { role: "PARTICIPANT" } });
+    await database.tournamentRoleGrant.delete({ where: { membershipId_role: { membershipId: "membership-admin-a", role: "JUDGE" } } });
+    await database.tournamentRoleGrant.create({ data: { membershipId: "membership-admin-a", role: "PARTICIPANT" } });
     assert.equal((await rename("Participant denied")).status, 403);
     await database.tournamentMembership.delete({ where: { id: "membership-admin-a" } });
     assert.equal((await rename("No membership denied")).status, 404);

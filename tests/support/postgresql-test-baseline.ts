@@ -21,6 +21,7 @@ export const POSTGRESQL_APPLICATION_TABLES = [
   "AuthenticationChallenge",
   "AdminBootstrapGrant",
   "TournamentMembership",
+  "TournamentRoleGrant",
   "TournamentIdentity",
   "ActivationCredential",
   "InvitationDeliveryAttempt",
@@ -55,8 +56,11 @@ export function expectedPostgresqlBaselineChecksum(root = process.cwd()) {
     .map(({ name }) => name)
     .sort();
   if (
-    migrationDirectories.length !== 1 ||
-    migrationDirectories[0] !== "0001_complete_foundation"
+    JSON.stringify(migrationDirectories) !==
+    JSON.stringify([
+      "0001_complete_foundation",
+      "0002_add_tournament_role_grants",
+    ])
   ) {
     throw new Error("Disposable PostgreSQL baseline migrations are invalid.");
   }
@@ -67,6 +71,32 @@ export function expectedPostgresqlBaselineChecksum(root = process.cwd()) {
       )
     )
     .digest("hex");
+}
+
+export function expectedPostgresqlMigrationChecksums(root = process.cwd()): Map<
+  string,
+  string
+> {
+  const migrationsDirectory = join(root, "prisma", "postgresql", "migrations");
+  const expected = [
+    "0001_complete_foundation",
+    "0002_add_tournament_role_grants",
+  ] as const;
+  const actual = readdirSync(migrationsDirectory, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => name)
+    .sort();
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    throw new Error("Disposable PostgreSQL migrations are invalid.");
+  }
+  return new Map(
+    expected.map((name) => [
+      name,
+      createHash("sha256")
+        .update(readFileSync(join(migrationsDirectory, name, "migration.sql")))
+        .digest("hex"),
+    ])
+  );
 }
 
 export function assertPostgresqlBaselineMigration(
@@ -85,6 +115,24 @@ export function assertPostgresqlBaselineMigration(
   }
 }
 
+export function assertPostgresqlMigrations(
+  migrations: readonly PostgresqlBaselineMigration[],
+  expected = expectedPostgresqlMigrationChecksums()
+) {
+  if (migrations.length !== expected.size) {
+    throw new Error("Disposable PostgreSQL migrations are invalid.");
+  }
+  for (const migration of migrations) {
+    if (
+      migration.checksum !== expected.get(migration.migration_name) ||
+      !migration.finished_at ||
+      migration.rolled_back_at !== null
+    ) {
+      throw new Error("Disposable PostgreSQL migrations are invalid.");
+    }
+  }
+}
+
 export async function verifyPostgresqlTestBaseline(input: {
   database: ApplicationPrismaClient;
   target: PostgresqlConcurrencyTarget;
@@ -98,7 +146,7 @@ export async function verifyPostgresqlTestBaseline(input: {
     FROM "_prisma_migrations"
     ORDER BY "started_at" ASC
   `);
-  assertPostgresqlBaselineMigration(migrations);
+  assertPostgresqlMigrations(migrations);
 
   const tables = await input.database.$queryRawUnsafe<Array<{ table_name: string }>>(`
     SELECT "tablename"::text AS "table_name"

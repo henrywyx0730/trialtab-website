@@ -183,13 +183,13 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
           throw error;
         }
 
-        if (membership.role === "PARTICIPANT") {
+        if (membership.roles.includes("PARTICIPANT")) {
           const participant = await policy.requireTournamentParticipant({
             userId: actor.userId,
             tournamentId: pairing.tournamentId,
           });
           if (participant.teamId !== teamId) reject("RESOURCE_NOT_FOUND");
-        } else if (membership.role !== "ADMIN") {
+        } else if (!membership.roles.includes("ADMIN")) {
           throw new AuthorizationError("FORBIDDEN");
         }
 

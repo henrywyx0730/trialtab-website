@@ -156,8 +156,11 @@ export function createAdminBootstrapGrantService(options: {
           data: { status: "EXPIRED", updatedAt: operationNow },
         });
 
-        const adminCount = await transaction.tournamentMembership.count({
-          where: { tournamentId: tournament.id, role: "ADMIN" },
+        const adminCount = await transaction.tournamentRoleGrant.count({
+          where: {
+            role: "ADMIN",
+            membership: { tournamentId: tournament.id },
+          },
         });
         const consumedGrantCount = await transaction.adminBootstrapGrant.count({
           where: { tournamentId: tournament.id, status: "CONSUMED" },
@@ -242,8 +245,11 @@ export function createAdminBootstrapGrantService(options: {
           });
           return { kind: "UNAVAILABLE" as const };
         }
-        const adminCount = await transaction.tournamentMembership.count({
-          where: { tournamentId: grant.tournamentId, role: "ADMIN" },
+        const adminCount = await transaction.tournamentRoleGrant.count({
+          where: {
+            role: "ADMIN",
+            membership: { tournamentId: grant.tournamentId },
+          },
         });
         if (adminCount > 0) return { kind: "UNAVAILABLE" as const };
         return {
@@ -305,8 +311,11 @@ export function createAdminBootstrapCompletionService(options: {
             abortCompletion("INVALID_OR_EXPIRED_BOOTSTRAP");
           }
 
-          const existingAdmin = await transaction.tournamentMembership.count({
-            where: { tournamentId: grant.tournamentId, role: "ADMIN" },
+          const existingAdmin = await transaction.tournamentRoleGrant.count({
+            where: {
+              role: "ADMIN",
+              membership: { tournamentId: grant.tournamentId },
+            },
           });
           if (existingAdmin > 0) {
             abortCompletion("INVALID_OR_EXPIRED_BOOTSTRAP");
@@ -405,6 +414,9 @@ export function createAdminBootstrapCompletionService(options: {
               role: "ADMIN",
               createdAt: operationNow,
               updatedAt: operationNow,
+              roleGrants: {
+                create: { role: "ADMIN", createdAt: operationNow },
+              },
             },
           });
 

@@ -34,7 +34,7 @@ export type TournamentRoleContext = Readonly<{
   userId: string;
   tournamentId: string;
   membershipId: string;
-  role: TournamentMembershipRole;
+  roles: readonly TournamentMembershipRole[];
 }>;
 
 export type TournamentAdminContext = Readonly<{

@@ -734,7 +734,9 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
                     status: true,
                     memberships: {
                       where: { tournamentId: ballot.pairing.tournamentId },
-                      select: { role: true },
+                      select: {
+                        roleGrants: { select: { role: true } },
+                      },
                     },
                   },
                 },
@@ -756,7 +758,9 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
       !identity.claimedByUserId ||
       identity.claimedByUser?.status !== "ACTIVE" ||
       identity.claimedByUser.memberships.length !== 1 ||
-      identity.claimedByUser.memberships[0].role !== "JUDGE"
+      !identity.claimedByUser.memberships[0].roleGrants.some(
+        ({ role }) => role === "JUDGE"
+      )
     ) {
       reject("INVALID_TRANSITION");
     }

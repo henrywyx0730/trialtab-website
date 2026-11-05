@@ -11,6 +11,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type ModuleResolution = { shortCircuit?: boolean; url: string };
 
@@ -100,6 +101,7 @@ test("production participant Team and roster routes enforce relational scope", a
         { id: "membership-judge-a", userId: "judge-a", tournamentId: "tournament-a", role: "JUDGE" },
       ],
     });
+    await backfillFixtureRoleGrants(prisma);
     await prisma.team.createMany({
       data: [
         { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101", name: "Alpha" },

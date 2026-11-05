@@ -247,9 +247,9 @@ export function assertPostgresqlConcurrencyCatalogCounts(
   if (
     !counts ||
     counts.enum_count !== BigInt(17) ||
-    counts.application_index_count !== BigInt(51) ||
+    counts.application_index_count !== BigInt(54) ||
     counts.migration_index_count !== BigInt(1) ||
-    counts.foreign_key_count !== BigInt(30) ||
+    counts.foreign_key_count !== BigInt(31) ||
     counts.check_count !== BigInt(38)
   ) {
     throw new Error("Disposable PostgreSQL concurrency catalog is invalid.");

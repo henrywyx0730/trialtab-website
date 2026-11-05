@@ -74,7 +74,10 @@ export function createAuthorizationPolicyService(options: {
           id: true,
           userId: true,
           tournamentId: true,
-          role: true,
+          roleGrants: {
+            select: { role: true },
+            orderBy: [{ role: "asc" }, { id: "asc" }],
+          },
         },
       })
     );
@@ -90,7 +93,7 @@ export function createAuthorizationPolicyService(options: {
       userId: membership.userId,
       tournamentId: membership.tournamentId,
       membershipId: membership.id,
-      role: membership.role,
+      roles: membership.roleGrants.map(({ role }) => role),
     };
   }
 
@@ -106,7 +109,9 @@ export function createAuthorizationPolicyService(options: {
       reject("AUTHORIZATION_CONFLICT");
     }
     const membership = await requireTournamentMembership(input);
-    if (!input.allowedRoles.includes(membership.role)) reject("FORBIDDEN");
+    if (!membership.roles.some((role) => input.allowedRoles.includes(role))) {
+      reject("FORBIDDEN");
+    }
     return membership;
   }
 
@@ -395,7 +400,9 @@ export function createAuthorizationPolicyService(options: {
     });
     // Conceal an existing object when the caller has no relationship to its tournament.
     if (!membership) reject("RESOURCE_NOT_FOUND");
-    if (membership.role !== "ADMIN") reject("FORBIDDEN");
+    if (!membership.roleGrants.some(({ role }) => role === "ADMIN")) {
+      reject("FORBIDDEN");
+    }
     return {
       userId: membership.userId,
       tournamentId: membership.tournamentId,

@@ -11,6 +11,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 type ModuleResolution = { shortCircuit?: boolean; url: string };
 
@@ -107,6 +108,7 @@ test("production JudgeAssignment route enforces ADMIN scope and modern mutation 
         { id: "membership-judge-a", userId: "judge-user-a", tournamentId: "tournament-a", role: "JUDGE" },
       ],
     });
+    await backfillFixtureRoleGrants(prisma);
     await prisma.tournamentIdentity.create({
       data: {
         id: "judge-identity-a",

@@ -9,7 +9,7 @@ import ApplicationModeSwitcher from "@/components/application-mode-switcher";
 import OfficialScoringHome from "@/components/official-scoring-home";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
-  homepageTournamentDestination,
+  homepageTournamentDestinations,
   loadHomepage,
   type HomepageTournament,
   type HomepageLoadResult,
@@ -193,7 +193,8 @@ function BetaHome() {
             ) : (
               <ul className="mt-6 divide-y divide-neutral-300 border-b border-neutral-300">
                 {pageState.tournaments.map((tournament) => {
-                  const destination = homepageTournamentDestination(tournament);
+                  const destinations = homepageTournamentDestinations(tournament);
+                  const destination = destinations.length === 1 ? destinations[0] : null;
                   const details = (
                     <>
                       <div className="min-w-0">
@@ -217,9 +218,21 @@ function BetaHome() {
                             →
                           </span>
                         </span>
-                      ) : (
+                      ) : destinations.length === 0 ? (
                         <span className="shrink-0 text-sm font-medium text-neutral-500">
                           Participant membership
+                        </span>
+                      ) : (
+                        <span className="flex flex-wrap items-center gap-2">
+                          {destinations.map((item) => (
+                            <Link
+                              key={item.href}
+                              href={item.href}
+                              className="rounded-md border border-[#0727bd] px-3 py-2 text-sm font-semibold text-[#0727bd] hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                            >
+                              {item.label}
+                            </Link>
+                          ))}
                         </span>
                       )}
                     </>

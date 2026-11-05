@@ -43,7 +43,7 @@ const tournament = {
   rounds: 4,
   format: "4v4",
   rankingFormulaVersion: "opponent_adjusted_v2",
-  role: "ADMIN",
+  roles: ["ADMIN"],
 } as const;
 
 test("Admin navigation prefers an authorized requested tournament over remembered state", () => {
@@ -75,8 +75,8 @@ test("Admin dashboard loads only live ADMIN tournaments", async () => {
     json(authenticated),
     json([
       tournament,
-      { ...tournament, id: "tournament-b", role: "JUDGE" },
-      { ...tournament, id: "tournament-c", role: "PARTICIPANT" },
+      { ...tournament, id: "tournament-b", roles: ["JUDGE"] },
+      { ...tournament, id: "tournament-c", roles: ["PARTICIPANT"] },
     ])
   );
 
@@ -109,7 +109,7 @@ test("Admin dashboard distinguishes anonymous, forbidden, and unavailable states
     await loadAdminDashboard(
       queuedFetch(
         json(authenticated),
-        json([{ ...tournament, role: "JUDGE" }])
+        json([{ ...tournament, roles: ["JUDGE"] }])
       ).implementation
     ),
     { kind: "FORBIDDEN" }
@@ -142,7 +142,7 @@ test("Admin dashboard distinguishes anonymous, forbidden, and unavailable states
     await loadAdminDashboard(
       queuedFetch(
         json(authenticated),
-        json([{ ...tournament, role: "SUPERADMIN" }])
+        json([{ ...tournament, roles: ["SUPERADMIN"] }])
       ).implementation
     ),
     { kind: "UNAVAILABLE" }

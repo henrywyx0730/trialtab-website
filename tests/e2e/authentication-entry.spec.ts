@@ -178,7 +178,7 @@ test("membership removal between homepage and destination fails closed", async (
                 rounds: 4,
                 format: "4v4",
                 rankingFormulaVersion: "legacy_v1",
-                role: "ADMIN",
+                roles: ["ADMIN"],
               },
             ]
           : []

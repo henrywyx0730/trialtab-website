@@ -545,6 +545,18 @@ export async function seedBrowserTestDatabase(input: {
         },
       ],
     });
+    await database.tournamentRoleGrant.createMany({
+      data: [
+        { membershipId: membershipIds[0], role: "JUDGE" },
+        { membershipId: membershipIds[1], role: "JUDGE" },
+        { membershipId: membershipIds[2], role: "ADMIN" },
+        { membershipId: membershipIds[3], role: "JUDGE" },
+        { membershipId: membershipIds[4], role: "ADMIN" },
+        { membershipId: membershipIds[5], role: "ADMIN" },
+        { membershipId: membershipIds[6], role: "JUDGE" },
+        { membershipId: membershipIds[7], role: "JUDGE" },
+      ],
+    });
     await database.tournamentIdentity.createMany({
       data: [
         {
