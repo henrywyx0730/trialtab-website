@@ -56,6 +56,22 @@ function completeScores() {
   return scores;
 }
 
+function scoreValueMap(
+  scores: ReadonlyArray<{
+    side: string;
+    category: string;
+    slot: number | null;
+    value: number;
+  }>
+) {
+  return new Map(
+    scores.map(({ side, category, slot, value }) => [
+      `${side}:${category}:${slot ?? "none"}`,
+      value,
+    ])
+  );
+}
+
 test("production Judge Ballot route enforces relational ownership and audited lifecycle", async () => {
   const temporary = createDisposableTestDatabase("numt-judge-ballot-routes-");
   deployCommittedMigrations(process.cwd(), temporary);
@@ -297,6 +313,33 @@ test("production Judge Ballot route enforces relational ownership and audited li
     );
     assert.equal(csrfDenied.status, 403);
 
+    const foreignOriginHeaders = headers(judgeSessionA, true);
+    foreignOriginHeaders.set("origin", "https://attacker.example");
+    const foreignOriginDenied = await route.POST(
+      new Request(`${origin}/api/judge/ballots`, {
+        method: "POST",
+        headers: foreignOriginHeaders,
+        body: JSON.stringify({ pairingId: "pairing-a", scores: [] }),
+      })
+    );
+    assert.equal(foreignOriginDenied.status, 403);
+    assert.equal(await prisma.ballot.count(), 0);
+
+    await prisma.user.update({
+      where: { id: "judge-user-a" },
+      data: { status: "DISABLED", disabledAt: now },
+    });
+    const disabledJudgeDenied = await route.GET(
+      new Request(`${origin}/api/judge/ballots?pairingId=pairing-a`, {
+        headers: headers(judgeSessionA),
+      })
+    );
+    assert.equal(disabledJudgeDenied.status, 401);
+    await prisma.user.update({
+      where: { id: "judge-user-a" },
+      data: { status: "ACTIVE", disabledAt: null },
+    });
+
     const created = await route.POST(
       new Request(`${origin}/api/judge/ballots`, {
         method: "POST",
@@ -378,6 +421,36 @@ test("production Judge Ballot route enforces relational ownership and audited li
     assert.equal(savedBody.ballot.judgeName, "Judge A");
     assert.equal(savedBody.revisionNumber, 2);
 
+    const invalidSubmission = await route.PATCH(
+      new Request(`${origin}/api/judge/ballots`, {
+        method: "PATCH",
+        headers: headers(judgeSessionA, true),
+        body: JSON.stringify({
+          action: "SUBMIT",
+          ballotId: createdBody.ballot.id,
+          expectedRevisionNumber: 2,
+          scores: completeScores().slice(0, -1),
+          awardNominations: [],
+        }),
+      })
+    );
+    assert.equal(invalidSubmission.status, 400);
+    assert.deepEqual(await invalidSubmission.json(), {
+      error: "INVALID_SCORING",
+    });
+    const afterInvalidSubmission = await prisma.ballot.findUniqueOrThrow({
+      where: { id: createdBody.ballot.id },
+      include: { scores: true, revisions: true },
+    });
+    assert.equal(afterInvalidSubmission.lifecycleStatus, "DRAFT");
+    assert.equal(afterInvalidSubmission.submitted, false);
+    assert.equal(afterInvalidSubmission.scores.length, 20);
+    assert.deepEqual(
+      scoreValueMap(afterInvalidSubmission.scores),
+      scoreValueMap(completeScores())
+    );
+    assert.equal(afterInvalidSubmission.revisions.length, 2);
+
     const stale = await route.PATCH(
       new Request(`${origin}/api/judge/ballots`, {
         method: "PATCH",
@@ -409,11 +482,24 @@ test("production Judge Ballot route enforces relational ownership and audited li
     );
     assert.equal(submitted.status, 200);
     const submittedBody = (await submitted.json()) as {
-      ballot: { lifecycleStatus: string; submitted: boolean };
+      ballot: {
+        lifecycleStatus: string;
+        submitted: boolean;
+        prosecutionTotal: number;
+        defenseTotal: number;
+        winnerTeamId: string;
+        margin: number;
+        scores: ReturnType<typeof completeScores>;
+      };
       revisionNumber: number;
     };
     assert.equal(submittedBody.ballot.lifecycleStatus, "SUBMITTED");
     assert.equal(submittedBody.ballot.submitted, true);
+    assert.equal(submittedBody.ballot.prosecutionTotal, 77);
+    assert.equal(submittedBody.ballot.defenseTotal, 75);
+    assert.equal(submittedBody.ballot.winnerTeamId, "team-a1");
+    assert.equal(submittedBody.ballot.margin, 2);
+    assert.equal(submittedBody.ballot.scores.length, 20);
     assert.equal(submittedBody.revisionNumber, 3);
 
     const repeated = await route.PATCH(
@@ -430,6 +516,21 @@ test("production Judge Ballot route enforces relational ownership and audited li
       })
     );
     assert.equal(repeated.status, 409);
+
+    const storedSubmitted = await prisma.ballot.findUniqueOrThrow({
+      where: { id: createdBody.ballot.id },
+      include: { scores: true, revisions: true },
+    });
+    assert.equal(storedSubmitted.prosecutionTotal, 77);
+    assert.equal(storedSubmitted.defenseTotal, 75);
+    assert.equal(storedSubmitted.winnerTeamId, "team-a1");
+    assert.equal(storedSubmitted.margin, 2);
+    assert.equal(storedSubmitted.scores.length, 20);
+    assert.deepEqual(
+      scoreValueMap(storedSubmitted.scores),
+      scoreValueMap(completeScores())
+    );
+    assert.equal(storedSubmitted.revisions.length, 3);
 
     await prisma.judgeAssignment.update({
       where: { id: "assignment-a" },
