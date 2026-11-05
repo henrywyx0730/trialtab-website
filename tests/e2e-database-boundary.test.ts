@@ -13,6 +13,7 @@ import {
   createDisposableTestDatabase,
   deployCommittedMigrations,
 } from "./database-test-utils";
+import { resolveBrowserVerificationProfile } from "./e2e/support/verification-profile";
 
 const databaseName = "trialtab_concurrency_browser";
 const role = "trialtab_concurrency_runner";
@@ -22,6 +23,34 @@ const pooledUrl =
   `postgresql://${role}:password@ep-example-pooler.us-east-2.aws.neon.tech/${databaseName}?sslmode=require&channel_binding=require`;
 const directUrl =
   `postgresql://${role}:password@${directHost}/${databaseName}?sslmode=require&channel_binding=require`;
+
+test("browser verification profiles keep isolated Judges runs independent", () => {
+  assert.equal(resolveBrowserVerificationProfile([], {}), "full");
+  assert.equal(
+    resolveBrowserVerificationProfile(["tests/e2e/admin-judges.spec.ts"], {}),
+    "admin-judges"
+  );
+  assert.equal(
+    resolveBrowserVerificationProfile(
+      ["tests/e2e/admin-judges.spec.ts", "tests/e2e/judge-ballot-smoke.spec.ts"],
+      {}
+    ),
+    "full"
+  );
+  assert.equal(
+    resolveBrowserVerificationProfile([], {
+      TRIALTAB_E2E_VERIFICATION_PROFILE: "read-only",
+    }),
+    "read-only"
+  );
+  assert.throws(
+    () =>
+      resolveBrowserVerificationProfile([], {
+        TRIALTAB_E2E_VERIFICATION_PROFILE: "unknown",
+      }),
+    /verification profile is invalid/
+  );
+});
 
 function postgresqlEnvironment() {
   return {

@@ -675,6 +675,69 @@ export async function verifyBrowserTestDatabase(input: {
   }
 }
 
+export async function verifyAdminJudgesBrowserTestDatabase(input: {
+  database: ApplicationPrismaClient;
+  state: BrowserTestState;
+}) {
+  const assignment = await input.database.judgeAssignment.findFirst({
+    where: {
+      pairingId: input.state.unassignedPairing.id,
+      judge: { name: input.state.users.judgeD.name },
+    },
+    include: {
+      ballot: {
+        include: {
+          scores: true,
+          revisions: { orderBy: { revisionNumber: "asc" } },
+        },
+      },
+      judge: {
+        include: {
+          tournamentIdentity: { select: { claimedByUserId: true } },
+        },
+      },
+    },
+  });
+  if (
+    !assignment ||
+    assignment.position !== "PRESIDING" ||
+    assignment.status !== "membership_revoked" ||
+    assignment.judge.tournamentIdentity?.claimedByUserId !==
+      input.state.users.judgeD.id ||
+    assignment.ballot?.lifecycleStatus !== "REOPENED" ||
+    assignment.ballot.submitted ||
+    assignment.ballot.scores.length !== 20 ||
+    assignment.ballot.revisions.map(({ action }) => action).join(",") !==
+      "DRAFT_SAVED,SUBMITTED,REOPENED"
+  ) {
+    throw new Error(
+      `Judges browser verification found inconsistent lifecycle state: ${JSON.stringify({
+        found: Boolean(assignment),
+        position: assignment?.position ?? null,
+        status: assignment?.status ?? null,
+        ownerMatches:
+          assignment?.judge.tournamentIdentity?.claimedByUserId ===
+          input.state.users.judgeD.id,
+        ballotStatus: assignment?.ballot?.lifecycleStatus ?? null,
+        submitted: assignment?.ballot?.submitted ?? null,
+        scoreCount: assignment?.ballot?.scores.length ?? null,
+        revisions:
+          assignment?.ballot?.revisions.map(({ action }) => action) ?? [],
+      })}`
+    );
+  }
+  const liveMembership = await input.database.tournamentMembership.count({
+    where: {
+      userId: input.state.users.judgeD.id,
+      tournamentId: input.state.tournament.id,
+      role: "JUDGE",
+    },
+  });
+  if (liveMembership !== 0) {
+    throw new Error("Judges browser verification found restored access after final revocation.");
+  }
+}
+
 export async function verifyReadOnlyBrowserTestDatabase(input: {
   database: ApplicationPrismaClient;
   state: BrowserTestState;

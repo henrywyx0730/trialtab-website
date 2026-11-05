@@ -12,9 +12,11 @@ import {
   cleanupBrowserTestDatabase,
   createBrowserTestDatabaseClient,
   resolveBrowserTestDatabaseConfiguration,
+  verifyAdminJudgesBrowserTestDatabase,
   verifyReadOnlyBrowserTestDatabase,
   verifyBrowserTestDatabase,
 } from "../../tests/e2e/support/database";
+import { resolveBrowserVerificationProfile } from "../../tests/e2e/support/verification-profile";
 import {
   createBrowserTestFixtureIds,
   seedBrowserTestDatabase,
@@ -50,11 +52,10 @@ async function main() {
     );
   }
 
-  const verificationProfile =
-    process.env.TRIALTAB_E2E_VERIFICATION_PROFILE?.trim() || "full";
-  if (verificationProfile !== "full" && verificationProfile !== "read-only") {
-    throw new Error("TrialTab E2E verification profile is invalid.");
-  }
+  const verificationProfile = resolveBrowserVerificationProfile(
+    process.argv.slice(2),
+    process.env
+  );
 
   const temporary = createDisposableTestDatabase("trialtab-e2e-");
   const statePath = resolve(temporary.directory, "browser-state.json");
@@ -200,6 +201,8 @@ async function main() {
     if (result.status === 0) {
       if (verificationProfile === "read-only") {
         await verifyReadOnlyBrowserTestDatabase({ database, state });
+      } else if (verificationProfile === "admin-judges") {
+        await verifyAdminJudgesBrowserTestDatabase({ database, state });
       } else {
         await verifyBrowserTestDatabase({ database, state });
       }
