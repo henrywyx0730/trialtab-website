@@ -109,8 +109,11 @@ export const ACL_RECOVERY_CONFIRMATION =
   `ACL-ONLY-REPAIR:${ACL_RECOVERY_TARGET.runtimeRole}:${ACL_RECOVERY_TARGET.table}` +
   `@${ACL_RECOVERY_TARGET.databaseName}@${ACL_RECOVERY_TARGET.branchId}`;
 
-export function aclRecoveryTypedPhrase(mode: "rehearse" | "apply") {
-  return `${mode.toUpperCase()} ACL-ONLY ${ACL_RECOVERY_TARGET.branchId}`;
+export function aclRecoveryTypedPhrase(
+  mode: "rehearse" | "apply",
+  profile: Pick<AclRepairProfile, "phraseTag"> = { phraseTag: "ACL-ONLY" }
+) {
+  return `${mode.toUpperCase()} ${profile.phraseTag} ${ACL_RECOVERY_TARGET.branchId}`;
 }
 
 const TABLE_IDENTIFIER = `"public"."${ACL_RECOVERY_TARGET.table}"`;
@@ -374,7 +377,7 @@ export function formatAclRecoveryFailure(error: unknown) {
   return (
     `acl-recovery: FAIL stage=${failure.stage} reason=${failure.reason} writes=${failure.writes}` +
     (failure.writes === "unknown"
-      ? " action=run-postflight-before-anything-else"
+      ? " action=read-only-investigation-required"
       : "") +
     "\n"
   );
@@ -427,7 +430,8 @@ function exactValue(environment: Environment, name: string) {
 
 export function resolveAclRecoveryConfig(
   mode: string,
-  environment: Environment
+  environment: Environment,
+  profile: Pick<AclRepairProfile, "confirmation"> = { confirmation: ACL_RECOVERY_CONFIRMATION }
 ): AclRecoveryConfig {
   if (!ACL_RECOVERY_MODES.includes(mode as AclRecoveryMode)) {
     fail("CONFIG_INVALID", "mode");
@@ -467,7 +471,7 @@ export function resolveAclRecoveryConfig(
 
   const confirmation = environment.TRIALTAB_ACL_RECOVERY_CONFIRM;
   if (mode === "rehearse" || mode === "apply") {
-    if (confirmation !== ACL_RECOVERY_CONFIRMATION) {
+    if (confirmation !== profile.confirmation) {
       fail("CONFIG_INVALID", "env.TRIALTAB_ACL_RECOVERY_CONFIRM");
     }
   } else if (confirmation !== undefined) {
@@ -630,6 +634,11 @@ export const ACL_RECOVERY_QUERIES = Object.freeze({
 
   readOnlyCheck: "SHOW transaction_read_only",
 
+  // NULL until the transaction performs a write. A read-only verification
+  // transaction must never see an assigned ID: one would mean the pooled
+  // connection was still inside an earlier, unfinished write transaction.
+  transactionId: `SELECT (pg_catalog.pg_current_xact_id_if_assigned() IS NULL) AS "no_transaction_id"`,
+
   catalog: `SELECT
     (SELECT string_agg("tablename"::text, ',' ORDER BY "tablename" COLLATE "C")
        FROM "pg_catalog"."pg_tables" WHERE "schemaname" = 'public') AS "tables",
@@ -770,6 +779,9 @@ const WRITE_SETTINGS = Object.freeze([
 
 const TRANSACTION_OPTIONS = Object.freeze({ maxWait: 15_000, timeout: 120_000 });
 
+// Sent by rehearse, inside its write transaction, after every check passes.
+export const ACL_RECOVERY_REHEARSAL_ROLLBACK = "ROLLBACK";
+
 // ---------------------------------------------------------------------------
 // State model
 // ---------------------------------------------------------------------------
@@ -884,21 +896,49 @@ export async function readAclRecoveryState(
   });
 }
 
+async function assertNoTransactionId(transaction: AclRecoveryQueryClient, when: string) {
+  const row = single(
+    await transaction.$queryRawUnsafe<Array<{ no_transaction_id: boolean }>>(
+      ACL_RECOVERY_QUERIES.transactionId
+    ),
+    "read-only"
+  );
+  if (row.no_transaction_id !== true) mismatch(`read-only.transaction-id-assigned-${when}`);
+}
+
+// Reads the state in a READ ONLY transaction that always ends with ROLLBACK,
+// never COMMIT. Before any state query it proves that no transaction ID is
+// assigned, so it cannot be running inside a leftover write transaction on a
+// reused pooled connection. If it were, the thrown error makes Prisma send
+// ROLLBACK, which discards that leftover transaction instead of committing it.
 export async function readAclRecoveryStateReadOnly(
   database: AclRecoveryDatabase
 ): Promise<AclRecoveryState> {
-  return database.$transaction(async (transaction) => {
-    await transaction.$executeRawUnsafe("SET TRANSACTION READ ONLY");
-    for (const statement of SESSION_SETTINGS) await transaction.$executeRawUnsafe(statement);
-    const readOnly = single(
-      await transaction.$queryRawUnsafe<Array<{ transaction_read_only: string }>>(
-        ACL_RECOVERY_QUERIES.readOnlyCheck
-      ),
-      "read-only"
-    );
-    if (String(readOnly.transaction_read_only).toLowerCase() !== "on") mismatch("read-only");
-    return readAclRecoveryState(transaction);
-  }, TRANSACTION_OPTIONS);
+  const readOnlyRollback = new Error("read-only verification rollback");
+  let captured: AclRecoveryState | null = null;
+  try {
+    await database.$transaction(async (transaction) => {
+      await transaction.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+      await assertNoTransactionId(transaction, "before");
+      const readOnly = single(
+        await transaction.$queryRawUnsafe<Array<{ transaction_read_only: string }>>(
+          ACL_RECOVERY_QUERIES.readOnlyCheck
+        ),
+        "read-only"
+      );
+      if (String(readOnly.transaction_read_only).toLowerCase() !== "on") mismatch("read-only");
+      for (const statement of SESSION_SETTINGS) await transaction.$executeRawUnsafe(statement);
+      const state = await readAclRecoveryState(transaction);
+      await assertNoTransactionId(transaction, "after");
+      captured = state;
+      throw readOnlyRollback;
+    }, TRANSACTION_OPTIONS);
+  } catch (error) {
+    if (error === readOnlyRollback && captured !== null) return captured;
+    throw error;
+  }
+  // The callback always throws, so Prisma never reaches COMMIT.
+  return mismatch("read-only.unexpected-commit");
 }
 
 // ---------------------------------------------------------------------------
@@ -1196,13 +1236,200 @@ export function ownerTargetPrivileges(state: AclRecoveryState) {
 }
 
 // ---------------------------------------------------------------------------
+// Owner ACL repair (B.6.9 follow-up)
+// ---------------------------------------------------------------------------
+//
+// Root cause: every migration-acceptance harness version before 7b87dc3 passed
+// the owner role to applyRuntimeGrantAcl and therefore executed
+//   REVOKE UPDATE, TRUNCATE, REFERENCES, TRIGGER ON "TournamentRoleGrant" FROM "neondb_owner"
+// leaving the owner's ACL entry with only SELECT, INSERT, DELETE, MAINTAIN.
+// UPDATE still works effectively through role membership, but is missing from
+// the ACL entry. The repair restores the full owner default with one GRANT and
+// changes nothing else: the runtime role's entries and privileges must be
+// byte-for-byte identical before and after.
+
+const OWNER_IDENTIFIER = `"${ACL_RECOVERY_TARGET.ownerRole}"`;
+
+export const OWNER_ACL_REPAIR_STATEMENT =
+  `GRANT UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE ${TABLE_IDENTIFIER} TO ${OWNER_IDENTIFIER}`;
+
+export const OWNER_ACL_REPAIR_CONFIRMATION =
+  `OWNER-ACL-REPAIR:${ACL_RECOVERY_TARGET.ownerRole}:${ACL_RECOVERY_TARGET.table}` +
+  `@${ACL_RECOVERY_TARGET.databaseName}@${ACL_RECOVERY_TARGET.branchId}`;
+
+// Observed pre-repair state: ACL entry and effective privileges differ.
+export const OWNER_PRE_REPAIR_ACL_ENTRY = Object.freeze(["SELECT", "INSERT", "DELETE", "MAINTAIN"]);
+export const OWNER_PRE_REPAIR_EFFECTIVE = Object.freeze(["SELECT", "INSERT", "UPDATE", "DELETE", "MAINTAIN"]);
+
+function ownerAclEntries(privileges: readonly string[]) {
+  return privileges.map(
+    (privilege) => `${ACL_RECOVERY_TARGET.ownerRole}|${ACL_RECOVERY_TARGET.ownerRole}|${privilege}|plain`
+  );
+}
+
+function ownerEntriesOf(acl: string) {
+  return acl
+    .split(",")
+    .filter((entry) => entry.startsWith(`${ACL_RECOVERY_TARGET.ownerRole}|`))
+    .sort();
+}
+
+// The complete normalized TournamentRoleGrant ACL: the owner entries plus the
+// already-repaired runtime entries, and nothing else (no PUBLIC, no other
+// grantee, no grant option).
+export function ownerRepairTargetAcl(ownerPrivileges: readonly string[]) {
+  return [...ownerAclEntries(ownerPrivileges), ...ACL_RECOVERY_EXPECTED_RUNTIME_ENTRIES].sort().join(",");
+}
+
+const FULL_OWNER_ENTRIES = JSON.stringify(ownerAclEntries(ACL_RECOVERY_TABLE_PRIVILEGES).sort());
+
+// The owner must already hold all eight privileges, effectively and in its
+// ACL entry, on every other application table.
+function assertOwnerFullOnOtherTables(state: AclRecoveryState) {
+  for (const row of state.ownerMatrix) {
+    if (row.table_name === ACL_RECOVERY_TARGET.table) continue;
+    if (heldPrivileges(row).length !== ACL_RECOVERY_TABLE_PRIVILEGES.length) {
+      mismatch(`owner.matrix.${row.table_name}`);
+    }
+  }
+  for (const entry of state.relationAcls) {
+    if (entry.relation === ACL_RECOVERY_TARGET.table || !ACL_RECOVERY_DATA_TABLES.includes(entry.relation)) {
+      continue;
+    }
+    if (JSON.stringify(ownerEntriesOf(entry.acl)) !== FULL_OWNER_ENTRIES) {
+      mismatch(`owner.acl.${entry.relation}`);
+    }
+  }
+}
+
+function ownerTargetRow(state: AclRecoveryState) {
+  return matrixRow(state.ownerMatrix, ACL_RECOVERY_TARGET.table, "owner.matrix.TournamentRoleGrant");
+}
+
+export function assertOwnerAclPreRepairState(state: AclRecoveryState) {
+  // The runtime repair must already be exact; this repair never touches it.
+  assertAclRecoveryRepairedState(state);
+  assertOwnerFullOnOtherTables(state);
+  const acl = targetRelationAcl(state);
+  if (acl.explicit_acl !== true) mismatch("owner.TournamentRoleGrant.pre-acl-not-explicit");
+  if (JSON.stringify(ownerEntriesOf(acl.acl)) === FULL_OWNER_ENTRIES) mismatch("already-repaired");
+  if (acl.acl !== ownerRepairTargetAcl(OWNER_PRE_REPAIR_ACL_ENTRY)) {
+    mismatch("owner.TournamentRoleGrant.pre-acl-entry");
+  }
+  const row = ownerTargetRow(state);
+  if (JSON.stringify(heldPrivileges(row)) !== JSON.stringify([...OWNER_PRE_REPAIR_EFFECTIVE])) {
+    mismatch("owner.TournamentRoleGrant.pre-effective");
+  }
+  if (
+    row.any_column_select !== true ||
+    row.any_column_insert !== true ||
+    row.any_column_update !== true ||
+    row.any_column_references !== false
+  ) {
+    mismatch("owner.TournamentRoleGrant.pre-column-privileges");
+  }
+}
+
+export function assertOwnerAclRepairedState(state: AclRecoveryState) {
+  assertAclRecoveryRepairedState(state);
+  assertOwnerFullOnOtherTables(state);
+  const acl = targetRelationAcl(state);
+  if (acl.explicit_acl !== true || acl.acl !== ownerRepairTargetAcl(ACL_RECOVERY_TABLE_PRIVILEGES)) {
+    mismatch("owner.TournamentRoleGrant.post-acl-entry");
+  }
+  const row = ownerTargetRow(state);
+  if (heldPrivileges(row).length !== ACL_RECOVERY_TABLE_PRIVILEGES.length) {
+    mismatch("owner.TournamentRoleGrant.post-effective");
+  }
+  if (
+    row.any_column_select !== true ||
+    row.any_column_insert !== true ||
+    row.any_column_update !== true ||
+    row.any_column_references !== true
+  ) {
+    mismatch("owner.TournamentRoleGrant.post-column-privileges");
+  }
+}
+
+// Only the owner's own entries on TournamentRoleGrant (and the owner's
+// resulting privileges on that one table) may differ. The runtime entries,
+// the runtime matrix on every table, explicit_acl, every other relation,
+// column, schema, database, default ACL, membership, migration, marker, and
+// data fingerprint must be identical.
+function maskOwnerTargetAcl(state: AclRecoveryState) {
+  const masked = plain(state);
+  masked.relationAcls = masked.relationAcls.map((entry) =>
+    entry.relation === ACL_RECOVERY_TARGET.table
+      ? {
+          ...entry,
+          acl: entry.acl
+            .split(",")
+            .filter((item) => item !== "" && !item.startsWith(`${ACL_RECOVERY_TARGET.ownerRole}|`))
+            .sort()
+            .join(","),
+        }
+      : entry
+  );
+  masked.ownerMatrix = masked.ownerMatrix.filter(
+    ({ table_name }) => table_name !== ACL_RECOVERY_TARGET.table
+  );
+  return masked;
+}
+
+export function assertOnlyOwnerTargetAclChanged(baseline: AclRecoveryState, current: AclRecoveryState) {
+  const difference = firstAclRecoveryDifference(maskOwnerTargetAcl(baseline), maskOwnerTargetAcl(current));
+  if (difference) mismatch(`unchanged${difference}`);
+}
+
+// ---------------------------------------------------------------------------
+// Repair profiles
+// ---------------------------------------------------------------------------
+
+export type AclRepairProfile = Readonly<{
+  id: "runtime" | "owner";
+  label: string;
+  baselineFormat: string;
+  confirmation: string;
+  phraseTag: string;
+  statements: readonly string[];
+  ownerWarningNote: string;
+  assertPreRepair(state: AclRecoveryState): void;
+  assertRepaired(state: AclRecoveryState): void;
+  assertOnlyIntendedChange(baseline: AclRecoveryState, current: AclRecoveryState): void;
+}>;
+
+export const RUNTIME_ACL_REPAIR: AclRepairProfile = Object.freeze({
+  id: "runtime",
+  label: "runtime ACL",
+  baselineFormat: "trialtab.runtime-acl-recovery.baseline",
+  confirmation: ACL_RECOVERY_CONFIRMATION,
+  phraseTag: "ACL-ONLY",
+  statements: Object.freeze([ACL_RECOVERY_STATEMENTS.grant, ACL_RECOVERY_STATEMENTS.revoke]),
+  ownerWarningNote: "(reported only; this procedure never changes the owner ACL)",
+  assertPreRepair: assertAclRecoveryPreRepairState,
+  assertRepaired: assertAclRecoveryRepairedState,
+  assertOnlyIntendedChange: assertOnlyTargetAclChanged,
+});
+
+export const OWNER_ACL_REPAIR: AclRepairProfile = Object.freeze({
+  id: "owner",
+  label: "owner ACL",
+  baselineFormat: "trialtab.owner-acl-recovery.baseline",
+  confirmation: OWNER_ACL_REPAIR_CONFIRMATION,
+  phraseTag: "OWNER-ACL",
+  statements: Object.freeze([OWNER_ACL_REPAIR_STATEMENT]),
+  ownerWarningNote: "(expected before the owner repair; this procedure restores it)",
+  assertPreRepair: assertOwnerAclPreRepairState,
+  assertRepaired: assertOwnerAclRepairedState,
+  assertOnlyIntendedChange: assertOnlyOwnerTargetAclChanged,
+});
+
+// ---------------------------------------------------------------------------
 // Baseline
 // ---------------------------------------------------------------------------
 
-const BASELINE_FORMAT = "trialtab.runtime-acl-recovery.baseline";
-
 export type AclRecoveryBaseline = Readonly<{
-  format: typeof BASELINE_FORMAT;
+  format: string;
   version: 1;
   target: typeof ACL_RECOVERY_TARGET & { endpointId: string; directHost: string };
   capturedAt: string;
@@ -1216,10 +1443,11 @@ function baselineTarget(config: AclRecoveryConfig) {
 export function createAclRecoveryBaseline(
   config: AclRecoveryConfig,
   state: AclRecoveryState,
-  now = new Date()
+  now = new Date(),
+  profile: AclRepairProfile = RUNTIME_ACL_REPAIR
 ): AclRecoveryBaseline {
   return {
-    format: BASELINE_FORMAT,
+    format: profile.baselineFormat,
     version: 1,
     target: baselineTarget(config),
     capturedAt: now.toISOString(),
@@ -1229,10 +1457,12 @@ export function createAclRecoveryBaseline(
 
 export function parseAclRecoveryBaseline(
   value: unknown,
-  config: AclRecoveryConfig
+  config: AclRecoveryConfig,
+  profile: AclRepairProfile = RUNTIME_ACL_REPAIR
 ): AclRecoveryBaseline {
   const record = plainObject(value);
-  if (!record || record.format !== BASELINE_FORMAT || record.version !== 1) {
+  // A baseline is bound to one repair profile; the other profile rejects it.
+  if (!record || record.format !== profile.baselineFormat || record.version !== 1) {
     mismatch("baseline.format");
   }
   if (firstAclRecoveryDifference(record.target, baselineTarget(config))) {
@@ -1243,7 +1473,7 @@ export function parseAclRecoveryBaseline(
   }
   const state = record.state as AclRecoveryState;
   try {
-    assertAclRecoveryPreRepairState(state);
+    profile.assertPreRepair(state);
   } catch (error) {
     mismatch(error instanceof AclRecoveryMismatch ? `baseline.${error.reason}` : "baseline.shape");
   }
@@ -1271,6 +1501,8 @@ export type AclRecoveryDependencies = Readonly<{
   loadBaseline?(): Promise<unknown>;
   saveBaseline?(baseline: AclRecoveryBaseline): Promise<void>;
   log(line: string): void;
+  // Which single ACL repair to run. Defaults to the runtime repair.
+  profile?: AclRepairProfile;
 }>;
 
 async function connectVerified(
@@ -1321,9 +1553,16 @@ async function connectVerified(
   }
 }
 
-function logStateSummary(deps: AclRecoveryDependencies, state: AclRecoveryState) {
+function logStateSummary(
+  deps: AclRecoveryDependencies,
+  state: AclRecoveryState,
+  profile: AclRepairProfile
+) {
   const runtime = heldPrivileges(targetRuntimeRow(state));
   const owner = ownerTargetPrivileges(state);
+  const ownerEntryPrivileges = ACL_RECOVERY_TABLE_PRIVILEGES.filter((privilege) =>
+    ownerEntriesOf(targetRelationAcl(state).acl).some((entry) => entry.split("|")[2] === privilege)
+  );
   deps.log(
     `acl-recovery: catalog=PASS tables=${ACL_RECOVERY_APPLICATION_TABLES.length} ` +
       `application_indexes=${state.catalog.application_index_count} foreign_keys=${state.catalog.foreign_key_count} ` +
@@ -1338,17 +1577,19 @@ function logStateSummary(deps: AclRecoveryDependencies, state: AclRecoveryState)
   deps.log(`acl-recovery: runtime_other_tables=CONTRACT runtime_maintain_anywhere=${state.runtimeMatrix.some((row) => row.maintain)}`);
   deps.log(`acl-recovery: runtime_TournamentRoleGrant=${runtime.join(",") || "(none)"}`);
   deps.log(`acl-recovery: owner_TournamentRoleGrant=${owner.held.join(",") || "(none)"}`);
+  deps.log(`acl-recovery: owner_TournamentRoleGrant_acl_entry=${ownerEntryPrivileges.join(",") || "(none)"}`);
   if (owner.missing.length > 0) {
     deps.log(
       `acl-recovery: WARNING owner_TournamentRoleGrant_acl=degraded missing=${owner.missing.join(",")} ` +
-        "(reported only; this procedure never changes the owner ACL)"
+        profile.ownerWarningNote
     );
   }
 }
 
 export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<AclRecoveryOutcome> {
+  const profile = deps.profile ?? RUNTIME_ACL_REPAIR;
   const config = await inStage("CONFIG_INVALID", "none", () =>
-    resolveAclRecoveryConfig(deps.mode, deps.environment)
+    resolveAclRecoveryConfig(deps.mode, deps.environment, profile)
   );
 
   let baseline: AclRecoveryBaseline | null = null;
@@ -1364,7 +1605,7 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
       fail("BASELINE_INVALID", "baseline.unreadable");
     }
     baseline = await inStage("BASELINE_INVALID", "none", () =>
-      parseAclRecoveryBaseline(rawBaseline, config)
+      parseAclRecoveryBaseline(rawBaseline, config, profile)
     );
   } else if (!deps.saveBaseline) {
     fail("CONFIG_INVALID", "baseline-output-required");
@@ -1412,20 +1653,20 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
 
     if (config.mode === "postflight") {
       await inStage("POSTFLIGHT_FAILED", "none", () => {
-        assertAclRecoveryRepairedState(current);
-        assertOnlyTargetAclChanged(baseline!.state, current);
+        profile.assertRepaired(current);
+        profile.assertOnlyIntendedChange(baseline!.state, current);
       });
-      logStateSummary(deps, current);
-      deps.log("acl-recovery: POSTFLIGHT PASS (runtime ACL exact; all other state identical to baseline)");
+      logStateSummary(deps, current, profile);
+      deps.log(`acl-recovery: POSTFLIGHT PASS (${profile.label} exact; all other state identical to baseline)`);
       return "POSTFLIGHT_PASS";
     }
 
-    await inStage("PREFLIGHT_STATE_MISMATCH", "none", () => assertAclRecoveryPreRepairState(current));
-    logStateSummary(deps, current);
+    await inStage("PREFLIGHT_STATE_MISMATCH", "none", () => profile.assertPreRepair(current));
+    logStateSummary(deps, current, profile);
 
     if (config.mode === "preflight") {
       await inStage("CONFIG_INVALID", "none", () =>
-        deps.saveBaseline!(createAclRecoveryBaseline(config, current))
+        deps.saveBaseline!(createAclRecoveryBaseline(config, current, new Date(), profile))
       );
       deps.log("acl-recovery: PREFLIGHT PASS (read-only; no write statement sent)");
       return "PREFLIGHT_PASS";
@@ -1437,9 +1678,10 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
     deps.log("acl-recovery: baseline=MATCH");
 
     const mode = config.mode;
-    const phrase = aclRecoveryTypedPhrase(mode);
-    deps.log(`acl-recovery: plan statement_1=${ACL_RECOVERY_STATEMENTS.grant}`);
-    deps.log(`acl-recovery: plan statement_2=${ACL_RECOVERY_STATEMENTS.revoke}`);
+    const phrase = aclRecoveryTypedPhrase(mode, profile);
+    profile.statements.forEach((statement, index) => {
+      deps.log(`acl-recovery: plan statement_${index + 1}=${statement}`);
+    });
     deps.log(
       mode === "rehearse"
         ? "acl-recovery: plan outcome=ALWAYS ROLL BACK"
@@ -1451,31 +1693,44 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
     if (typed !== phrase) fail("CONFIRMATION_REJECTED", "typed-phrase");
 
     let callbackCompleted = false;
-    let rehearsalChecksPassed = false;
+    // Rehearsal ends its own transaction with an explicit ROLLBACK so the
+    // acknowledgement is observed. Prisma swallows failures of its own
+    // ROLLBACK, so that alone cannot prove the rollback happened.
+    let rehearsalRollbackAcknowledged = false;
     const rehearsalRollback = new Error("rehearsal rollback");
     try {
       await database.$transaction(async (transaction) => {
         for (const statement of WRITE_SETTINGS) await transaction.$executeRawUnsafe(statement);
         const before = await readAclRecoveryState(transaction);
-        assertAclRecoveryPreRepairState(before);
+        profile.assertPreRepair(before);
         assertAclRecoveryStatesEqual(baseline!.state, before);
 
-        await transaction.$executeRawUnsafe(ACL_RECOVERY_STATEMENTS.grant);
-        await transaction.$executeRawUnsafe(ACL_RECOVERY_STATEMENTS.revoke);
+        for (const statement of profile.statements) {
+          await transaction.$executeRawUnsafe(statement);
+        }
 
         const after = await readAclRecoveryState(transaction);
-        assertAclRecoveryRepairedState(after);
-        assertOnlyTargetAclChanged(baseline!.state, after);
+        profile.assertRepaired(after);
+        profile.assertOnlyIntendedChange(baseline!.state, after);
 
         if (mode === "rehearse") {
-          rehearsalChecksPassed = true;
+          try {
+            await transaction.$executeRawUnsafe(ACL_RECOVERY_REHEARSAL_ROLLBACK);
+            rehearsalRollbackAcknowledged = true;
+          } catch {
+            // Lost connection or failed ROLLBACK: the outcome is unknown.
+          }
+          // Always throw, so Prisma never sends COMMIT for a rehearsal.
           throw rehearsalRollback;
         }
         callbackCompleted = true;
       }, TRANSACTION_OPTIONS);
     } catch (error) {
-      if (mode === "rehearse" && rehearsalChecksPassed) {
-        // Expected path: the transaction was deliberately rolled back.
+      if (mode === "rehearse" && error === rehearsalRollback) {
+        // Only the tool's own sentinel counts as the deliberate rollback.
+        if (!rehearsalRollbackAcknowledged) {
+          fail("ROLLBACK_VERIFICATION_FAILED", "rollback-unacknowledged", "unknown");
+        }
       } else if (callbackCompleted) {
         fail("COMMIT_OUTCOME_UNKNOWN", aclRecoveryErrorReason(error), "unknown");
       } else if (error instanceof AclRecoveryMismatch) {
@@ -1487,6 +1742,17 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
 
     if (mode === "rehearse") {
       deps.log("acl-recovery: in_transaction_checks=PASS transaction=ROLLED BACK");
+      // Never verify through the pool that ran the write transaction: destroy
+      // the client, adapter, and pool first, then verify on a brand-new,
+      // re-verified connection. Until that verification passes, the outcome
+      // is reported as unknown.
+      const writeClient = database!;
+      database = null;
+      await writeClient.$disconnect().catch(() => undefined);
+      deps.log("acl-recovery: write_connection=CLOSED verification_connection=NEW");
+      database = await inStage("ROLLBACK_VERIFICATION_FAILED", "unknown", () =>
+        connectVerified(deps, connectionString, "unknown")
+      );
       await inStage("ROLLBACK_VERIFICATION_FAILED", "unknown", async () => {
         assertAclRecoveryStatesEqual(baseline!.state, await readAclRecoveryStateReadOnly(database!));
       });
@@ -1504,8 +1770,8 @@ export async function runAclRecovery(deps: AclRecoveryDependencies): Promise<Acl
     );
     await inStage("POST_COMMIT_VERIFICATION_FAILED", "committed", async () => {
       const after = await readAclRecoveryStateReadOnly(database!);
-      assertAclRecoveryRepairedState(after);
-      assertOnlyTargetAclChanged(baseline!.state, after);
+      profile.assertRepaired(after);
+      profile.assertOnlyIntendedChange(baseline!.state, after);
     });
     deps.log("acl-recovery: APPLY PASS (committed; now run postflight in a new process)");
     return "APPLY_PASS";
@@ -1644,9 +1910,10 @@ async function localMigrationChecksums() {
   return checksums;
 }
 
-async function main() {
-  const args = parseAclRecoveryArguments(process.argv.slice(2));
+async function main(profile: AclRepairProfile, argv: readonly string[]) {
+  const args = parseAclRecoveryArguments(argv);
   const outcome = await runAclRecovery({
+    profile,
     mode: args.mode,
     environment: process.env,
     async readSecrets() {
@@ -1698,8 +1965,13 @@ async function main() {
   process.stdout.write(`acl-recovery: OUTCOME=${outcome}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().then(
+// Shared CLI entry point for both repair profiles. The owner repair is run
+// through scripts/postgresql/owner-acl-recovery.ts.
+export function runAclRecoveryCli(
+  profile: AclRepairProfile,
+  argv: readonly string[] = process.argv.slice(2)
+) {
+  return main(profile, argv).then(
     () => {
       process.exitCode = 0;
     },
@@ -1708,4 +1980,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exitCode = 1;
     }
   );
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  void runAclRecoveryCli(RUNTIME_ACL_REPAIR);
 }

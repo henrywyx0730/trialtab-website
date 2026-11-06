@@ -21,15 +21,21 @@ import {
   ACL_RECOVERY_EXPECTED_RUNTIME_ENTRIES,
   ACL_RECOVERY_MIGRATIONS,
   ACL_RECOVERY_QUERIES,
+  ACL_RECOVERY_REHEARSAL_ROLLBACK,
   ACL_RECOVERY_STATEMENTS,
   ACL_RECOVERY_TABLE_PRIVILEGES,
   ACL_RECOVERY_TARGET,
   AclRecoveryError,
+  OWNER_ACL_REPAIR,
+  OWNER_ACL_REPAIR_CONFIRMATION,
+  OWNER_ACL_REPAIR_STATEMENT,
+  RUNTIME_ACL_REPAIR,
   aclRecoveryDataQuery,
   aclRecoveryErrorReason,
   aclRecoveryTypedPhrase,
   assertBaselineOutputAvailable,
   assertBaselinePath,
+  assertOnlyOwnerTargetAclChanged,
   assertOnlyTargetAclChanged,
   classifyAclRecoveryError,
   extractPostgresqlSqlstate,
@@ -37,6 +43,7 @@ import {
   formatAclRecoveryFailure,
   ownerConnectionString,
   parseAclRecoveryArguments,
+  readAclRecoveryStateReadOnly,
   readHiddenLine,
   resolveAclRecoveryConfig,
   runAclRecovery,
@@ -45,6 +52,7 @@ import {
   type AclRecoveryMatrixRow,
   type AclRecoveryQueryClient,
   type AclRecoveryState,
+  type AclRepairProfile,
 } from "../scripts/postgresql/runtime-acl-recovery";
 import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
 
@@ -233,37 +241,122 @@ function repairedState(options?: { ownerTargetPrivileges?: readonly string[] }) 
 }
 
 // ---------------------------------------------------------------------------
-// Fake transactional database
+// Fake PostgreSQL server reached through Prisma 7.8.0 + @prisma/adapter-neon 7.8.0
 // ---------------------------------------------------------------------------
+//
+// Modelled on the installed runtime, not on an ideal client:
+// - Every connect() is a new PrismaClient with its own pool. The pool reuses an
+//   idle session, and pg-pool keeps any session that is still queryable.
+// - $transaction sends BEGIN on a pooled session. Inside an already-open
+//   transaction PostgreSQL only warns, and the old transaction continues.
+// - Callback resolves: Prisma sends COMMIT. Callback throws: Prisma sends
+//   ROLLBACK, swallows any ROLLBACK failure, releases the session to the pool
+//   (still inside the transaction if ROLLBACK failed), and rethrows the
+//   original error object.
+// - COMMIT or ROLLBACK with no open transaction only warns.
+// - A write outside a transaction autocommits.
+// - $disconnect ends the pool; the server aborts any open transaction.
+
+type FakeTransaction = { view: AclRecoveryState; readOnly: boolean; transactionIdAssigned: boolean };
+// wroteInTransaction: the current $transaction call sent a write statement.
+type FakeSession = { id: number; transaction: FakeTransaction | null; alive: boolean; wroteInTransaction?: boolean };
 
 type FakeOptions = {
+  onOwnerGrant?: (state: AclRecoveryState) => void;
   onGrant?: (state: AclRecoveryState) => void;
   onRevoke?: (state: AclRecoveryState) => void;
   failCommit?: boolean;
   // Return an error to make that query reject (as the Prisma client would).
   failQuery?: (query: string, view: { readOnly: boolean; inTransaction: boolean }) => unknown;
+  // Prisma's own ROLLBACK fails while the session stays queryable, so the
+  // session goes back to the pool still inside the transaction.
+  failPrismaRollback?: (transaction: FakeTransaction) => boolean;
+  // The connection drops while the rehearsal's explicit ROLLBACK is in flight.
+  loseConnectionOnExplicitRollback?: boolean;
+  // The explicit ROLLBACK returns an error but the session stays queryable,
+  // so the transaction is still open.
+  failExplicitRollback?: boolean;
+  // Defensive: $transaction rejects with this error instead of the one the
+  // callback threw. Prisma 7.8.0 rethrows the original error; this proves the
+  // tool never mistakes a foreign error for its own rehearsal sentinel.
+  replaceCallbackError?: unknown;
+  // Return an error to make the n-th connect() (1-based) fail.
+  failConnect?: (attempt: number) => unknown;
 };
 
-class FakeDatabase implements AclRecoveryDatabase {
+function connectionLost() {
+  return Object.assign(new Error("Connection terminated unexpectedly"), { code: "ECONNRESET" });
+}
+
+class FakeDatabase {
   state: AclRecoveryState;
   events: string[] = [];
   statements: string[] = [];
-  private readonly options: FakeOptions;
+  // connect:<n> and disconnect:<n>, in order.
+  lifecycle: string[] = [];
+  clients: FakeClient[] = [];
+  disconnected = 0;
+  sessionCount = 0;
+  readonly options: FakeOptions;
 
   constructor(state: AclRecoveryState, options: FakeOptions = {}) {
     this.state = state;
     this.options = options;
   }
 
-  private client(view: { state: AclRecoveryState; readOnly: boolean; inTransaction: boolean }): AclRecoveryQueryClient {
+  connect(): FakeClient {
+    const client = new FakeClient(this, this.clients.length + 1);
+    this.clients.push(client);
+    this.lifecycle.push(`connect:${client.id}`);
+    return client;
+  }
+
+  // Write transactions that reached COMMIT (a fresh, independent read never
+  // commits anything).
+  get commits() {
+    return this.events.filter((event) => event === "commit" || event === "commit-ack-lost").length;
+  }
+}
+
+// Read through a function so TypeScript does not keep the pre-callback narrowing.
+function wroteDuringTransaction(session: FakeSession) {
+  return session.wroteInTransaction === true;
+}
+
+class FakeClient implements AclRecoveryDatabase {
+  private idle: FakeSession[] = [];
+  destroyed = false;
+
+  constructor(
+    private readonly server: FakeDatabase,
+    readonly id: number
+  ) {}
+
+  private checkout(): FakeSession {
+    if (this.destroyed) throw new Error("fake: client used after $disconnect");
+    return this.idle.pop() ?? { id: ++this.server.sessionCount, transaction: null, alive: true };
+  }
+
+  private release(session: FakeSession) {
+    if (session.alive && !this.destroyed) this.idle.push(session);
+  }
+
+  private query(session: FakeSession): AclRecoveryQueryClient {
+    const server = this.server;
     const answer = (query: string, values: unknown[]): unknown => {
-      const injected = this.options.failQuery?.(query, view);
+      if (!session.alive) throw connectionLost();
+      const transaction = session.transaction;
+      const injected = server.options.failQuery?.(query, {
+        readOnly: transaction?.readOnly ?? false,
+        inTransaction: transaction !== null,
+      });
       if (injected) throw injected;
-      const state = view.state;
+      const state = transaction?.view ?? server.state;
       const q = ACL_RECOVERY_QUERIES;
       if (query === q.server) return [state.server];
       if (query === q.identity) return [state.identity];
-      if (query === q.readOnlyCheck) return [{ transaction_read_only: view.readOnly ? "on" : "off" }];
+      if (query === q.readOnlyCheck) return [{ transaction_read_only: transaction?.readOnly ? "on" : "off" }];
+      if (query === q.transactionId) return [{ no_transaction_id: !transaction?.transactionIdAssigned }];
       if (query === q.catalog) return [state.catalog];
       if (query === q.migrations) return state.migrations;
       if (query === q.relationAcls) return state.relationAcls;
@@ -285,27 +378,67 @@ class FakeDatabase implements AclRecoveryDatabase {
       }
       throw new Error(`unexpected query: ${query.slice(0, 60)}`);
     };
+    const write = (apply: (state: AclRecoveryState) => void) => {
+      const transaction = session.transaction;
+      if (!transaction) {
+        // Autocommit: the write is committed immediately.
+        apply(server.state);
+        server.events.push("autocommit");
+        return;
+      }
+      if (transaction.readOnly) throw Object.assign(new Error("read only"), { code: "25006" });
+      transaction.transactionIdAssigned = true;
+      session.wroteInTransaction = true;
+      apply(transaction.view);
+    };
     return {
       $queryRawUnsafe: async <T,>(query: string, ...values: unknown[]) =>
         structuredClone(answer(query, values)) as T,
       $executeRawUnsafe: async (statement: string) => {
-        this.statements.push(statement);
+        server.statements.push(statement);
+        if (!session.alive) throw connectionLost();
         if (statement === "SET TRANSACTION READ ONLY") {
-          if (!view.inTransaction) throw new Error("not in transaction");
-          view.readOnly = true;
+          if (!session.transaction) throw new Error("not in transaction");
+          session.transaction.readOnly = true;
           return 0;
         }
         if (statement.startsWith("SET LOCAL ")) return 0;
-        if (statement === ACL_RECOVERY_STATEMENTS.grant || statement === ACL_RECOVERY_STATEMENTS.revoke) {
-          if (!view.inTransaction) throw new Error("write outside transaction");
-          if (view.readOnly) throw Object.assign(new Error("read only"), { code: "25006" });
-          if (statement === ACL_RECOVERY_STATEMENTS.grant) {
-            correctGrant(view.state);
-            this.options.onGrant?.(view.state);
-          } else {
-            correctRevoke(view.state);
-            this.options.onRevoke?.(view.state);
+        if (statement === ACL_RECOVERY_REHEARSAL_ROLLBACK) {
+          if (server.options.failExplicitRollback) {
+            server.events.push("explicit-rollback-failed");
+            throw prismaRawQueryError(postgresCause("XX000"));
           }
+          if (server.options.loseConnectionOnExplicitRollback) {
+            // The server aborts the transaction when the connection drops;
+            // the client never sees an acknowledgement.
+            session.alive = false;
+            if (session.transaction) server.events.push("aborted-on-connection-loss");
+            session.transaction = null;
+            throw connectionLost();
+          }
+          server.events.push(session.transaction ? "rollback" : "rollback-no-transaction");
+          session.transaction = null;
+          return 0;
+        }
+        if (statement === OWNER_ACL_REPAIR_STATEMENT) {
+          write((state) => {
+            correctOwnerGrant(state);
+            server.options.onOwnerGrant?.(state);
+          });
+          return 0;
+        }
+        if (statement === ACL_RECOVERY_STATEMENTS.grant) {
+          write((state) => {
+            correctGrant(state);
+            server.options.onGrant?.(state);
+          });
+          return 0;
+        }
+        if (statement === ACL_RECOVERY_STATEMENTS.revoke) {
+          write((state) => {
+            correctRevoke(state);
+            server.options.onRevoke?.(state);
+          });
           return 0;
         }
         throw new Error("unexpected statement");
@@ -313,47 +446,109 @@ class FakeDatabase implements AclRecoveryDatabase {
     };
   }
 
-  $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T> {
-    return this.client({ state: this.state, readOnly: false, inTransaction: false }).$queryRawUnsafe<T>(
-      query,
-      ...values
-    );
+  async $queryRawUnsafe<T>(query: string, ...values: unknown[]): Promise<T> {
+    const session = this.checkout();
+    try {
+      return await this.query(session).$queryRawUnsafe<T>(query, ...values);
+    } finally {
+      this.release(session);
+    }
   }
 
-  $executeRawUnsafe(query: string, ...values: unknown[]) {
-    return this.client({ state: this.state, readOnly: false, inTransaction: false }).$executeRawUnsafe(
-      query,
-      ...values
-    );
+  async $executeRawUnsafe(query: string, ...values: unknown[]) {
+    const session = this.checkout();
+    try {
+      return await this.query(session).$executeRawUnsafe(query, ...values);
+    } finally {
+      this.release(session);
+    }
+  }
+
+  // Prisma's ROLLBACK: failures are swallowed (rollback attempt failed).
+  private prismaRollback(session: FakeSession) {
+    const server = this.server;
+    const transaction = session.transaction;
+    if (!session.alive) {
+      server.events.push("rollback-failed-connection-lost");
+      return;
+    }
+    if (!transaction) {
+      server.events.push("rollback-no-transaction");
+      return;
+    }
+    if (server.options.failPrismaRollback?.(transaction)) {
+      server.events.push("rollback-failed");
+      return;
+    }
+    server.events.push(transaction.transactionIdAssigned ? "rollback" : "rollback-read-only");
+    session.transaction = null;
+  }
+
+  private prismaCommit(session: FakeSession) {
+    const server = this.server;
+    const transaction = session.transaction;
+    if (!session.alive) throw connectionLost();
+    if (!transaction) {
+      server.events.push("commit-no-transaction");
+      return;
+    }
+    session.transaction = null;
+    if (server.options.failCommit && transaction.transactionIdAssigned) {
+      server.state = transaction.view; // committed, but the acknowledgement is lost
+      server.events.push("commit-ack-lost");
+      session.alive = false;
+      throw Object.assign(new Error("socket closed"), { code: "ECONNRESET" });
+    }
+    server.state = transaction.view;
+    server.events.push(transaction.transactionIdAssigned ? "commit" : "commit-read-only");
   }
 
   async $transaction<T>(operation: (transaction: AclRecoveryQueryClient) => Promise<T>): Promise<T> {
-    const view = { state: structuredClone(this.state), readOnly: false, inTransaction: true };
-    this.events.push("begin");
+    const server = this.server;
+    const session = this.checkout();
+    session.wroteInTransaction = false;
+    if (session.transaction) {
+      server.events.push("begin-inside-open-transaction"); // WARNING only
+    } else {
+      session.transaction = { view: structuredClone(server.state), readOnly: false, transactionIdAssigned: false };
+      server.events.push("begin");
+    }
     let result: T;
     try {
-      result = await operation(this.client(view));
+      result = await operation(this.query(session));
     } catch (error) {
-      this.events.push("rollback");
-      throw error;
+      const wrote = wroteDuringTransaction(session);
+      this.prismaRollback(session);
+      this.release(session);
+      throw (wrote ? server.options.replaceCallbackError : undefined) ?? error;
     }
-    if (this.options.failCommit && !view.readOnly) {
-      this.state = view.state; // committed, but the acknowledgement is lost
-      this.events.push("commit-ack-lost");
-      throw Object.assign(new Error("socket closed"), { code: "ECONNRESET" });
+    try {
+      this.prismaCommit(session);
+    } finally {
+      this.release(session);
     }
-    this.state = view.state;
-    this.events.push(view.readOnly ? "commit-read-only" : "commit");
     return result;
   }
 
-  disconnected = 0;
   async $disconnect() {
-    this.disconnected += 1;
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.server.disconnected += 1;
+    this.server.lifecycle.push(`disconnect:${this.id}`);
+    for (const session of this.idle) {
+      if (session.transaction) {
+        this.server.events.push(
+          session.transaction.transactionIdAssigned ? "aborted-on-disconnect" : "closed-on-disconnect"
+        );
+      }
+      session.transaction = null;
+      session.alive = false;
+    }
+    this.idle = [];
   }
 }
 
-// A cluster shares state across connections, like a real server.
+// One server shared by every connection; each connect() is a new client.
 function cluster(state: AclRecoveryState, options: FakeOptions = {}) {
   const shared = new FakeDatabase(state, options);
   const connections: string[] = [];
@@ -362,7 +557,9 @@ function cluster(state: AclRecoveryState, options: FakeOptions = {}) {
     connections,
     connect: async (connectionString: string) => {
       connections.push(connectionString);
-      return shared;
+      const injected = options.failConnect?.(connections.length);
+      if (injected) throw injected;
+      return shared.connect();
     },
   };
 }
@@ -398,9 +595,12 @@ function neonFetch(overrides: { branch?: Record<string, unknown>; endpoints?: un
   return { impl, calls };
 }
 
-function baselineFor(state: AclRecoveryState): AclRecoveryBaseline {
+function baselineFor(
+  state: AclRecoveryState,
+  profile: AclRepairProfile = RUNTIME_ACL_REPAIR
+): AclRecoveryBaseline {
   const config = resolveAclRecoveryConfig("preflight", environment());
-  return createAclRecoveryBaseline(config, state, new Date("2026-11-05T00:00:00.000Z"));
+  return createAclRecoveryBaseline(config, state, new Date("2026-11-05T00:00:00.000Z"), profile);
 }
 
 type RunOptions = {
@@ -412,6 +612,7 @@ type RunOptions = {
   fetch?: ReturnType<typeof neonFetch>;
   checksums?: readonly string[];
   loadBaseline?: () => Promise<unknown>;
+  profile?: AclRepairProfile;
 };
 
 async function run(options: RunOptions) {
@@ -419,15 +620,19 @@ async function run(options: RunOptions) {
   let saved: AclRecoveryBaseline | null = null;
   let confirmations = 0;
   const neon = options.fetch ?? neonFetch();
+  const profile = options.profile ?? RUNTIME_ACL_REPAIR;
   const promise = runAclRecovery({
+    ...(options.profile ? { profile: options.profile } : {}),
     mode: options.mode,
     environment:
       options.env ??
-      (options.mode === "apply" || options.mode === "rehearse" ? writeEnvironment() : environment()),
+      (options.mode === "apply" || options.mode === "rehearse"
+        ? writeEnvironment({ TRIALTAB_ACL_RECOVERY_CONFIRM: profile.confirmation })
+        : environment()),
     readSecrets: async () => ({ ownerPassword: PASSWORD, neonApiKey: API_KEY }),
     confirm: async () => {
       confirmations += 1;
-      return options.typed ?? aclRecoveryTypedPhrase(options.mode as "apply" | "rehearse");
+      return options.typed ?? aclRecoveryTypedPhrase(options.mode as "apply" | "rehearse", profile);
     },
     connect: options.database.connect,
     fetchImpl: neon.impl,
@@ -472,7 +677,10 @@ function assertFailure(
 
 function writeStatements(database: FakeDatabase) {
   return database.statements.filter(
-    (statement) => statement === ACL_RECOVERY_STATEMENTS.grant || statement === ACL_RECOVERY_STATEMENTS.revoke
+    (statement) =>
+      statement === ACL_RECOVERY_STATEMENTS.grant ||
+      statement === ACL_RECOVERY_STATEMENTS.revoke ||
+      statement === OWNER_ACL_REPAIR_STATEMENT
   );
 }
 
@@ -725,7 +933,7 @@ test("preflight is read-only, writes a baseline, and sends no write statement", 
   assert.equal(result.outcome, "PREFLIGHT_PASS");
   assert.equal(confirmations, 0);
   assert.deepEqual(writeStatements(database.shared), []);
-  assert.deepEqual(database.shared.events, ["begin", "commit-read-only"]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only"]);
   assert.equal(database.shared.statements[0], "SET TRANSACTION READ ONLY");
   assert.ok(saved);
   assert.deepEqual(saved.state, healthyState());
@@ -817,7 +1025,7 @@ test("apply runs GRANT then REVOKE in one transaction and commits the exact ACL"
   assert.equal(confirmations, 1);
   assert.deepEqual(writeStatements(database.shared), [ACL_RECOVERY_STATEMENTS.grant, ACL_RECOVERY_STATEMENTS.revoke]);
   // read-only preflight, write transaction, read-only post-commit verification
-  assert.deepEqual(database.shared.events, ["begin", "commit-read-only", "begin", "commit", "begin", "commit-read-only"]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only", "begin", "commit", "begin", "rollback-read-only"]);
   assert.deepEqual(database.shared.state, repairedState());
   assert.equal(database.connections.length, 2, "post-commit verification uses a new connection");
   assert.ok(lines.includes("acl-recovery: in_transaction_checks=PASS transaction=COMMITTED"));
@@ -832,7 +1040,7 @@ test("apply requires the exact typed phrase before opening the write transaction
     const { result } = await run({ mode: "apply", database, baseline: baselineFor(healthyState()), typed });
     assertFailure(result.error, "CONFIRMATION_REJECTED", "none", "typed-phrase");
     assert.deepEqual(writeStatements(database.shared), []);
-    assert.deepEqual(database.shared.events, ["begin", "commit-read-only"]);
+    assert.deepEqual(database.shared.events, ["begin", "rollback-read-only"]);
   }
 });
 
@@ -924,7 +1132,7 @@ test("a lost commit acknowledgement is reported as unknown, never as success or 
   const database = cluster(healthyState(), { failCommit: true });
   const { result } = await run({ mode: "apply", database, baseline: baselineFor(healthyState()) });
   assertFailure(result.error, "COMMIT_OUTCOME_UNKNOWN", "unknown", "connectivity");
-  assert.match(formatAclRecoveryFailure(result.error), /action=run-postflight-before-anything-else/u);
+  assert.match(formatAclRecoveryFailure(result.error), /action=read-only-investigation-required/u);
 });
 
 test("a realistic P2010 permission failure inside the transaction rolls back and is sanitized", async () => {
@@ -950,7 +1158,7 @@ test("rehearse runs every in-transaction check and then always rolls back", asyn
   assert.equal(result.error, null);
   assert.equal(result.outcome, "REHEARSAL_PASS");
   assert.deepEqual(writeStatements(database.shared), [ACL_RECOVERY_STATEMENTS.grant, ACL_RECOVERY_STATEMENTS.revoke]);
-  assert.deepEqual(database.shared.events, ["begin", "commit-read-only", "begin", "rollback", "begin", "commit-read-only"]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only", "begin", "rollback", "rollback-no-transaction", "begin", "rollback-read-only"]);
   assert.deepEqual(database.shared.state, healthyState());
   assert.ok(lines.includes("acl-recovery: plan outcome=ALWAYS ROLL BACK"));
 });
@@ -997,7 +1205,7 @@ test("postflight is read-only and sends no write statement", async () => {
   const database = cluster(repairedState());
   await run({ mode: "postflight", database, baseline: baselineFor(healthyState()) });
   assert.deepEqual(writeStatements(database.shared), []);
-  assert.deepEqual(database.shared.events, ["begin", "commit-read-only"]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only"]);
 });
 
 test("end to end: preflight, rehearse, apply, postflight", async () => {
@@ -1047,7 +1255,7 @@ test("failure diagnostics contain only allowlisted fields", () => {
   );
   assert.equal(
     formatAclRecoveryFailure(new Error(PASSWORD)),
-    "acl-recovery: FAIL stage=CONFIG_INVALID reason=unexpected-error writes=unknown action=run-postflight-before-anything-else\n"
+    "acl-recovery: FAIL stage=CONFIG_INVALID reason=unexpected-error writes=unknown action=read-only-investigation-required\n"
   );
 });
 
@@ -1483,10 +1691,14 @@ test("an unreadable baseline reports a stable sanitized reason before any networ
 // The real CLI entry point, with stdin not a TTY and no network: every case
 // below must fail before the hidden-secret prompt, so before any Neon or
 // PostgreSQL contact.
-function runCli(args: string[], extraEnvironment: Record<string, string> = {}) {
+function runCli(
+  args: string[],
+  extraEnvironment: Record<string, string> = {},
+  script = "scripts/postgresql/runtime-acl-recovery.ts"
+) {
   const result = spawnSync(
     process.execPath,
-    ["--import", "tsx", "scripts/postgresql/runtime-acl-recovery.ts", ...args],
+    ["--import", "tsx", script, ...args],
     {
       cwd: fileURLToPath(new URL("..", import.meta.url)),
       // Deliberately minimal: no inherited credentials or recovery variables.
@@ -1535,4 +1747,552 @@ test("CLI reports missing, malformed, and directory baselines as baseline.unread
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+// ---------------------------------------------------------------------------
+// Owner ACL repair profile (B.6.9 follow-up)
+// ---------------------------------------------------------------------------
+
+const OWNER_PRE_ACL_ENTRY = ["SELECT", "INSERT", "DELETE", "MAINTAIN"] as const;
+const OWNER_PRE_EFFECTIVE = ["SELECT", "INSERT", "UPDATE", "DELETE", "MAINTAIN"] as const;
+
+// Correct PostgreSQL semantics of the owner GRANT: the owner's own entry gains
+// UPDATE, TRUNCATE, REFERENCES, TRIGGER (grantor = owner, no grant option).
+function correctOwnerGrant(state: AclRecoveryState) {
+  const acl = state.relationAcls.find(({ relation }) => relation === TABLE)!;
+  acl.explicit_acl = true;
+  acl.acl = aclString([
+    ...new Set([
+      ...acl.acl.split(",").filter(Boolean),
+      ...aclEntries(OWNER, ["UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"]),
+    ]),
+  ]);
+  Object.assign(state.ownerMatrix.find(({ table_name }) => table_name === TABLE)!, {
+    update: true,
+    truncate: true,
+    references: true,
+    trigger: true,
+    any_column_update: true,
+    any_column_references: true,
+  });
+}
+
+// The observed state after the runtime repair: the owner ACL entry lacks
+// UPDATE/TRUNCATE/REFERENCES/TRIGGER, while UPDATE remains effective through
+// role membership.
+function ownerDegradedState() {
+  const state = repairedState();
+  state.relationAcls.find(({ relation }) => relation === TABLE)!.acl = aclString([
+    ...aclEntries(OWNER, OWNER_PRE_ACL_ENTRY),
+    ...aclEntries(RUNTIME, ["SELECT", "INSERT", "DELETE"]),
+  ]);
+  state.ownerMatrix = state.ownerMatrix.map((row) =>
+    row.table_name === TABLE ? matrixRow(TABLE, OWNER_PRE_EFFECTIVE) : row
+  );
+  return state;
+}
+
+function ownerBaseline(state = ownerDegradedState()) {
+  return baselineFor(state, OWNER_ACL_REPAIR);
+}
+
+test("owner repair issues exactly one constant GRANT to the owner and never touches the runtime role", () => {
+  assert.equal(
+    OWNER_ACL_REPAIR_STATEMENT,
+    'GRANT UPDATE, TRUNCATE, REFERENCES, TRIGGER ON TABLE "public"."TournamentRoleGrant" TO "neondb_owner"'
+  );
+  assert.deepEqual([...OWNER_ACL_REPAIR.statements], [OWNER_ACL_REPAIR_STATEMENT]);
+  assert.doesNotMatch(OWNER_ACL_REPAIR_STATEMENT, /trialtab_beta_runtime_01|REVOKE|WITH GRANT OPTION|ALL|PUBLIC|SELECT|INSERT|DELETE|MAINTAIN/u);
+  assert.equal(
+    OWNER_ACL_REPAIR_CONFIRMATION,
+    "OWNER-ACL-REPAIR:neondb_owner:TournamentRoleGrant@neondb@br-small-butterfly-b8p5kh9q"
+  );
+  assert.equal(aclRecoveryTypedPhrase("apply", OWNER_ACL_REPAIR), "APPLY OWNER-ACL br-small-butterfly-b8p5kh9q");
+  assert.equal(aclRecoveryTypedPhrase("rehearse", OWNER_ACL_REPAIR), "REHEARSE OWNER-ACL br-small-butterfly-b8p5kh9q");
+  // The runtime profile is unchanged.
+  assert.equal(aclRecoveryTypedPhrase("apply"), "APPLY ACL-ONLY br-small-butterfly-b8p5kh9q");
+  assert.notEqual(OWNER_ACL_REPAIR.baselineFormat, RUNTIME_ACL_REPAIR.baselineFormat);
+});
+
+test("owner and runtime confirmations are not interchangeable", () => {
+  assert.doesNotThrow(() =>
+    resolveAclRecoveryConfig("apply", writeEnvironment({ TRIALTAB_ACL_RECOVERY_CONFIRM: OWNER_ACL_REPAIR_CONFIRMATION }), OWNER_ACL_REPAIR)
+  );
+  assert.throws(() => resolveAclRecoveryConfig("apply", writeEnvironment(), OWNER_ACL_REPAIR), AclRecoveryError);
+  assert.throws(
+    () => resolveAclRecoveryConfig("apply", writeEnvironment({ TRIALTAB_ACL_RECOVERY_CONFIRM: OWNER_ACL_REPAIR_CONFIRMATION })),
+    AclRecoveryError
+  );
+  assert.throws(
+    () => resolveAclRecoveryConfig("preflight", writeEnvironment({ TRIALTAB_ACL_RECOVERY_CONFIRM: OWNER_ACL_REPAIR_CONFIRMATION }), OWNER_ACL_REPAIR),
+    AclRecoveryError
+  );
+});
+
+test("owner preflight accepts only the exact observed degraded state and writes nothing", async () => {
+  const database = cluster(ownerDegradedState());
+  const { result, saved, lines } = await run({ mode: "preflight", database, profile: OWNER_ACL_REPAIR });
+  assert.equal(result.error, null);
+  assert.equal(result.outcome, "PREFLIGHT_PASS");
+  assert.equal(saved!.format, "trialtab.owner-acl-recovery.baseline");
+  assert.deepEqual(writeStatements(database.shared), []);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only"]);
+  assert.ok(lines.includes("acl-recovery: runtime_TournamentRoleGrant=SELECT,INSERT,DELETE"));
+  assert.ok(lines.includes("acl-recovery: owner_TournamentRoleGrant=SELECT,INSERT,UPDATE,DELETE,MAINTAIN"));
+  assert.ok(lines.includes("acl-recovery: owner_TournamentRoleGrant_acl_entry=SELECT,INSERT,DELETE,MAINTAIN"));
+  assert.ok(
+    lines.includes(
+      "acl-recovery: WARNING owner_TournamentRoleGrant_acl=degraded missing=TRUNCATE,REFERENCES,TRIGGER (expected before the owner repair; this procedure restores it)"
+    )
+  );
+});
+
+test("owner preflight rejects every other pre-repair state", async () => {
+  const cases: Array<[string, () => AclRecoveryState]> = [
+    // runtime repair not done yet
+    ["runtime.TournamentRoleGrant.post-privileges", () => {
+      const s = healthyState({ ownerTargetPrivileges: OWNER_PRE_ACL_ENTRY });
+      return s;
+    }],
+    ["already-repaired", () => repairedState()],
+    // the "three privileges" premise: UPDATE already in the ACL entry
+    ["owner.TournamentRoleGrant.pre-acl-entry", () => {
+      const s = ownerDegradedState();
+      s.relationAcls.find((r) => r.relation === TABLE)!.acl = aclString([
+        ...aclEntries(OWNER, OWNER_PRE_EFFECTIVE),
+        ...aclEntries(RUNTIME, ["SELECT", "INSERT", "DELETE"]),
+      ]);
+      return s;
+    }],
+    ["owner.TournamentRoleGrant.pre-acl-entry", () => {
+      const s = ownerDegradedState();
+      const acl = s.relationAcls.find((r) => r.relation === TABLE)!;
+      acl.acl = acl.acl.replace(`${OWNER}|${OWNER}|SELECT|plain`, `${OWNER}|${OWNER}|SELECT|grantable`);
+      return s;
+    }],
+    ["owner.TournamentRoleGrant.pre-acl-entry", () => {
+      const s = ownerDegradedState();
+      const acl = s.relationAcls.find((r) => r.relation === TABLE)!;
+      acl.acl = aclString([...acl.acl.split(","), `PUBLIC|${OWNER}|SELECT|plain`]);
+      return s;
+    }],
+    ["owner.TournamentRoleGrant.pre-acl-not-explicit", () => {
+      const s = ownerDegradedState();
+      s.relationAcls.find((r) => r.relation === TABLE)!.explicit_acl = false;
+      return s;
+    }],
+    ["owner.TournamentRoleGrant.pre-effective", () => {
+      const s = ownerDegradedState();
+      s.ownerMatrix = s.ownerMatrix.map((row) => (row.table_name === TABLE ? matrixRow(TABLE, OWNER_PRE_ACL_ENTRY) : row));
+      return s;
+    }],
+    ["owner.matrix.Team", () => {
+      const s = ownerDegradedState();
+      s.ownerMatrix.find((r) => r.table_name === "Team")!.trigger = false;
+      return s;
+    }],
+    ["owner.acl.Score", () => {
+      const s = ownerDegradedState();
+      const acl = s.relationAcls.find((r) => r.relation === "Score")!;
+      acl.acl = aclString(acl.acl.split(",").filter((entry) => entry !== `${OWNER}|${OWNER}|TRUNCATE|plain`));
+      return s;
+    }],
+    ["runtime.contract", () => {
+      const s = ownerDegradedState();
+      s.runtimeAttributes.create_role = true;
+      return s;
+    }],
+  ];
+  for (const [reason, build] of cases) {
+    const database = cluster(build());
+    const { result, saved } = await run({ mode: "preflight", database, profile: OWNER_ACL_REPAIR });
+    assertFailure(result.error, "PREFLIGHT_STATE_MISMATCH", "none", reason);
+    assert.equal(saved, null);
+    assert.deepEqual(writeStatements(database.shared), []);
+  }
+});
+
+test("owner apply runs one GRANT atomically and changes only the owner entries on TournamentRoleGrant", async () => {
+  const baseline = ownerBaseline();
+  const database = cluster(ownerDegradedState());
+  const { result, lines } = await run({ mode: "apply", database, baseline, profile: OWNER_ACL_REPAIR });
+  assert.equal(result.error, null);
+  assert.equal(result.outcome, "APPLY_PASS");
+  assert.deepEqual(writeStatements(database.shared), [OWNER_ACL_REPAIR_STATEMENT]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only", "begin", "commit", "begin", "rollback-read-only"]);
+  assert.ok(lines.includes(`acl-recovery: plan statement_1=${OWNER_ACL_REPAIR_STATEMENT}`));
+  assert.ok(!lines.some((line) => line.startsWith("acl-recovery: plan statement_2=")));
+  const after = database.shared.state;
+  assert.deepEqual(after, repairedState(), "owner default restored, runtime exactly repaired");
+  assert.deepEqual(after.runtimeMatrix, baseline.state.runtimeMatrix, "runtime privileges unchanged");
+  assert.deepEqual(allDifferences(baseline.state, after), [
+    ".ownerMatrix.TournamentRoleGrant.any_column_references",
+    ".ownerMatrix.TournamentRoleGrant.references",
+    ".ownerMatrix.TournamentRoleGrant.trigger",
+    ".ownerMatrix.TournamentRoleGrant.truncate",
+    ".relationAcls.TournamentRoleGrant.acl",
+  ]);
+  const target = after.relationAcls.find(({ relation }) => relation === TABLE)!;
+  assert.equal(
+    target.acl,
+    aclString([...aclEntries(OWNER, PRIVILEGE_LETTERS), ...aclEntries(RUNTIME, ["SELECT", "INSERT", "DELETE"])])
+  );
+  const postflight = await run({ mode: "postflight", database, baseline, profile: OWNER_ACL_REPAIR });
+  assert.equal(postflight.result.outcome, "POSTFLIGHT_PASS");
+  assert.ok(postflight.lines.includes("acl-recovery: POSTFLIGHT PASS (owner ACL exact; all other state identical to baseline)"));
+  assert.ok(!postflight.lines.some((line) => line.includes("WARNING")));
+});
+
+test("owner rehearse always rolls back, even when every check passes", async () => {
+  const database = cluster(ownerDegradedState());
+  const { result, lines } = await run({ mode: "rehearse", database, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assert.equal(result.outcome, "REHEARSAL_PASS");
+  assert.deepEqual(writeStatements(database.shared), [OWNER_ACL_REPAIR_STATEMENT]);
+  assert.deepEqual(database.shared.events, ["begin", "rollback-read-only", "begin", "rollback", "rollback-no-transaction", "begin", "rollback-read-only"]);
+  assert.deepEqual(database.shared.state, ownerDegradedState());
+  assert.ok(lines.includes("acl-recovery: in_transaction_checks=PASS transaction=ROLLED BACK"));
+});
+
+test("owner apply rolls back before COMMIT on any unexpected effect", async () => {
+  const cases: Array<[string, (s: AclRecoveryState) => void]> = [
+    ["runtime.TournamentRoleGrant.post-privileges", (s) => { s.runtimeMatrix.find((r) => r.table_name === TABLE)!.update = true; }],
+    ["acl.TournamentRoleGrant.post-runtime-entry", (s) => {
+      const acl = s.relationAcls.find((r) => r.relation === TABLE)!;
+      acl.acl = aclString(acl.acl.split(",").filter((entry) => entry !== `${RUNTIME}|${OWNER}|DELETE|plain`));
+      s.runtimeMatrix.find((r) => r.table_name === TABLE)!.delete = true;
+    }],
+    ["owner.TournamentRoleGrant.post-acl-entry", (s) => {
+      const acl = s.relationAcls.find((r) => r.relation === TABLE)!;
+      acl.acl = acl.acl.replace(`${OWNER}|${OWNER}|TRIGGER|plain`, `${OWNER}|${OWNER}|TRIGGER|grantable`);
+    }],
+    ["owner.TournamentRoleGrant.post-effective", (s) => { s.ownerMatrix.find((r) => r.table_name === TABLE)!.trigger = false; }],
+    ["owner.TournamentRoleGrant.post-column-privileges", (s) => { s.ownerMatrix.find((r) => r.table_name === TABLE)!.any_column_references = false; }],
+    ["owner.matrix.Ballot", (s) => { s.ownerMatrix.find((r) => r.table_name === "Ballot")!.maintain = false; }],
+    ["unchanged.relationAcls.Team.acl", (s) => {
+      const acl = s.relationAcls.find((r) => r.relation === "Team")!;
+      acl.acl = aclString([...acl.acl.split(","), `PUBLIC|${OWNER}|SELECT|plain`]);
+    }],
+    ["unchanged.data.BallotRevision.fingerprint", (s) => { s.data.BallotRevision!.fingerprint = "changed"; }],
+    ["unchanged.otherAcls.length", (s) => { s.otherAcls.push({ scope: "column", object: "TournamentRoleGrant.role", acl: "{x=w/y}" }); }],
+    ["identity.marker", (s) => {
+      (s.identity as { identity_marker: string | null }).identity_marker = createPostgresqlDatabaseIdentityComment({ databaseName: "neondb", branchId: "br-sweet-bonus-b8zw7grz", dataPartition: "beta" });
+    }],
+    ["migrations.count", (s) => { s.migrations.push({ name: "0003_x", checksum: "a", finished: true, not_rolled_back: true, applied_steps: 1 }); }],
+  ];
+  for (const [reason, onOwnerGrant] of cases) {
+    const database = cluster(ownerDegradedState(), { onOwnerGrant });
+    const { result } = await run({ mode: "apply", database, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+    assertFailure(result.error, "ACL_VERIFICATION_FAILED", "not-committed", reason);
+    assert.equal(database.shared.events.at(-1), "rollback");
+    assert.ok(!database.shared.events.includes("commit"));
+    assert.deepEqual(database.shared.state, ownerDegradedState(), `${reason}: nothing committed`);
+  }
+});
+
+test("owner apply: a lost COMMIT acknowledgement is unknown, and a second apply is refused", async () => {
+  const lost = cluster(ownerDegradedState(), { failCommit: true });
+  const first = await run({ mode: "apply", database: lost, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(first.result.error, "COMMIT_OUTCOME_UNKNOWN", "unknown", "connectivity");
+  const database = cluster(ownerDegradedState());
+  const baseline = ownerBaseline();
+  assert.equal((await run({ mode: "apply", database, baseline, profile: OWNER_ACL_REPAIR })).result.outcome, "APPLY_PASS");
+  const second = await run({ mode: "apply", database, baseline, profile: OWNER_ACL_REPAIR });
+  assertFailure(second.result.error, "PREFLIGHT_STATE_MISMATCH", "none", "already-repaired");
+  assert.equal(writeStatements(database.shared).length, 1, "the GRANT ran exactly once");
+});
+
+test("baselines are bound to one repair profile", async () => {
+  const runtimeBaseline = baselineFor(healthyState());
+  const owner = await run({ mode: "apply", database: cluster(ownerDegradedState()), baseline: runtimeBaseline, profile: OWNER_ACL_REPAIR });
+  assertFailure(owner.result.error, "BASELINE_INVALID", "none", "baseline.format");
+  const runtime = await run({ mode: "postflight", database: cluster(ownerDegradedState()), baseline: ownerBaseline() });
+  assertFailure(runtime.result.error, "BASELINE_INVALID", "none", "baseline.format");
+  // An owner-format baseline whose state is not the owner pre-repair state.
+  const wrongState = await run({ mode: "apply", database: cluster(ownerDegradedState()), baseline: baselineFor(repairedState(), OWNER_ACL_REPAIR), profile: OWNER_ACL_REPAIR });
+  assertFailure(wrongState.result.error, "BASELINE_INVALID", "none", "baseline.already-repaired");
+});
+
+test("owner postflight fails unless the owner default is exactly restored", async () => {
+  const baseline = ownerBaseline();
+  const notRepaired = await run({ mode: "postflight", database: cluster(ownerDegradedState()), baseline, profile: OWNER_ACL_REPAIR });
+  assertFailure(notRepaired.result.error, "POSTFLIGHT_FAILED", "none", "owner.TournamentRoleGrant.post-acl-entry");
+  const runtimeDrift = repairedState();
+  runtimeDrift.runtimeMatrix.find((r) => r.table_name === TABLE)!.delete = false;
+  const drift = await run({ mode: "postflight", database: cluster(runtimeDrift), baseline, profile: OWNER_ACL_REPAIR });
+  assertFailure(drift.result.error, "POSTFLIGHT_FAILED", "none", "runtime.TournamentRoleGrant.post-privileges");
+});
+
+test("owner CLI entry point uses the owner profile and fails closed before any network call", async () => {
+  const script = "scripts/postgresql/owner-acl-recovery.ts";
+  const directory = await mkdtemp(join(tmpdir(), "owner-acl-cli-"));
+  try {
+    const fresh = join(directory, "owner-baseline.json");
+    const noTty = runCli(["preflight", "--baseline-out", fresh], {}, script);
+    assert.equal(noTty.output, "acl-recovery: FAIL stage=CONFIG_INVALID reason=secret-input-requires-tty writes=none\n");
+    const runtimeToken = runCli(["apply", "--baseline", fresh], { TRIALTAB_ACL_RECOVERY_CONFIRM: ACL_RECOVERY_CONFIRMATION }, script);
+    assert.equal(runtimeToken.output, "acl-recovery: FAIL stage=CONFIG_INVALID reason=env.TRIALTAB_ACL_RECOVERY_CONFIRM writes=none\n");
+    const missing = runCli(["rehearse", "--baseline", fresh], { TRIALTAB_ACL_RECOVERY_CONFIRM: OWNER_ACL_REPAIR_CONFIRMATION }, script);
+    assert.equal(missing.output, "acl-recovery: FAIL stage=BASELINE_INVALID reason=baseline.unreadable writes=none\n");
+    await writeFile(fresh, "evidence\n");
+    const existing = runCli(["preflight", "--baseline-out", fresh], {}, script);
+    assert.equal(existing.output, "acl-recovery: FAIL stage=CONFIG_INVALID reason=baseline-output-exists writes=none\n");
+    assert.equal(await readFile(fresh, "utf8"), "evidence\n");
+    // The runtime CLI rejects the owner confirmation.
+    const crossed = runCli(["apply", "--baseline", fresh], { TRIALTAB_ACL_RECOVERY_CONFIRM: OWNER_ACL_REPAIR_CONFIRMATION });
+    assert.equal(crossed.output, "acl-recovery: FAIL stage=CONFIG_INVALID reason=env.TRIALTAB_ACL_RECOVERY_CONFIRM writes=none\n");
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("owner change mask allows only the owner's TournamentRoleGrant entries and row to differ", () => {
+  const baseline = ownerDegradedState();
+  assert.doesNotThrow(() => assertOnlyOwnerTargetAclChanged(baseline, repairedState()));
+  const cases: Array<[string, (s: AclRecoveryState) => void]> = [
+    ["unchanged.relationAcls.TournamentRoleGrant.acl", (s) => {
+      const acl = s.relationAcls.find((r) => r.relation === TABLE)!;
+      acl.acl = acl.acl.replace(`${RUNTIME}|${OWNER}|SELECT|plain`, `${RUNTIME}|${OWNER}|SELECT|grantable`);
+    }],
+    ["unchanged.relationAcls.TournamentRoleGrant.explicit_acl", (s) => {
+      s.relationAcls.find((r) => r.relation === TABLE)!.explicit_acl = false;
+    }],
+    ["unchanged.ownerMatrix.Team.any_column_update", (s) => {
+      s.ownerMatrix.find((r) => r.table_name === "Team")!.any_column_update = false;
+    }],
+    ["unchanged.runtimeMatrix.TournamentRoleGrant.any_column_select", (s) => {
+      s.runtimeMatrix.find((r) => r.table_name === TABLE)!.any_column_select = false;
+    }],
+    ["unchanged.relationAcls.Score.acl", (s) => {
+      s.relationAcls.find((r) => r.relation === "Score")!.acl += `,${OWNER}|${OWNER}|SELECT|grantable`;
+    }],
+  ];
+  for (const [reason, mutate] of cases) {
+    const current = repairedState();
+    mutate(current);
+    assert.throws(
+      () => assertOnlyOwnerTargetAclChanged(baseline, current),
+      (error: unknown) => (error as { reason?: string }).reason === reason,
+      reason
+    );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Rehearsal rollback safety (independent review M1 and L1)
+// ---------------------------------------------------------------------------
+
+function explicitRollbacks(database: FakeDatabase) {
+  return database.statements.filter((statement) => statement === ACL_RECOVERY_REHEARSAL_ROLLBACK).length;
+}
+
+// Nothing was committed and nothing was retried.
+function assertNothingCommitted(database: ReturnType<typeof cluster>, expected: AclRecoveryState) {
+  assert.equal(database.shared.commits, 0, "no write transaction reached COMMIT");
+  assert.ok(!database.shared.events.includes("autocommit"), "no write ran outside a transaction");
+  assert.deepEqual(database.shared.state, expected);
+  assert.deepEqual(writeStatements(database.shared), [OWNER_ACL_REPAIR_STATEMENT], "the GRANT is never retried");
+  assert.ok(explicitRollbacks(database.shared) <= 1, "the rollback is never retried");
+  assert.ok(database.shared.clients.every((client) => client.destroyed), "every client is destroyed");
+}
+
+function failOnce(): (transaction: { transactionIdAssigned: boolean }) => boolean {
+  let failed = false;
+  return (transaction) => {
+    if (failed || !transaction.transactionIdAssigned) return false;
+    failed = true;
+    return true;
+  };
+}
+
+test("owner rehearse: acknowledged ROLLBACK, write client destroyed, then verified on a new connection", async () => {
+  const database = cluster(ownerDegradedState());
+  const { result, lines } = await run({ mode: "rehearse", database, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assert.equal(result.error, null);
+  assert.equal(result.outcome, "REHEARSAL_PASS");
+
+  // The explicit ROLLBACK follows the single GRANT on the write transaction.
+  const grantIndex = database.shared.statements.indexOf(OWNER_ACL_REPAIR_STATEMENT);
+  assert.ok(grantIndex >= 0 && database.shared.statements.indexOf(ACL_RECOVERY_REHEARSAL_ROLLBACK) > grantIndex);
+  assert.equal(explicitRollbacks(database.shared), 1);
+
+  // Old client, adapter, and pool are destroyed before the verification
+  // connection is opened; the verification uses a different client.
+  assert.deepEqual(database.shared.lifecycle, ["connect:1", "disconnect:1", "connect:2", "disconnect:2"]);
+  assert.equal(database.connections.length, 2);
+  assert.notEqual(database.shared.clients[0], database.shared.clients[1]);
+
+  // The verification transaction is read-only, checks for an assigned
+  // transaction ID before reading, and ends with ROLLBACK.
+  assert.deepEqual(database.shared.events.slice(-2), ["begin", "rollback-read-only"]);
+  assertNothingCommitted(database, ownerDegradedState());
+
+  // Owner and runtime ACLs on TournamentRoleGrant are exactly as before.
+  const before = ownerDegradedState();
+  const acl = (s: AclRecoveryState) => s.relationAcls.find((r) => r.relation === TABLE);
+  assert.deepEqual(acl(database.shared.state), acl(before));
+  assert.deepEqual(
+    database.shared.state.runtimeMatrix.find((r) => r.table_name === TABLE),
+    before.runtimeMatrix.find((r) => r.table_name === TABLE)
+  );
+  assert.deepEqual(
+    database.shared.state.ownerMatrix.find((r) => r.table_name === TABLE),
+    before.ownerMatrix.find((r) => r.table_name === TABLE)
+  );
+  assert.ok(lines.includes("acl-recovery: write_connection=CLOSED verification_connection=NEW"));
+  assert.ok(lines.includes("acl-recovery: REHEARSAL PASS (state identical to baseline after rollback)"));
+});
+
+test("runtime rehearse uses the same independent verification", async () => {
+  const database = cluster(healthyState());
+  const { result } = await run({ mode: "rehearse", database, baseline: baselineFor(healthyState()) });
+  assert.equal(result.outcome, "REHEARSAL_PASS");
+  assert.deepEqual(database.shared.lifecycle, ["connect:1", "disconnect:1", "connect:2", "disconnect:2"]);
+  assert.equal(database.shared.commits, 0);
+  assert.deepEqual(database.shared.state, healthyState());
+});
+
+test("rehearse: a failed ROLLBACK leaves the transaction open; it is reported unknown and discarded, never committed", async () => {
+  const database = cluster(ownerDegradedState(), { failExplicitRollback: true, failPrismaRollback: failOnce() });
+  const { result } = await run({ mode: "rehearse", database, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(result.error, "ROLLBACK_VERIFICATION_FAILED", "unknown", "rollback-unacknowledged");
+  assert.match(formatAclRecoveryFailure(result.error), /action=read-only-investigation-required/u);
+  assertRedacted(formatAclRecoveryFailure(result.error));
+  // Prisma's own ROLLBACK also failed and the session went back to the pool
+  // inside the transaction. The pool is destroyed, so the server aborts it.
+  assert.ok(database.shared.events.includes("rollback-failed"));
+  assert.equal(database.shared.events.at(-1), "aborted-on-disconnect");
+  assert.equal(database.connections.length, 1, "no verification is attempted on an unknown outcome");
+  assertNothingCommitted(database, ownerDegradedState());
+});
+
+test("rehearse: a connection lost before the ROLLBACK acknowledgement is unknown, never PASS", async () => {
+  const database = cluster(ownerDegradedState(), { loseConnectionOnExplicitRollback: true });
+  const { result, lines } = await run({ mode: "rehearse", database, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(result.error, "ROLLBACK_VERIFICATION_FAILED", "unknown", "rollback-unacknowledged");
+  assert.ok(database.shared.events.includes("aborted-on-connection-loss"));
+  assert.ok(database.shared.events.includes("rollback-failed-connection-lost"));
+  assert.ok(!lines.some((line) => line.includes("REHEARSAL PASS")));
+  assert.ok(!lines.some((line) => line.includes("transaction=ROLLED BACK")));
+  assert.equal(database.connections.length, 1);
+  assertNothingCommitted(database, ownerDegradedState());
+});
+
+test("rehearse: failure of the fresh verification connection is unknown and is not retried", async () => {
+  const connectFailure = cluster(ownerDegradedState(), {
+    failConnect: (attempt) =>
+      attempt === 2 ? Object.assign(new Error(RAW_SECRET_TEXT), { code: "ECONNREFUSED" }) : undefined,
+  });
+  const first = await run({ mode: "rehearse", database: connectFailure, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(first.result.error, "DATABASE_CONNECT_FAILED", "unknown", "connectivity");
+  assertRedacted(formatAclRecoveryFailure(first.result.error));
+  assert.deepEqual(connectFailure.shared.lifecycle, ["connect:1", "disconnect:1"], "old client destroyed first");
+  assert.equal(connectFailure.connections.length, 2);
+  assertNothingCommitted(connectFailure, ownerDegradedState());
+
+  // The new connection opens but its first query fails.
+  let serverQueries = 0;
+  const queryFailure = cluster(ownerDegradedState(), {
+    // connectVerified's probe runs outside a transaction; the 2nd is the new connection.
+    failQuery: (query, view) =>
+      query === ACL_RECOVERY_QUERIES.server && !view.inTransaction && ++serverQueries === 2
+        ? prismaRawQueryError({ kind: "SocketTimeout" }, "P1008")
+        : undefined,
+  });
+  const second = await run({ mode: "rehearse", database: queryFailure, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(second.result.error, "DATABASE_CONNECT_FAILED", "unknown", "timeout");
+  assert.equal(queryFailure.connections.length, 2);
+  assertNothingCommitted(queryFailure, ownerDegradedState());
+
+  // The verification read itself fails.
+  let readOnlyChecks = 0;
+  const readFailure = cluster(ownerDegradedState(), {
+    failQuery: (query) =>
+      query === ACL_RECOVERY_QUERIES.readOnlyCheck && ++readOnlyChecks === 2
+        ? prismaRawQueryError(postgresCause("57014"))
+        : undefined,
+  });
+  const third = await run({ mode: "rehearse", database: readFailure, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(third.result.error, "ROLLBACK_VERIFICATION_FAILED", "unknown", "timeout:sqlstate-57014");
+  assertNothingCommitted(readFailure, ownerDegradedState());
+});
+
+test("rehearse: an unexpected transaction error is a failure, never the rehearsal sentinel", async () => {
+  // A foreign error in place of the sentinel after every check passed.
+  const foreign = cluster(ownerDegradedState(), {
+    replaceCallbackError: prismaRawQueryError({ kind: "TransactionAlreadyClosed" }, "P2028"),
+  });
+  const replaced = await run({ mode: "rehearse", database: foreign, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assert.equal(replaced.result.outcome, null);
+  assertFailure(replaced.result.error, "ACL_TRANSACTION_FAILED", "not-committed");
+  assert.ok(!replaced.lines.some((line) => line.includes("REHEARSAL PASS")));
+  assert.equal(foreign.connections.length, 1, "no PASS verification after an unexpected error");
+  assertNothingCommitted(foreign, ownerDegradedState());
+
+  // A connection lost right after the GRANT, before any check.
+  const lost = cluster(ownerDegradedState(), {
+    onOwnerGrant: () => {
+      throw Object.assign(new Error(RAW_SECRET_TEXT), { code: "ECONNRESET" });
+    },
+  });
+  const dropped = await run({ mode: "rehearse", database: lost, baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assertFailure(dropped.result.error, "ACL_TRANSACTION_FAILED", "not-committed", "connectivity");
+  assert.equal(explicitRollbacks(lost.shared), 0);
+  assertNothingCommitted(lost, ownerDegradedState());
+});
+
+test("a pooled connection still inside an open write transaction is detected and rolled back, never committed", async () => {
+  // Reproduce the review scenario: Prisma's ROLLBACK fails, and the adapter
+  // returns the session to the pool with the GRANT still uncommitted.
+  const server = new FakeDatabase(ownerDegradedState(), { failPrismaRollback: failOnce() });
+  const client = server.connect();
+  const leaked = new Error("leave the transaction open");
+  await assert.rejects(
+    client.$transaction(async (transaction) => {
+      await transaction.$executeRawUnsafe(OWNER_ACL_REPAIR_STATEMENT);
+      throw leaked;
+    }),
+    (error: unknown) => error === leaked
+  );
+  assert.ok(server.events.includes("rollback-failed"));
+
+  // A read-only verification on that same pool sees the open transaction,
+  // refuses it before reading any state, and ends with ROLLBACK.
+  await assert.rejects(
+    readAclRecoveryStateReadOnly(client),
+    (error: unknown) => (error as { reason?: string }).reason === "read-only.transaction-id-assigned-before"
+  );
+  assert.deepEqual(server.events.slice(-2), ["begin-inside-open-transaction", "rollback"]);
+  assert.equal(server.commits, 0);
+  assert.deepEqual(server.state, ownerDegradedState(), "the leaked GRANT was discarded, not committed");
+  await client.$disconnect();
+});
+
+test("read-only verification always ends with ROLLBACK and checks the transaction ID before and after", async () => {
+  const server = new FakeDatabase(ownerDegradedState());
+  const client = server.connect();
+  const state = await readAclRecoveryStateReadOnly(client);
+  assert.deepEqual(state, ownerDegradedState());
+  assert.deepEqual(server.events, ["begin", "rollback-read-only"]);
+  assert.match(ACL_RECOVERY_QUERIES.transactionId, /pg_current_xact_id_if_assigned\(\) IS NULL/u);
+  assert.deepEqual(server.statements.slice(0, 1), ["SET TRANSACTION READ ONLY"]);
+  await client.$disconnect();
+});
+
+test("owner preflight and postflight print exactly the lines quoted in the runbook", async () => {
+  const preflight = await run({ mode: "preflight", database: cluster(ownerDegradedState()), profile: OWNER_ACL_REPAIR });
+  assert.equal(preflight.result.outcome, "PREFLIGHT_PASS");
+  for (const line of [
+    "acl-recovery: runtime_TournamentRoleGrant=SELECT,INSERT,DELETE",
+    "acl-recovery: owner_TournamentRoleGrant=SELECT,INSERT,UPDATE,DELETE,MAINTAIN",
+    "acl-recovery: owner_TournamentRoleGrant_acl_entry=SELECT,INSERT,DELETE,MAINTAIN",
+    "acl-recovery: WARNING owner_TournamentRoleGrant_acl=degraded missing=TRUNCATE,REFERENCES,TRIGGER (expected before the owner repair; this procedure restores it)",
+  ]) {
+    assert.ok(preflight.lines.includes(line), line);
+  }
+  const all = "SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN";
+  const postflight = await run({ mode: "postflight", database: cluster(repairedState()), baseline: ownerBaseline(), profile: OWNER_ACL_REPAIR });
+  assert.equal(postflight.result.outcome, "POSTFLIGHT_PASS");
+  assert.ok(postflight.lines.includes(`acl-recovery: owner_TournamentRoleGrant=${all}`));
+  assert.ok(postflight.lines.includes(`acl-recovery: owner_TournamentRoleGrant_acl_entry=${all}`));
+  assert.ok(!postflight.lines.some((line) => line.includes("WARNING")));
 });
