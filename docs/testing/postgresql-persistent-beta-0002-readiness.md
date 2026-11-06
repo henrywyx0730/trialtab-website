@@ -43,9 +43,11 @@ current build fails closed (503) until the runtime ACL step runs.
 | `.github/workflows/postgresql-migrate.yml` | **No.** It runs from the pushed ref. `origin/main` does not contain 0002 (`4e29a12` is not on `origin/main`). |
 | `scripts/postgresql/persistent-beta-readonly-audit.sql` | Yes. It is read-only and prints metadata only. |
 | `scripts/vercel-beta-verify.mjs` | Not for this procedure. It needs `vercel env run`, which is not used. Use the read-only `vercel api` GET checks below. |
+| `scripts/postgresql/persistent-beta-migration.ts` | Yes, once independently reviewed. This is the pinned migration and acceptance tool described in *Migration tool* below. |
+| `scripts/postgresql/persistent-beta-sql-verification.sql` | Disposable branch only. This is the read-only real-PostgreSQL check of the tool's new SQL (see *M4*). |
 
-**Blocker:** a dedicated, pinned `persistent-beta-migration` tool must be
-built and independently reviewed before migration day (see *Required tool*).
+**Blocker:** the migration tool must be independently reviewed before any
+Persistent Beta write.
 
 ## Read-only audit
 
@@ -205,7 +207,7 @@ improvise. Report the error and choose, with authorization, between `--no-comput
 `neon branches add-compute <id> --type read_only`, or a read-write compute that
 is only ever used through `default_transaction_read_only=on`.
 
-**Validation (read-only):**
+**Manual validation (read-only).** `checkpoint-verify` in *Migration tool* replaces these steps; they remain as an independent cross-check:
 
 1. Confirm through `neon branches get <checkpoint-id>` that `parent_id=br-sweet-bonus-b8zw7grz`, and that its only endpoint is `read_only` and belongs to the checkpoint ID.
 2. Run the audit against the checkpoint's endpoint host into `audit-checkpoint.txt`. Then run it again on Persistent Beta into `audit-persistent-beta-pre2.txt`.
@@ -231,50 +233,415 @@ been rehearsed on disposable branches. If Persistent Beta were restored with
 children, Neon requires `preserve_under_name` and moves the children
 (including the checkpoint) to the preserved branch.
 
-## Required tool (to build and review before migration day)
+## Migration tool
 
-`scripts/postgresql/persistent-beta-migration.ts`, reusing the reviewed
-recovery machinery:
+`scripts/postgresql/persistent-beta-migration.ts` is pinned to project
+`broad-water-07781056`, branch `br-sweet-bonus-b8zw7grz`
+(`persistent-beta-20261103`, parent `br-steep-violet-b83z6msb`),
+database `neondb`, owner `neondb_owner` and runtime role
+`trialtab_beta_runtime_01`. Environment variables can only confirm these values.
 
-- **Pinned target:** project, branch, parent, database, owner, runtime role, the expected marker, and both checksums. Everything else is refused.
-- **Neon API checks every run:** branch ID, parent and state, and the endpoint (ID, host, `read_write`, owned by the branch). A child carrying the inherited marker is refused.
-- **Hidden TTY input** for the owner password and the API key. Neither is ever taken from the environment or arguments.
-- **`preflight`** (read-only, ends in ROLLBACK): the full snapshot of every check in the audit above, plus 0 runtime sessions. Writes a 0600 baseline.
-- **`checkpoint-verify`** (read-only): verifies the checkpoint branch through the API and compares its snapshot with the baseline.
-- **`migrate`**: re-runs preflight on a fresh connection and requires the state to equal the baseline. A typed branch-scoped phrase follows. It runs `migrate-deploy.ts` exactly once, with the URL passed only in the child's environment, then verifies the history and checksums on a new connection. There is no retry. Any non-zero or lost outcome means `writes=unknown`, followed by read-only investigation.
-- **`acl-rehearse` / `acl-apply`**: the only statement is `GRANT SELECT, INSERT, DELETE ON TABLE "public"."TournamentRoleGrant" TO "trialtab_beta_runtime_01"`. There is no REVOKE and nothing touches `neondb_owner`. The pre-state must be owner-default ACL and no runtime privilege. Before COMMIT it requires:
-  - runtime exactly `SELECT,INSERT,DELETE` (no column `UPDATE`/`REFERENCES`);
-  - owner all eight privileges, in the ACL entry and effectively;
-  - every other ACL, membership, attribute, migration row, marker and fingerprint unchanged.
+It reuses these reviewed pieces from `runtime-acl-recovery.ts`:
 
-  Rehearse uses explicit ROLLBACK and then verifies on a new connection.
-- **`postflight`** (read-only, new process):
-  - catalog 24/54/1/31/17/38;
-  - history 0001 + 0002 with both checksums;
-  - backfill exactly one `legacy:<membershipId>:<role>` grant per membership, with the same role and `createdAt`, and no other grants;
-  - every pre-existing table's count and fingerprint equal to the baseline;
-  - runtime privileges exactly matching the repository contract on all 24 tables plus `_prisma_migrations`;
-  - owner all eight on all 24 tables.
+- the catalog, ACL, matrix, attribute and fingerprint queries;
+- the read-only reader (READ ONLY, no transaction ID before or after, always ROLLBACK);
+- error classification, hidden TTY input and baseline-path guards;
+- the write-transaction settings and the explicit-ROLLBACK rehearsal pattern.
 
-No synthetic fixtures; no marker change; no runtime-role change other than the one GRANT.
+Its own code covers the target guards, Neon checks, expected states and orchestration.
 
-## Migration-day order (each step separately authorized)
+### Modes
 
-1. Freeze writes. No testers are invited. The operator, who holds the only membership, does not use the app. Prefer closing Beta ingress if the deployed build is unknown.
-2. Run the deployment and traffic checks above. `preflight` must show 0 runtime sessions.
-3. Run `preflight` to capture the baseline.
-4. Create the checkpoint and run `checkpoint-verify` (must print `CHECKPOINT_IDENTICAL`).
-5. Run `migrate`. It re-verifies the database, owner and endpoint on a fresh connection.
-6. `migrate` runs 0002 once, through the guarded deploy.
-7. `migrate` verifies history and checksums.
-8. `postflight` (partial) verifies the backfill.
-9. Run `acl-rehearse`, then `acl-apply`.
-10. `acl-apply` verifies owner privileges are not degraded (inside the transaction).
-11. `acl-apply` verifies the runtime privilege contract (inside the transaction).
-12. Run full `postflight` to confirm catalog and data integrity.
-13. Optionally run `neon branches schema-diff` against `br-small-butterfly-b8p5kh9q` (read-only) as an extra check: only ACL and marker differences are expected. Repeat `postflight` from a new process.
-14. Reopen traffic only after acceptance. If the deployed build is older than `4e29a12`, deploy the reviewed grant-based build first, with separate authorization.
+Each mode runs as a separate process.
 
-On any `FAIL`, stop. On `writes=unknown`, investigate read-only only: run
-`postflight`, the audit SQL, and the `_prisma_migrations` 0002 row via section
-B. Never retry, reset, or re-run a write step blindly.
+| Mode | Database writes | What it proves |
+| --- | --- | --- |
+| `preflight` | none | The exact B.6.10a state. Writes a 0600 baseline with a sha256 digest. It does **not** claim a write freeze. |
+| `checkpoint-verify` | none | The operator-created checkpoint (see below) is a child of Persistent Beta, created after the baseline, with an endpoint it owns. Its data is identical to the baseline, and so is live Persistent Beta's. Writes a 0600 checkpoint record. |
+| `dry-run` | none | Every `migrate` precondition (below). It never prompts and never runs the migration. |
+| `migrate` | guarded `prisma migrate deploy` of 0002, once | Runs every `dry-run` check, asks for three typed confirmations, then runs **every check again on fresh connections** and only then starts the migration in its own process group. The migration child gets only allowlisted variables and its output is discarded. Verification then runs on a new connection: history, catalog 24/54/1/31/17/38, exactly one exact `legacy:<membershipId>:ADMIN` grant, and the new table with the owner default ACL and no runtime privilege. Every other table is identical to the baseline. |
+| `acl-rehearse` | the GRANT, always rolled back | The in-transaction checks, an acknowledged explicit ROLLBACK, and a new-connection check that nothing changed. |
+| `acl-apply` | `GRANT SELECT, INSERT, DELETE ON TABLE "public"."TournamentRoleGrant" TO "trialtab_beta_runtime_01"` | COMMIT only if the checks below pass, then re-verification on a new connection. |
+| `postflight` | none | The full final state, from a new process. Prints that reopening traffic and deploying are **not** authorized by the result. |
+| `validate` | none | Reports the phase: `PRE_MIGRATION`, `MIGRATION_FAILED_RECORDED`, `MIGRATED_ACL_PENDING`, `COMPLETE`, or `UNEXPECTED` with the first difference. It refuses to classify at all while any other `neondb_owner` session, advisory lock, prepared transaction or runtime session exists, so it never reports `PRE_MIGRATION` just because the migration wrapper exited. Use it after any `writes=unknown` or `writes=committed` failure. |
+
+**`dry-run` and `migrate` preconditions.** `migrate` checks these twice: before
+the confirmations, and again after them, immediately before starting Prisma.
+
+- the pinned target and the Neon branch (name, parent, `ready`, unchanged since the baseline);
+- the configured `read_write` direct endpoint;
+- the checkpoint:
+  - its record, its branch metadata and its endpoint, re-read through the API;
+  - a fresh read-only snapshot of its data, identical to the baseline;
+- the marker;
+- exactly 0001;
+- live state identical to the baseline, including the `Session` and `AuthenticationChallenge` fingerprints;
+- the same PostgreSQL major version as the baseline (17 or later; a minor update is accepted);
+- 0 runtime sessions, 0 other `neondb_owner` sessions, 0 prepared transactions and 0 advisory locks;
+- a baseline between 10 minutes and 12 hours old;
+- after the confirmations only, re-read last, immediately before Prisma starts: the pinned local files (see *Local file integrity*) still match.
+
+The tool's own connections carry a per-run `application_name`
+(`trialtab-pb-migration-<12 hex>`) and are reported as `own_tool_sessions`. They
+are never counted as unexpected owner sessions. The migration child's URL never
+carries that name, so Prisma's sessions always count.
+
+**After the migration:** the tool repeats a read-only snapshot up to 5 times,
+2 seconds apart, until no migration session, advisory lock, prepared
+transaction or runtime session remains. It then requires that quiet state and
+the exact migrated state. Otherwise it reports `writes=committed`. Nothing is
+written or retried.
+
+**`acl-rehearse` and `acl-apply` require inside the write transaction, before
+the GRANT is sent:** the migrated state, unchanged since the pre-prompt check,
+and still 0 runtime sessions, 0 other `neondb_owner` sessions, 0 prepared
+transactions and 0 advisory locks. A session that appeared while the prompt
+was open stops the run with `ACL_VERIFICATION_FAILED … writes=not-committed`
+and the GRANT is never sent.
+
+**`acl-apply` requires before COMMIT:**
+
+- the runtime role has exactly `SELECT,INSERT,DELETE` on the new table, with no column-level `UPDATE` or `REFERENCES`;
+- the new table's ACL is exactly the eight owner entries plus those three runtime entries;
+- the owner holds all eight privileges on all 24 tables;
+- everything else matches the migrated state.
+
+### Safeguards
+
+- **Target:** every identifier is pinned. The checkpoint can never be Persistent Beta, its parent, or a disposable branch.
+  - Every endpoint listed for Persistent Beta must belong to it. Exactly one of them must have the configured ID, and that one must have the configured host and be `read_write`. `-pooler` hosts are refused. Other endpoints on the branch are allowed but never used.
+  - The baseline is bound to that endpoint and host.
+- **Environment:** every run refuses `PG*`, `NODE_OPTIONS`, `NODE_TLS_REJECT_UNAUTHORIZED`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY`, proxy variables, `DATABASE_URL`, and the variables of the other PostgreSQL tools.
+- **Exact pre-state:** the catalog, migration history, and every relation ACL from the runtime contract.
+  - The owner has all eight privileges on every table.
+  - The runtime role's attributes and its single membership are pinned, and so are the database, schema and default ACLs.
+  - There is one ADMIN membership.
+  - There are no event triggers, RLS policies, RLS-enabled tables, publications, rules or user triggers.
+  - Extensions are limited to `plpgsql`. Any other extension stops the run for review.
+- **Write-free window:**
+  - The run stops if any table changes between baseline, checkpoint and the final pre-migration check, including a sign-in, or any change while the confirmation prompts were open.
+  - An aged baseline and zero runtime sessions, prepared transactions and advisory locks are required, but zero sessions is never treated as proof.
+  - The operator must also type `WRITE-FREE br-sweet-bonus-b8zw7grz`.
+- **PostgreSQL version:** comparisons accept a Neon minor update but stop on any major-version change. Every catalog, ACL and data check still applies in full.
+- **Consistent snapshots:** every read-only snapshot runs in `REPEATABLE READ, READ ONLY`. The server must confirm `transaction_isolation = repeatable read` before any state query. Every query in one snapshot therefore sees the same database state. Snapshots still check for an assigned transaction ID before and after, and always end with ROLLBACK.
+- **Local file integrity:** at the start of every run, and again after the confirmations (last, immediately before Prisma starts), the tool requires:
+  - exactly `0001_complete_foundation/migration.sql`, `0002_add_tournament_role_grants/migration.sql` and `migration_lock.toml` under `prisma/postgresql/migrations`, with no other entry;
+  - the pinned migration checksums;
+  - Prisma 7.8.0;
+  - **pinned, reviewed** sha256 digests (`PB_INTEGRITY_DIGESTS`) of:
+    - the migration runner (`migrate-deploy.ts`, `migration-target.ts`, `postgresql-database-identity.ts`), `prisma.migrate.config.ts`, `schema.prisma`, the migration lock and `tsconfig.json`, as committed;
+    - Prisma's `build/index.js`, `build/child.js`, `build/prisma_schema_build_bg.wasm`, `config.js` and `package.json`;
+    - `@prisma/config`'s `dist/index.js` (the config loader);
+    - `@prisma/engines`' `dist/index.js` (which selects the schema-engine binary) and `package.json`;
+    - the macOS arm64 schema engine (`schema-engine-darwin-arm64`).
+
+  Any other value stops the run before Prisma starts. That includes a checkout, pull, edit or reinstall while the prompts are open.
+
+  Not covered by digests: the transitive dependencies of the pinned Prisma packages (for example `c12`, `deepmerge-ts`, `effect`, `empathic`, `@prisma/engines-version`, `@prisma/debug`, `@prisma/get-platform`, `@prisma/fetch-engine`) and the rest of `node_modules`, the generated client (`app/generated/prisma-postgresql`), `@prisma/adapter-neon`, `@neondatabase/serverless`, `tsx` and Node itself. They rely on the `CONTROLLED-HOST` attestation (no other user or process can write to the checkout). A legitimate change to any pinned file makes the tool refuse until its digest is re-reviewed and updated.
+- **Prisma checkpoint telemetry (H1):** for every command, `migrate deploy` included, Prisma 7.8.0 forks `node_modules/prisma/build/child.js` detached into its own session, with the whole environment. It would hold the migration URL outside the supervised process group, and it contacts `checkpoint.prisma.io`. The migration child's environment sets `CHECKPOINT_DISABLE=1`, which Prisma checks before forking (`runCheckpointClientCheck`).
+  - A test with the real Prisma CLI and a local telemetry sink that holds its response open shows the escaped process without the variable (alive after the supervised group is gone, in a different process group from the leader), and none with it.
+  - This does not change the schema engine's `--datasource` argument (see *Credential exposure*).
+- **Operator host (darwin/arm64 only):** every mode refuses to start, with `LOCAL_MIGRATION_MISMATCH reason=platform`, unless Node reports `process.platform === "darwin"` and `process.arch === "arm64"`. This happens before any file, Neon or database read. On any other host, including x64 Node under Rosetta, Prisma would select a different, unpinned schema engine.
+- **Migration process lifecycle:**
+  - The migration runs as the leader of its own process group (`detached`, which is `setsid`). Ctrl-C in the operator's terminal therefore reaches only the tool.
+  - On its 10-minute timeout, or a SIGINT, SIGTERM or SIGHUP, the tool sends SIGTERM to the whole group. After 30 seconds it sends SIGKILL, and it waits for the group to disappear.
+  - A hard deadline (timeout + 30 s settle + 3 × 30 s grace) ends supervision even if the group leader's exit is never observed. The group is terminated, and the result is never a success.
+  - When processes survive or the deadline passes, the tool releases its handle on the leader after reporting, so it exits after printing `FAIL` instead of waiting on a process it could not stop. The survivor must then be handled through *Recovery after an unknown outcome*.
+  - It reports one of these reasons, each as `writes=unknown`:
+    - `migration-timeout`;
+    - `migration-interrupted-<signal>`;
+    - `migration-descendants-outlived-wrapper` (the wrapper exited but a child kept running for 30 seconds);
+    - `migration-processes-survived`;
+    - `migration-supervision-deadline-exceeded`.
+
+    The tool opens no further connection and retries nothing.
+  - **No `OUTCOME=` or `FAIL` line means the result is unknown.** Once the migration process has started, the CLI prints `FAIL stage=MIGRATION_OUTCOME_UNKNOWN … writes=unknown` in two cases: if it exits without a definitive line, or if it receives a signal outside the supervised window. If the tool itself is killed with SIGKILL, nothing can be printed. Treat that as `writes=unknown` too, and follow *Recovery after an unknown outcome*.
+- **Separate authorizations:**
+  - `TRIALTAB_PB_MIGRATION_CONFIRM` must be `MIGRATE-0002:neondb@br-sweet-bonus-b8zw7grz` for `migrate`, and `RUNTIME-GRANT:trialtab_beta_runtime_01:TournamentRoleGrant@neondb@br-sweet-bonus-b8zw7grz` for the ACL modes. Read-only modes refuse the variable.
+  - `migrate` asks for `WRITE-FREE br-sweet-bonus-b8zw7grz`, `CONTROLLED-HOST br-sweet-bonus-b8zw7grz` and `MIGRATE 0002 br-sweet-bonus-b8zw7grz`, in that order. The ACL modes ask for `REHEARSE RUNTIME-GRANT br-sweet-bonus-b8zw7grz` or `APPLY RUNTIME-GRANT br-sweet-bonus-b8zw7grz`.
+  - Checkpoint creation, reopening traffic, Vercel changes and deployment are outside the tool.
+- **No retry, no ambiguity hidden:**
+  - Any non-zero exit, signal, timeout, interrupt, spawn error or surviving process from the migration gives `writes=unknown`. Exit 0 followed by a failed verification gives `writes=committed`. Neither opens another connection or re-runs anything.
+  - A lost ACL COMMIT acknowledgement, or an unacknowledged rehearsal ROLLBACK, gives `writes=unknown`.
+  - Next step: run `validate` (see *Recovery after an unknown outcome*).
+- **Secrets:** the owner password and Neon API key come only from hidden TTY input.
+  - This tool hands the migration URL to its child only through the environment, never as an argument; a test confirms the child's argv has no password.
+  - Prisma itself then puts the URL into the schema engine's arguments (see *Credential exposure*).
+  - Failures print only `stage`, `reason` and `writes`.
+  - The tool never prints process arguments.
+  - Baselines and records are 0600, written exclusively, and refused inside the repository.
+
+### Credential exposure (residual risk)
+
+Prisma 7.8.0 starts the schema engine with `--datasource <JSON with url>`
+(`SchemaEngineCLI.internalInit` in `node_modules/prisma/build/index.js`). So
+**the `neondb_owner` connection URL, including its password, is in the schema
+engine's process arguments for the whole migration.** On macOS any local user
+can read process arguments with `ps`. On Linux the same is true unless `/proc`
+is mounted with `hidepid`.
+
+No supported alternative was found in the installed Prisma 7.8.0:
+
+- `migrate deploy` takes its datasource only from the config file.
+- The CLI always forwards that datasource to the engine with `--datasource`.
+
+Undocumented behaviour, such as libpq-style password variables, has not been
+verified for the Rust schema engine and is not relied on. This tool does not
+work around the exposure.
+
+Mitigations:
+
+- Run `migrate` only on a controlled, single-operator host with no other logged-in users or untrusted processes. The tool requires the typed attestation `CONTROLLED-HOST br-sweet-bonus-b8zw7grz`.
+- The tool never prints or saves process arguments or the URL.
+- The URL also sits in the environment of `migrate-deploy.ts` and Prisma. On macOS and Linux only the same user (or root) can read another process's environment. Prisma's detached checkpoint process, which would also have held it, is disabled (H1).
+- **Rotate the `neondb_owner` password after every run that started Prisma**, whatever its outcome (see *Credential rotation*). The runtime role's password is not exposed by this procedure.
+
+Residual risk: while the migration runs, any process on that host running as
+the operator's user, or as root, can read the owner password from the schema
+engine's arguments. Until rotation, so can anyone who later obtains those
+process listings.
+
+### Credential rotation (separately authorized; never performed by the tool)
+
+**When:** after **any** `migrate` run that printed `migration_process=STARTED`.
+The tool prints that line when the migration wrapper has actually been spawned
+(it has a process ID). From that point the wrapper holds the password and
+Prisma may have passed it to the schema engine as an argument. The tool cannot
+observe the wrapper starting Prisma, so the wrapper's start is the trigger. This
+applies whatever the result: `MIGRATE_PASS`, any `FAIL`, `writes=unknown`, an
+interruption, or no result line. Also rotate if the run printed
+`pre_spawn_checks=PASS` and then nothing definitive (the tool was killed), since
+the spawn may have happened without the line reaching the terminal.
+
+No rotation is needed when a run stopped before `migration_process=STARTED` with
+a `FAIL` line, for example a `LOCAL_MIGRATION_MISMATCH` from the final re-check
+or a failed spawn (`reason=migration-process-error` with no `STARTED` line):
+the password was never handed to a process. Rotate once the outcome
+is settled through `validate` and `postflight`, before any further use of the
+credential.
+
+**Neon role passwords are per branch.** Resetting `neondb_owner` on
+`br-sweet-bonus-b8zw7grz` does not change it on any other branch. A child branch
+created from an unprotected parent starts with the parent's role passwords. So
+the exposed password may also be valid on Persistent Beta's parent, on every
+branch created from Persistent Beta (including the checkpoint and the
+disposable acceptance branches), and on their descendants.
+
+1. **Inventory** (read-only; filtered, non-secret fields only):
+
+   ```bash
+   neon branches list --project-id broad-water-07781056 -o json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);for(const b of (j.branches??j))console.log(["id="+b.id,"name="+b.name,"parent="+(b.parent_id??"(root)"),"created="+b.created_at,"protected="+b.protected,"state="+b.current_state].join(" "))})'
+   ```
+
+   From that list, mark as **possibly sharing the exposed password**:
+   - `br-sweet-bonus-b8zw7grz` itself;
+   - its parent `br-steep-violet-b83z6msb`, because Persistent Beta may have copied the parent's password at creation;
+   - every branch whose parent chain reaches `br-sweet-bonus-b8zw7grz` and that was created before the rotation (the checkpoint, `br-small-butterfly-b8p5kh9q`, and any other);
+   - any other branch created from the parent before Persistent Beta's password was last changed.
+
+   Record each branch's ID, name, parent and `protected` flag outside the repository.
+2. **Verify each candidate independently.** Never reveal or print passwords. For each candidate, try a read-only login with the exposed password against that branch's own direct `read_write` endpoint (from `neon endpoints list`, filtered as in *Read-only audit*):
+
+   ```bash
+   psql "host=ep-REPLACE-CANDIDATE.REGION.aws.neon.tech dbname=neondb user=neondb_owner sslmode=require options='-c default_transaction_read_only=on'" -X -W -v ON_ERROR_STOP=1 -c 'SELECT 1'
+   ```
+
+   A successful login means that branch shares the credential. An authentication failure means it does not. Record only the result.
+3. **Decide per branch** (each decision separately authorized):
+   - rotate (Neon console: the branch, then *Roles*, then `neondb_owner`, then *Reset password*; the new password is shown once, so store it directly in the operator secret store and never in shell history, files or logs);
+   - delete the branch (disposable branches; never the checkpoint while a restore decision is open);
+   - or record an explicit acceptance with a reason.
+
+   Branch protection affects passwords only for children created later; it does not rotate existing ones.
+4. **After rotation:** repeat step 2 on every rotated branch. The old password must now fail, and the new one must work through the same read-only `SELECT 1`. Then update the operator secret store and any Vercel or GitHub secret that uses `neondb_owner` (the runtime URL uses `trialtab_beta_runtime_01` and is unaffected). Record the date and the branches covered.
+
+### Recovery after an unknown outcome
+
+1. Do not re-run `migrate`. Wait until the tool has returned; it waits for the migration process group to end.
+2. Confirm on the operator host that no `migrate-deploy.ts`, Prisma, Prisma checkpoint (`prisma/build/child.js`) or `schema-engine` process remains. The command prints only process IDs, never arguments, because the arguments can contain the password:
+
+   ```bash
+   ps -A -o pid=,command= | grep -E 'migrate-deploy|prisma/build/index.js|prisma/build/child.js|schema-engine' | grep -v grep | awk '{print "still running: pid " $1}' | grep . || echo "no migration process"
+   ```
+
+   If anything is still running, stop and report the PIDs. Do not kill them without separate authorization.
+3. Run `validate`. It must not report a phase while another `neondb_owner` session, advisory lock (Prisma Migrate's lock), prepared transaction or runtime session exists. If it stops with `other-owner-sessions-present` or `advisory-locks-present`, wait and run it again. Do not terminate database sessions without separate authorization.
+4. Report the phase and the first difference. Any repair (`prisma migrate resolve`, a logical revert, or restoring from the checkpoint) is a separate, reviewed decision.
+5. Rotate the owner credential as in *Credential rotation*.
+
+## Recovery checkpoint requirements
+
+1. **Freeze writes first.** Staging (`ad7577f`) must not be attached to Persistent Beta and no client may write. Run `preflight`.
+2. **Create the checkpoint** (separately authorized) after `preflight`, early enough that `migrate` still runs within 12 hours of `preflight`. It must be a child of `br-sweet-bonus-b8zw7grz`, named `persistent-beta-pre-0002-<UTC timestamp>`, with `--no-secrets`. Prefer a read-only compute; if Neon refuses that, see the note above.
+3. **Run `checkpoint-verify`** with the checkpoint's branch ID, endpoint ID and direct host. It must print `CHECKPOINT VERIFIED`.
+4. **Keep the checkpoint** until postflight passes and the restore decision is closed. Do not delete it as part of this procedure.
+
+If Persistent Beta is protected, its children get new role passwords and
+`checkpoint-verify` fails authentication. In that case stop and report; do not
+change passwords.
+
+## Operator runbook (each write step separately authorized)
+
+Use a new Terminal tab. `env | grep -cE '^PG'` must print `0`. Replace the
+endpoint values with the Neon CLI output from *Read-only audit*:
+
+```bash
+export TRIALTAB_PB_MIGRATION_PROJECT_ID=broad-water-07781056 TRIALTAB_PB_MIGRATION_BRANCH_ID=br-sweet-bonus-b8zw7grz TRIALTAB_PB_MIGRATION_PARENT_BRANCH_ID=br-steep-violet-b83z6msb TRIALTAB_PB_MIGRATION_DATABASE=neondb TRIALTAB_PB_MIGRATION_OWNER_ROLE=neondb_owner TRIALTAB_PB_MIGRATION_RUNTIME_ROLE=trialtab_beta_runtime_01 TRIALTAB_PB_MIGRATION_ENDPOINT_ID='ep-REPLACE' TRIALTAB_PB_MIGRATION_HOST='ep-REPLACE.REGION.aws.neon.tech'
+```
+
+Each command prompts for the `neondb_owner` password and the Neon API key with
+hidden input.
+
+1. Preflight (read-only):
+
+   ```bash
+   node --import tsx scripts/postgresql/persistent-beta-migration.ts preflight --baseline-out "$HOME/trialtab-b610/pb-baseline.json"
+   ```
+
+2. Create the checkpoint (separately authorized; see *Recovery checkpoint*), then verify it (read-only):
+
+   ```bash
+   TRIALTAB_PB_MIGRATION_CHECKPOINT_BRANCH_ID='br-REPLACE' TRIALTAB_PB_MIGRATION_CHECKPOINT_ENDPOINT_ID='ep-REPLACE-CHECKPOINT' TRIALTAB_PB_MIGRATION_CHECKPOINT_HOST='ep-REPLACE-CHECKPOINT.REGION.aws.neon.tech' node --import tsx scripts/postgresql/persistent-beta-migration.ts checkpoint-verify --baseline "$HOME/trialtab-b610/pb-baseline.json" --checkpoint-out "$HOME/trialtab-b610/pb-checkpoint.json"
+   ```
+
+3. Dry run (read-only), at least 10 minutes after preflight:
+
+   ```bash
+   node --import tsx scripts/postgresql/persistent-beta-migration.ts dry-run --baseline "$HOME/trialtab-b610/pb-baseline.json" --checkpoint "$HOME/trialtab-b610/pb-checkpoint.json"
+   ```
+
+4. Migrate (separately authorized, on a controlled single-operator host). Type `WRITE-FREE br-sweet-bonus-b8zw7grz`, `CONTROLLED-HOST br-sweet-bonus-b8zw7grz`, then `MIGRATE 0002 br-sweet-bonus-b8zw7grz`. The tool then re-checks everything and only then starts Prisma:
+
+   ```bash
+   TRIALTAB_PB_MIGRATION_CONFIRM='MIGRATE-0002:neondb@br-sweet-bonus-b8zw7grz' node --import tsx scripts/postgresql/persistent-beta-migration.ts migrate --baseline "$HOME/trialtab-b610/pb-baseline.json" --checkpoint "$HOME/trialtab-b610/pb-checkpoint.json"
+   ```
+
+5. Runtime ACL rehearsal, then apply (separately authorized). Type `REHEARSE RUNTIME-GRANT br-sweet-bonus-b8zw7grz`, then `APPLY RUNTIME-GRANT br-sweet-bonus-b8zw7grz`:
+
+   ```bash
+   TRIALTAB_PB_MIGRATION_CONFIRM='RUNTIME-GRANT:trialtab_beta_runtime_01:TournamentRoleGrant@neondb@br-sweet-bonus-b8zw7grz' node --import tsx scripts/postgresql/persistent-beta-migration.ts acl-rehearse --baseline "$HOME/trialtab-b610/pb-baseline.json"
+   ```
+
+   ```bash
+   TRIALTAB_PB_MIGRATION_CONFIRM='RUNTIME-GRANT:trialtab_beta_runtime_01:TournamentRoleGrant@neondb@br-sweet-bonus-b8zw7grz' node --import tsx scripts/postgresql/persistent-beta-migration.ts acl-apply --baseline "$HOME/trialtab-b610/pb-baseline.json"
+   ```
+
+6. Fresh postflight (read-only, new process):
+
+   ```bash
+   node --import tsx scripts/postgresql/persistent-beta-migration.ts postflight --baseline "$HOME/trialtab-b610/pb-baseline.json"
+   ```
+
+On any `FAIL`, stop. On `writes=unknown` or `writes=committed`, follow
+*Recovery after an unknown outcome*, then run only this and report:
+
+```bash
+node --import tsx scripts/postgresql/persistent-beta-migration.ts validate --baseline "$HOME/trialtab-b610/pb-baseline.json"
+```
+
+Never re-run `migrate` or `acl-apply` blindly, never `prisma migrate reset`,
+and never run `prisma migrate deploy` directly.
+
+| Step | PASS |
+| --- | --- |
+| preflight | `OUTCOME=PREFLIGHT_PASS` |
+| checkpoint-verify | `CHECKPOINT VERIFIED`, `OUTCOME=CHECKPOINT_VERIFIED` |
+| dry-run | `baseline=MATCH`, `OUTCOME=DRY_RUN_PASS` |
+| migrate | `before-confirmation checks=PASS`, `after-confirmation checks=PASS`, `local_files=PASS`, `pre_spawn_checks=PASS`, `migration_process=STARTED`, `OUTCOME=MIGRATE_PASS`, `role_grants=1`, `runtime_TournamentRoleGrant=(none)` |
+| acl-rehearse | `transaction=ROLLED BACK write_connection=CLOSED verification_connection=NEW`, `OUTCOME=ACL_REHEARSAL_PASS` |
+| acl-apply | `transaction=COMMITTED`, `OUTCOME=ACL_APPLY_PASS` |
+| postflight | `OUTCOME=POSTFLIGHT_PASS`, `runtime_TournamentRoleGrant=SELECT,INSERT,DELETE` |
+
+After postflight, each of these is a separate authorization:
+
+- rotating the `neondb_owner` password;
+- reopening traffic;
+- changing the Vercel pooled URL and expected-identity variables;
+- deploying a grants-only build.
+
+Staging still runs `ad7577f`, which reads `TournamentMembership.role`.
+
+## M4: real-PostgreSQL verification of the new SQL (disposable branch, separately authorized)
+
+The fake database in the tests matches queries by text, so the tool's new SQL
+has never executed on PostgreSQL. Persistent Beta runs V1, V2, V4, V5 and V6 at
+`preflight` (fail-safe), but V3 (the backfill facts) first runs there only
+after 0002 commits. Run all of them once, read-only, on the disposable branch,
+which already has 0002 and 4 grants:
+
+| | Query | Where it is used | Never run on PostgreSQL before |
+| --- | --- | --- | --- |
+| V1 | `PB_QUERIES.extras` | every snapshot | yes |
+| V2 | `PB_QUERIES.memberships` | every snapshot | yes |
+| V3 | `PB_QUERIES.roleGrants` | post-migration snapshots | yes |
+| V4 | `PB_QUERIES.activity` | every snapshot | yes |
+| V5 | `ACL_RECOVERY_QUERIES.otherAcls` with the owner role | every snapshot | the query has run, not with this parameter |
+| V6 | `ACL_RECOVERY_QUERIES.attributes` with the owner role | every snapshot | the query has run, not with this parameter |
+
+`scripts/postgresql/persistent-beta-sql-verification.sql` contains exactly these
+query texts with the parameters inlined; a test fails if they drift. It is one
+READ ONLY transaction, checks that no transaction ID is assigned, and ends with
+ROLLBACK.
+
+Commands, for later authorization only. They are read-only, they target
+`br-small-butterfly-b8p5kh9q`, and they need the disposable branch's direct
+`read_write` host:
+
+```bash
+neon endpoints list --project-id broad-water-07781056 -o json | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);for(const e of (j.endpoints??j)){if(e.branch_id==="br-small-butterfly-b8p5kh9q")console.log(["id="+e.id,"type="+e.type,"host="+e.host].join(" "))}})'
+```
+
+```bash
+psql "host=ep-REPLACE-DISPOSABLE.REGION.aws.neon.tech dbname=neondb user=neondb_owner sslmode=require options='-c default_transaction_read_only=on'" -X -W -v ON_ERROR_STOP=1 -f scripts/postgresql/persistent-beta-sql-verification.sql > "$HOME/trialtab-b610/pb-sql-verification-disposable.txt"
+```
+
+Expected on the disposable branch, from PostgreSQL 18.6 catalog semantics and
+the B.6.9 fixtures:
+
+- **V1:**
+  - Rows only of kind `extension`. Record the names, because they show whether `plpgsql` is the only extension Neon installs here.
+  - Any `event_trigger`, `policy`, `row_security`, `publication`, `rule` or `trigger` row is a finding to report, because Persistent Beta would then be refused.
+- **V2:** `ADMIN 2`, `JUDGE 1`, `PARTICIPANT 1` (the inherited ADMIN plus three synthetic fixtures).
+- **V3:** `grants=4 memberships=4 exact_legacy_grants=4 orphan_grants=0 memberships_without_grant=0 admin_grants=2 non_admin_grants=2 duplicate_grants=0`.
+  - The acceptance harness creates its synthetic memberships before running 0002, so all four should be exact legacy backfills.
+  - Record the actual values. If any differ, explain the difference before relying on V3, because the backfill history of the disposable branch is not independently recorded.
+- **V4:** integers.
+  - `other_owner_sessions=0` and `own_tool_sessions=0`: psql's own session is excluded by its PID, and no session uses the placeholder name `trialtab-pb-sql-verification`.
+  - `prepared_transactions=0`, `advisory_locks=0`.
+- **V5:**
+  - The same namespace, database and default rows as the runtime-role query.
+  - Two membership rows: `neon_superuser>neondb_owner` and `trialtab_beta_runtime_01>neondb_owner`.
+  - The disposable branch's own identity marker isn't part of this query.
+- **V6:** one row for `neondb_owner`, with `superuser=f` and `can_login=t`.
+- **Z:** `transaction_read_only=on`, `no_transaction_id=t`.
+
+Any SQL error stops the file inside the read-only transaction. Report the
+error; do not edit the file or the tool to get past it without review.
+
+## Independent review checklist
+
+- [ ] The pinned target and the forbidden checkpoint IDs are correct, and every Neon response field checked matches the API envelope.
+- [ ] Every pinned pre-state value matches the B.6.10a audit: catalog, ACL strings, other ACLs, runtime attributes, membership row, and the extension allowlist.
+- [ ] `expectedPbPostState` lets only `_prisma_migrations` and `TournamentRoleGrant` data differ, and pins catalog 24/54/1/31/17/38, the 0002 checksum, and the backfill facts.
+- [ ] The migration child environment satisfies `migration-target.ts` exactly. Output is discarded. There is one call, with no retry on any result.
+- [ ] Every ambiguous path reports `unknown` or `committed` and does nothing further.
+- [ ] The ACL step re-checks sessions, locks and prepared transactions inside the write transaction, before the GRANT.
+- [ ] The ACL step sends only the GRANT. The rehearsal ROLLBACK is acknowledged and never verified on the write pool. A lost COMMIT acknowledgement reports `unknown`.
+- [ ] Read-only modes never send a write: the shared reader ends in ROLLBACK and checks the transaction ID.
+- [ ] No secret reaches this tool's arguments, output, files or the repository. Prisma's schema-engine argument exposure is documented, attested (`CONTROLLED-HOST`), and followed by password rotation.
+- [ ] The write-free window cannot be satisfied by zero sessions alone.
+- [ ] `migrate` re-runs every precondition after the confirmations and before starting Prisma.
+- [ ] The migration runs in its own process group. Timeout, interrupt and leftover descendants terminate the whole group with escalation, and every such result is `unknown`.
+- [ ] `validate` refuses to classify while owner sessions, advisory locks, prepared transactions or runtime sessions remain.
+- [ ] The checkpoint's data is re-read in `dry-run` and twice in `migrate`.
+- [ ] A PostgreSQL minor update is tolerated, and a major change is refused.
+- [ ] The M4 SQL file equals the tool's query texts and is read-only.
+- [ ] The migration child's environment sets `CHECKPOINT_DISABLE=1`. The installed Prisma's checkpoint guard and fork site match the static test, and the real-CLI test shows no escaped process.
+- [ ] Local migration files and the pinned digests (runner, config, schema, lock, `tsconfig.json`, Prisma CLI and its wasm and config entry, `@prisma/config`, `@prisma/engines`, schema engine) are re-checked last, after the post-confirmation network checks. `local_files=PASS` is printed only after that re-check. The pins match the reviewed commit.
+- [ ] Every mode refuses any host other than darwin/arm64 before reading anything.
+- [ ] `migration_process=STARTED` is printed only for an actual spawn, and it is the password-rotation trigger.
+- [ ] Unexpected owner sessions are refused before writes, after the confirmations and after the migration, and the tool's tagged connections are excluded.
+- [ ] Snapshots are `REPEATABLE READ, READ ONLY`, and the server confirms the level.
+- [ ] Supervision has a hard deadline, and a run without `OUTCOME` or `FAIL` is unknown.
+- [ ] The credential rotation procedure covers every branch that may share the owner password.
+- [ ] The documented commands, flags, tokens and phrases match the code.

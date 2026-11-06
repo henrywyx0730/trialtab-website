@@ -187,8 +187,10 @@ export class AclRecoveryError extends Error {
   }
 }
 
-// Internal: a state assertion failure, converted to a stage by the caller.
-class AclRecoveryMismatch extends Error {
+// A state assertion failure, converted to a stage by the caller. Exported so
+// the Persistent Beta migration tool can recognize mismatches raised by the
+// shared readers.
+export class AclRecoveryMismatch extends Error {
   readonly reason: string;
   constructor(reason: string) {
     super("PostgreSQL runtime ACL recovery state mismatch.");
@@ -782,6 +784,10 @@ const TRANSACTION_OPTIONS = Object.freeze({ maxWait: 15_000, timeout: 120_000 })
 // Sent by rehearse, inside its write transaction, after every check passes.
 export const ACL_RECOVERY_REHEARSAL_ROLLBACK = "ROLLBACK";
 
+// Shared with scripts/postgresql/persistent-beta-migration.ts (read-only use).
+export const ACL_RECOVERY_WRITE_SETTINGS = WRITE_SETTINGS;
+export const ACL_RECOVERY_TRANSACTION_OPTIONS = TRANSACTION_OPTIONS;
+
 // ---------------------------------------------------------------------------
 // State model
 // ---------------------------------------------------------------------------
@@ -911,14 +917,27 @@ async function assertNoTransactionId(transaction: AclRecoveryQueryClient, when: 
 // assigned, so it cannot be running inside a leftover write transaction on a
 // reused pooled connection. If it were, the thrown error makes Prisma send
 // ROLLBACK, which discards that leftover transaction instead of committing it.
-export async function readAclRecoveryStateReadOnly(
-  database: AclRecoveryDatabase
-): Promise<AclRecoveryState> {
+//
+// `read` defaults to this tool's state reader; the Persistent Beta migration
+// tool passes its own reader and keeps every other guarantee unchanged.
+export async function readAclRecoveryStateReadOnly<T = AclRecoveryState>(
+  database: AclRecoveryDatabase,
+  read: (transaction: AclRecoveryQueryClient) => Promise<T> = readAclRecoveryState as unknown as (
+    transaction: AclRecoveryQueryClient
+  ) => Promise<T>,
+  // "repeatable-read" makes every query in the snapshot see one consistent
+  // database state. The default keeps this tool's reviewed behaviour.
+  options: Readonly<{ isolation?: "read-committed" | "repeatable-read" }> = {}
+): Promise<T> {
   const readOnlyRollback = new Error("read-only verification rollback");
-  let captured: AclRecoveryState | null = null;
+  let captured: T | null = null;
   try {
     await database.$transaction(async (transaction) => {
-      await transaction.$executeRawUnsafe("SET TRANSACTION READ ONLY");
+      await transaction.$executeRawUnsafe(
+        options.isolation === "repeatable-read"
+          ? "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+          : "SET TRANSACTION READ ONLY"
+      );
       await assertNoTransactionId(transaction, "before");
       const readOnly = single(
         await transaction.$queryRawUnsafe<Array<{ transaction_read_only: string }>>(
@@ -928,7 +947,7 @@ export async function readAclRecoveryStateReadOnly(
       );
       if (String(readOnly.transaction_read_only).toLowerCase() !== "on") mismatch("read-only");
       for (const statement of SESSION_SETTINGS) await transaction.$executeRawUnsafe(statement);
-      const state = await readAclRecoveryState(transaction);
+      const state = await read(transaction);
       await assertNoTransactionId(transaction, "after");
       captured = state;
       throw readOnlyRollback;
