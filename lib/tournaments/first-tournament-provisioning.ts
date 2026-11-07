@@ -34,7 +34,7 @@ function reject(code: FirstTournamentProvisioningErrorCode): never {
   throw new FirstTournamentProvisioningError(code);
 }
 
-function validInput(input: FirstTournamentInput) {
+export function validateFirstTournamentInput(input: FirstTournamentInput) {
   if (
     typeof input.name !== "string" ||
     !input.name ||
@@ -51,7 +51,7 @@ function validInput(input: FirstTournamentInput) {
   return Object.freeze({ ...input });
 }
 
-async function applicationRowCounts(transaction: Prisma.TransactionClient) {
+export async function applicationRowCounts(transaction: Prisma.TransactionClient) {
   return Promise.all([
     transaction.tournament.count(),
     transaction.user.count(),
@@ -87,7 +87,7 @@ async function requireEmptyApplicationDatabase(
   if (counts.some((count) => count !== 0)) reject("DATABASE_NOT_EMPTY");
 }
 
-async function acquirePostgresqlInitializationLock(
+export async function acquirePostgresqlInitializationLock(
   transaction: Prisma.TransactionClient
 ) {
   await transaction.$queryRawUnsafe(
@@ -95,7 +95,7 @@ async function acquirePostgresqlInitializationLock(
   );
 }
 
-function isConcurrentDatabaseError(error: unknown) {
+export function isConcurrentDatabaseError(error: unknown) {
   if (!error || typeof error !== "object") return false;
   const code = "code" in error ? String(error.code) : "";
   const message = error instanceof Error ? error.message : "";
@@ -135,7 +135,7 @@ export function createFirstTournamentProvisioningService(options: {
   backend: Backend;
 }) {
   async function preflight(input: FirstTournamentInput) {
-    const validated = validInput(input);
+    const validated = validateFirstTournamentInput(input);
     try {
       await options.database.$transaction(async (transaction) => {
         await requireEmptyApplicationDatabase(transaction);
@@ -148,7 +148,7 @@ export function createFirstTournamentProvisioningService(options: {
   }
 
   async function create(input: FirstTournamentInput) {
-    const validated = validInput(input);
+    const validated = validateFirstTournamentInput(input);
     try {
       return await options.database.$transaction(async (transaction) => {
         if (options.backend === "postgresql") {
