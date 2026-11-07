@@ -1086,3 +1086,364 @@ test("expired, claimed, and cross-tournament-corrupt identities are unavailable 
     assert.equal(await fixture.database.tournamentMembership.count(), 0);
     assert.equal(await fixture.database.session.count(), 0);
   }));
+
+// One-click Judge acceptance: the valid invitation credential is the proof of
+// control of the invited inbox, so no second email code is required.
+
+async function grantAdmin(fixture: Fixture, userId: string, tournamentId = "tournament-2") {
+  await fixture.database.tournamentMembership.create({
+    data: {
+      userId,
+      tournamentId,
+      role: "ADMIN",
+      roleGrants: { create: { role: "ADMIN" } },
+    },
+  });
+}
+
+async function acceptanceSnapshot(fixture: Fixture) {
+  return {
+    users: await fixture.database.user.count(),
+    emails: await fixture.database.userEmail.count(),
+    memberships: await fixture.database.tournamentMembership.count(),
+    grants: await fixture.database.tournamentRoleGrant.count(),
+    sessions: await fixture.database.session.count(),
+    claimed: (await fixture.database.tournamentIdentity.findUniqueOrThrow({
+      where: { id: "judge-identity" },
+    })).claimedByUserId,
+  };
+}
+
+async function credentialStatus(fixture: Fixture, credentialId: string) {
+  return (await fixture.database.activationCredential.findUniqueOrThrow({
+    where: { id: credentialId },
+  })).status;
+}
+
+async function expectClaimError(
+  operation: Promise<unknown>,
+  code: string
+) {
+  await assert.rejects(operation, (error: unknown) => {
+    assert.equal((error as { code?: string }).code, code);
+    return true;
+  });
+}
+
+test("Judge acceptance creates a verified account, JUDGE-only membership, and a session", () =>
+  withFixture(async (fixture) => {
+    const issued = await fixture.issue("judge-identity");
+    for (let index = 0; index < 3; index += 1) {
+      await fixture.claims.preview({ activationId: issued.activationId, now });
+    }
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+
+    const accepted = await fixture.claims.acceptJudgeInvitation({
+      activationId: issued.activationId,
+      presentedSession: null,
+      now,
+    });
+    assert.equal(accepted.kind, "ACTIVATED");
+    if (accepted.kind !== "ACTIVATED") return;
+    assert.deepEqual(accepted.claim, {
+      tournamentId: "tournament-1",
+      identityType: "JUDGE",
+    });
+
+    const email = await fixture.database.userEmail.findUniqueOrThrow({
+      where: { normalizedEmail: "judge-invite@example.test" },
+    });
+    assert.equal(email.userId, accepted.user.id);
+    assert.equal(email.verifiedAt.getTime(), now.getTime());
+    const memberships = await fixture.database.tournamentMembership.findMany({
+      where: { userId: accepted.user.id },
+      include: { roleGrants: true },
+    });
+    assert.equal(memberships.length, 1);
+    assert.equal(memberships[0].tournamentId, "tournament-1");
+    assert.deepEqual(memberships[0].roleGrants.map(({ role }) => role), ["JUDGE"]);
+    assert.equal(
+      (await fixture.database.tournamentIdentity.findUniqueOrThrow({
+        where: { id: "judge-identity" },
+      })).claimedByUserId,
+      accepted.user.id
+    );
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "CONSUMED");
+    const session = await fixture.database.session.findUniqueOrThrow({
+      where: { id: accepted.session.session.id },
+    });
+    assert.equal(session.userId, accepted.user.id);
+    assert.equal(await fixture.database.authenticationChallenge.count(), 0);
+  }));
+
+test("an existing account must sign in, then reuses the same account and rotates its session", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "existing-judge", "judge-invite@example.test");
+    const issued = await fixture.issue("judge-identity");
+    assert.deepEqual(
+      await fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: null,
+        now,
+      }),
+      { kind: "SIGN_IN_REQUIRED" }
+    );
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+
+    const signedIn = await fixture.sessions.createForUser({ userId: "existing-judge", now });
+    const accepted = await fixture.claims.acceptJudgeInvitation({
+      activationId: issued.activationId,
+      presentedSession: { id: signedIn.session.id, userId: "existing-judge" },
+      now,
+    });
+    assert.equal(accepted.kind, "ACTIVATED");
+    if (accepted.kind !== "ACTIVATED") return;
+    assert.equal(accepted.user.id, "existing-judge");
+    assert.equal(await fixture.database.user.count(), 1);
+    assert.equal(await fixture.database.userEmail.count(), 1);
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: signedIn.session.id },
+      })).revokeReason,
+      "SECURITY_ROTATION"
+    );
+    assert.equal(
+      await fixture.database.session.count({ where: { revokedAt: null } }),
+      1
+    );
+  }));
+
+test("an administrator-capable account must sign in first and nothing is consumed", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "admin-user", "judge-invite@example.test");
+    await grantAdmin(fixture, "admin-user");
+    const issued = await fixture.issue("judge-identity");
+    const before = await acceptanceSnapshot(fixture);
+    assert.deepEqual(
+      await fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: null,
+        now,
+      }),
+      { kind: "SIGN_IN_REQUIRED" }
+    );
+    assert.deepEqual(await acceptanceSnapshot(fixture), before);
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+
+    const signedIn = await fixture.sessions.createForUser({ userId: "admin-user", now });
+    const accepted = await fixture.claims.acceptJudgeInvitation({
+      activationId: issued.activationId,
+      presentedSession: { id: signedIn.session.id, userId: "admin-user" },
+      now,
+    });
+    assert.equal(accepted.kind, "ACTIVATED");
+    if (accepted.kind !== "ACTIVATED") return;
+    assert.equal(accepted.user.id, "admin-user");
+    assert.notEqual(accepted.session.session.id, signedIn.session.id);
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: signedIn.session.id },
+      })).revokeReason,
+      "SECURITY_ROTATION"
+    );
+    const grants = await fixture.database.tournamentRoleGrant.findMany({
+      where: { membership: { userId: "admin-user", tournamentId: "tournament-1" } },
+    });
+    assert.deepEqual(grants.map(({ role }) => role), ["JUDGE"]);
+  }));
+
+test("Judge acceptance never links to a different signed-in account", () =>
+  withFixture(async (fixture) => {
+    await createUser(fixture, "someone-else", "someone-else@example.test");
+    const other = await fixture.sessions.createForUser({ userId: "someone-else", now });
+    const issued = await fixture.issue("judge-identity");
+    const before = await acceptanceSnapshot(fixture);
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: { id: other.session.id, userId: "someone-else" },
+        now,
+      }),
+      "ACCOUNT_CONTEXT_CONFLICT"
+    );
+    assert.deepEqual(await acceptanceSnapshot(fixture), before);
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+
+    await createUser(fixture, "invited-owner", "judge-invite@example.test");
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: { id: other.session.id, userId: "someone-else" },
+        now,
+      }),
+      "ACCOUNT_CONTEXT_CONFLICT"
+    );
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({
+        where: { id: other.session.id },
+      })).revokedAt,
+      null
+    );
+  }));
+
+test("replayed, expired, revoked, and claimed invitations are refused with a specific reason", () =>
+  withFixture(async (fixture) => {
+    const issued = await fixture.issue("judge-identity");
+    const first = await fixture.claims.acceptJudgeInvitation({
+      activationId: issued.activationId,
+      presentedSession: null,
+      now,
+    });
+    assert.equal(first.kind, "ACTIVATED");
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: null,
+        now,
+      }),
+      "ACTIVATION_INVALID_OR_UNAVAILABLE"
+    );
+    assert.equal(
+      await fixture.claims.unavailableReason({ activationId: issued.activationId, now }),
+      "USED"
+    );
+    assert.equal(await fixture.database.user.count(), 1);
+    assert.equal(await fixture.database.session.count(), 1);
+    assert.equal(
+      await fixture.claims.unavailableReason({ activationId: "not-an-activation-id", now }),
+      "INVALID"
+    );
+  }));
+
+test("expired and revoked Judge invitations cannot be accepted", () =>
+  withFixture(async (fixture) => {
+    const expired = await fixture.issue("judge-identity");
+    const later = new Date(expiresAt.getTime() + 1);
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: expired.activationId,
+        presentedSession: null,
+        now: later,
+      }),
+      "ACTIVATION_INVALID_OR_UNAVAILABLE"
+    );
+    assert.equal(
+      await fixture.claims.unavailableReason({ activationId: expired.activationId, now: later }),
+      "EXPIRED"
+    );
+    await fixture.database.activationCredential.update({
+      where: { id: expired.credential.id },
+      data: {
+        status: "REVOKED",
+        revokedAt: now,
+        revocationReason: "test",
+        encryptedCiphertext: null,
+        encryptionIv: null,
+        authenticationTag: null,
+      },
+    });
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: expired.activationId,
+        presentedSession: null,
+        now,
+      }),
+      "ACTIVATION_INVALID_OR_UNAVAILABLE"
+    );
+    assert.equal(
+      await fixture.claims.unavailableReason({ activationId: expired.activationId, now }),
+      "REVOKED"
+    );
+    assert.equal(await fixture.database.user.count(), 0);
+    assert.equal(await fixture.database.tournamentMembership.count(), 0);
+  }));
+
+test("concurrent Judge acceptances create exactly one account and claim", () =>
+  withFixture(async (fixture) => {
+    const issued = await fixture.issue("judge-identity");
+    const outcomes = await Promise.allSettled([
+      fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: null,
+        now,
+      }),
+      fixture.claims.acceptJudgeInvitation({
+        activationId: issued.activationId,
+        presentedSession: null,
+        now,
+      }),
+    ]);
+    assert.equal(outcomes.filter(({ status }) => status === "fulfilled").length, 1);
+    assert.equal(await fixture.database.user.count(), 1);
+    assert.equal(await fixture.database.userEmail.count(), 1);
+    assert.equal(await fixture.database.tournamentMembership.count(), 1);
+    assert.equal(await fixture.database.session.count(), 1);
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "CONSUMED");
+  }));
+
+test("participant invitations and disabled accounts never use one-click acceptance", () =>
+  withFixture(async (fixture) => {
+    const participant = await fixture.issue("participant-identity");
+    assert.deepEqual(
+      await fixture.claims.acceptJudgeInvitation({
+        activationId: participant.activationId,
+        presentedSession: null,
+        now,
+      }),
+      { kind: "ACCOUNT_STEP_REQUIRED" }
+    );
+    assert.equal(await credentialStatus(fixture, participant.credential.id), "ACTIVE");
+    assert.equal(await fixture.database.user.count(), 0);
+
+    await createUser(fixture, "disabled-user", "judge-invite@example.test");
+    await fixture.database.user.update({
+      where: { id: "disabled-user" },
+      data: { status: "DISABLED", disabledAt: now },
+    });
+    const judge = await fixture.issue("judge-identity");
+    await expectClaimError(
+      fixture.claims.acceptJudgeInvitation({
+        activationId: judge.activationId,
+        presentedSession: null,
+        now,
+      }),
+      "CLAIM_CONFLICT"
+    );
+    assert.equal(await credentialStatus(fixture, judge.credential.id), "ACTIVE");
+    assert.equal(await fixture.database.session.count(), 0);
+  }));
+
+test("a forwarded Judge invitation cannot open a session for an existing account's other tournaments", () =>
+  withFixture(async (fixture) => {
+    // Existing account with Judge access to Tournament A (tournament-2).
+    await createUser(fixture, "existing-judge", "judge-invite@example.test");
+    await fixture.database.tournamentMembership.create({
+      data: {
+        userId: "existing-judge",
+        tournamentId: "tournament-2",
+        role: "JUDGE",
+        roleGrants: { create: { role: "JUDGE" } },
+      },
+    });
+    // A Judge invitation for Tournament B (tournament-1) to the same email,
+    // presented by a separate actor who holds only the link.
+    const issued = await fixture.issue("judge-identity");
+    const before = await acceptanceSnapshot(fixture);
+    const result = await fixture.claims.acceptJudgeInvitation({
+      activationId: issued.activationId,
+      presentedSession: null,
+      now,
+    });
+    assert.deepEqual(result, { kind: "SIGN_IN_REQUIRED" });
+    assert.deepEqual(await acceptanceSnapshot(fixture), before);
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(await credentialStatus(fixture, issued.credential.id), "ACTIVE");
+    assert.equal(
+      await fixture.database.tournamentMembership.count({
+        where: { userId: "existing-judge", tournamentId: "tournament-1" },
+      }),
+      0
+    );
+  }));

@@ -15,6 +15,7 @@ import type {
   createSessionInTransaction as createSessionInTransactionType,
   revokeSessionInTransaction as revokeSessionInTransactionType,
 } from "./session-lifecycle";
+import { computeActivationVerifier } from "./activation-credential";
 import { sessionInvalidReason } from "./session";
 import { normalizeAuthenticationEmail } from "./user-email";
 
@@ -571,10 +572,163 @@ export function createActivationClaimService(options: {
     }
   }
 
+  // One-click Judge acceptance. The invitation credential is a single-use,
+  // high-entropy secret delivered only to the Judge's contact email. Holding it
+  // may create a brand-new account whose only authority is this invitation, but
+  // it never opens a session for an account that already exists: sessions are
+  // not tournament-scoped, so such a session would reach every tournament,
+  // profile, and session operation of that account. Existing accounts must be
+  // signed in (normal email-code sign-in) as the invited email first.
+  // Authority comes only from the server-side identity and credential records.
+  // Activation still requires an explicit POST from the page (never a GET or a
+  // page-load request), so email link scanners cannot consume it.
+  async function acceptJudgeInvitation(input: {
+    activationId: string;
+    presentedSession: PresentedSession;
+    now?: Date;
+  }): Promise<
+    | {
+        kind: "ACTIVATED";
+        claim: { tournamentId: string; identityType: "JUDGE" | "PARTICIPANT" };
+        user: { id: string };
+        session: CreatedSession;
+      }
+    | { kind: "SIGN_IN_REQUIRED" }
+    | { kind: "ACCOUNT_STEP_REQUIRED" }
+  > {
+    const operationNow = input.now ?? new Date();
+    validNow(operationNow);
+    try {
+      return await database.$transaction(async (transaction) => {
+        const resolved = await resolveInTransaction(
+          transaction,
+          input.activationId,
+          operationNow
+        );
+        // Participant invitations keep the account flow; only Judge
+        // invitations, which always name a contact email, qualify.
+        if (resolved.identity.type !== "JUDGE") {
+          return { kind: "ACCOUNT_STEP_REQUIRED" as const };
+        }
+        const invitedEmail = await intendedInvitationEmail(transaction, resolved);
+        if (invitedEmail === null) abortClaim("CLAIM_CONFLICT");
+
+        const presented = input.presentedSession;
+        if (presented) {
+          await revalidatePresentedSession(transaction, presented, operationNow);
+        }
+
+        const ownedEmail = await transaction.userEmail.findUnique({
+          where: { normalizedEmail: invitedEmail },
+          include: { user: { select: { id: true, status: true } } },
+        });
+        let userId: string;
+        if (ownedEmail) {
+          if (ownedEmail.user.status !== "ACTIVE") abortClaim("CLAIM_CONFLICT");
+          if (presented && presented.userId !== ownedEmail.userId) {
+            abortClaim("ACCOUNT_CONTEXT_CONFLICT");
+          }
+          // The link alone never authenticates an existing account.
+          if (!presented) return { kind: "SIGN_IN_REQUIRED" as const };
+          userId = ownedEmail.userId;
+        } else {
+          // Never attach a new account's invitation to whoever is signed in.
+          if (presented) abortClaim("ACCOUNT_CONTEXT_CONFLICT");
+          const user = await transaction.user.create({
+            data: {
+              status: "ACTIVE",
+              createdAt: operationNow,
+              updatedAt: operationNow,
+            },
+            select: { id: true },
+          });
+          userId = user.id;
+          await transaction.userEmail.create({
+            data: {
+              userId,
+              displayEmail: invitedEmail,
+              normalizedEmail: invitedEmail,
+              verifiedAt: operationNow,
+              isPrimary: true,
+              createdAt: operationNow,
+              updatedAt: operationNow,
+            },
+          });
+        }
+
+        const claim = await applyIdentityClaim(transaction, {
+          userId,
+          resolved,
+          now: operationNow,
+        });
+        if (presented) {
+          await options.revokeSessionInTransaction(transaction, {
+            sessionId: presented.id,
+            reason: "SECURITY_ROTATION",
+            now: operationNow,
+          });
+        }
+        const session = await options.createSessionInTransaction(transaction, {
+          userId,
+          now: operationNow,
+        });
+        return {
+          kind: "ACTIVATED" as const,
+          claim,
+          user: { id: userId },
+          session,
+        };
+      });
+    } catch (error) {
+      if (error instanceof ActivationClaimChallengeAbort) {
+        claimError(error.claimCode);
+      }
+      return mapTransactionError(error);
+    }
+  }
+
+  // Explains an unavailable invitation to the holder of its secret. A value
+  // that matches no credential is reported only as INVALID.
+  async function unavailableReason(input: {
+    activationId: string;
+    now?: Date;
+  }): Promise<"EXPIRED" | "USED" | "REVOKED" | "INVALID"> {
+    const operationNow = input.now ?? new Date();
+    validNow(operationNow);
+    let verifier: Buffer;
+    try {
+      verifier = computeActivationVerifier(input.activationId);
+    } catch {
+      return "INVALID";
+    }
+    try {
+      const credential = await database.activationCredential.findUnique({
+        where: { verifier: Uint8Array.from(verifier) },
+        select: {
+          status: true,
+          expiresAt: true,
+          tournamentIdentity: { select: { claimedByUserId: true } },
+        },
+      });
+      if (!credential) return "INVALID";
+      if (credential.status === "CONSUMED") return "USED";
+      if (credential.status === "REVOKED") return "REVOKED";
+      if (credential.status === "EXPIRED" || credential.expiresAt <= operationNow) {
+        return "EXPIRED";
+      }
+      if (credential.tournamentIdentity.claimedByUserId) return "USED";
+      return "INVALID";
+    } catch {
+      claimError("STORE_FAILED");
+    }
+  }
+
   return {
     preview,
     prepareAccountEstablishment,
     completeAccountEstablishment,
     claimAuthenticated,
+    acceptJudgeInvitation,
+    unavailableReason,
   };
 }

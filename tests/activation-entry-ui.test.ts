@@ -25,6 +25,10 @@ type ActivationEntryClient = {
     activationId: string,
     fetchImplementation?: typeof fetch
   ): Promise<Record<string, unknown>>;
+  acceptJudgeInvitation(
+    activationId: string,
+    fetchImplementation?: typeof fetch
+  ): Promise<Record<string, unknown>>;
 };
 
 async function loadClient() {
@@ -293,4 +297,80 @@ test("activation page captures and removes the fragment while keeping secrets in
     source,
     /localStorage|sessionStorage|numtAccount|accessCode|\/api\/login|judgeId|identityId|redirectTo|console\.(log|error)|[?&]id=/
   );
+});
+
+test("preview reports why a held invitation is unavailable", async () => {
+  const client = await loadClient();
+  for (const reason of ["EXPIRED", "USED", "REVOKED"]) {
+    assert.deepEqual(
+      await client.previewActivationInvitation(
+        activationId,
+        queuedFetch(json({ available: false, reason })).implementation
+      ),
+      { kind: "INVALID_OR_UNAVAILABLE", reason }
+    );
+  }
+  assert.deepEqual(
+    await client.previewActivationInvitation(
+      activationId,
+      queuedFetch(json({ available: false, reason: "SOMETHING_ELSE" })).implementation
+    ),
+    { kind: "INVALID_OR_UNAVAILABLE" }
+  );
+});
+
+test("Judge acceptance posts only the Activation ID and maps every outcome", async () => {
+  const client = await loadClient();
+  const success = queuedFetch(
+    json({
+      ok: true,
+      claim: { tournamentId: "tournament-1", identityType: "JUDGE" },
+      csrfToken: "csrf-a",
+    })
+  );
+  assert.deepEqual(
+    await client.acceptJudgeInvitation(activationId, success.implementation),
+    { kind: "ACTIVATED", tournamentId: "tournament-1" }
+  );
+  assert.equal(success.calls.length, 1);
+  assert.equal(success.calls[0].input, "/api/activate/accept");
+  assert.equal(success.calls[0].init?.method, "POST");
+  assert.equal(success.calls[0].init?.credentials, "same-origin");
+  assert.equal(success.calls[0].init?.cache, "no-store");
+  assert.deepEqual(JSON.parse(String(success.calls[0].init?.body)), {
+    activationId,
+  });
+
+  const cases: Array<[Response | Error, Record<string, unknown>]> = [
+    [json({ error: "SIGN_IN_REQUIRED" }, 409), { kind: "SIGN_IN_REQUIRED" }],
+    [json({ error: "ACCOUNT_STEP_REQUIRED" }, 409), { kind: "ACCOUNT_STEP_REQUIRED" }],
+    [json({ error: "ACCOUNT_CONTEXT_CONFLICT" }, 409), { kind: "ACCOUNT_CONFLICT" }],
+    [json({ error: "CLAIM_CONFLICT" }, 409), { kind: "CLAIM_CONFLICT" }],
+    [json({ error: "ACTIVATION_INVALID_OR_UNAVAILABLE" }, 401), { kind: "INVALID_OR_UNAVAILABLE" }],
+    [json({ error: "RATE_LIMITED" }, 429), { kind: "RATE_LIMITED" }],
+    [json({ error: "SERVICE_UNAVAILABLE" }, 503), { kind: "UNAVAILABLE" }],
+    [json({ ok: true, claim: { tournamentId: "", identityType: "JUDGE" } }), { kind: "UNAVAILABLE" }],
+    [json({ ok: true, claim: { tournamentId: "t", identityType: "ADMIN" }, csrfToken: "x" }), { kind: "UNAVAILABLE" }],
+    [new Error("offline"), { kind: "UNAVAILABLE" }],
+  ];
+  for (const [response, expected] of cases) {
+    assert.deepEqual(
+      await client.acceptJudgeInvitation(activationId, queuedFetch(response).implementation),
+      expected
+    );
+  }
+});
+
+test("activation page never accepts on load; acceptance follows an explicit click", () => {
+  const source = readFileSync("app/activate/page.tsx", "utf8");
+  const effectStart = source.indexOf("useEffect(() => {");
+  const effectEnd = source.indexOf("}, [applyAuthenticationResult, loadPreview]);");
+  assert.ok(effectStart > 0 && effectEnd > effectStart);
+  const effect = source.slice(effectStart, effectEnd);
+  assert.doesNotMatch(effect, /acceptJudgeInvitation|claimActivationForAuthenticatedUser|completeAccountEstablishment/u);
+  assert.match(source, /onClick=\{\(\) =>\s*void acceptInvitation\(/u);
+  assert.match(source, /acceptInFlight\.current/u);
+  assert.match(source, /Accept and open Judge Portal/u);
+  assert.match(source, /\/judge\?tournamentId=/u);
+  assert.doesNotMatch(source, /Enter Activation ID|id="activation-id"/u);
 });

@@ -16,6 +16,7 @@ type Access =
   | "HEALTH_ONLY";
 
 const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> = {
+  "activate/accept": { POST: ["PUBLIC"] },
   "activate/account-establishment/challenges": { POST: ["PUBLIC"] },
   "activate/account-establishment/complete": { POST: ["PUBLIC"] },
   "activate/claim": { POST: ["AUTHENTICATED"] },

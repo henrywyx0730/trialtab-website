@@ -14,9 +14,11 @@ export type ActivationIdentityPreview = Readonly<{
   tournament: Readonly<{ id: string; name: string }>;
 }>;
 
+export type ActivationUnavailableReason = "EXPIRED" | "USED" | "REVOKED";
+
 export type ActivationPreviewResult =
   | Readonly<{ kind: "AVAILABLE"; identity: ActivationIdentityPreview }>
-  | Readonly<{ kind: "INVALID_OR_UNAVAILABLE" }>
+  | Readonly<{ kind: "INVALID_OR_UNAVAILABLE"; reason?: ActivationUnavailableReason }>
   | Readonly<{ kind: "RATE_LIMITED" }>
   | Readonly<{ kind: "UNAVAILABLE" }>;
 
@@ -109,7 +111,13 @@ export async function previewActivationInvitation(
     if (response.status === 429) return { kind: "RATE_LIMITED" };
     if (!response.ok) return { kind: "UNAVAILABLE" };
     const body = await readJsonObject(response);
-    if (body?.available === false) return { kind: "INVALID_OR_UNAVAILABLE" };
+    if (body?.available === false) {
+      return body.reason === "EXPIRED" ||
+        body.reason === "USED" ||
+        body.reason === "REVOKED"
+        ? { kind: "INVALID_OR_UNAVAILABLE", reason: body.reason }
+        : { kind: "INVALID_OR_UNAVAILABLE" };
+    }
     if (body?.available === true && isIdentityPreview(body.identity)) {
       return { kind: "AVAILABLE", identity: body.identity };
     }
@@ -217,6 +225,55 @@ export async function claimActivationForAuthenticatedUser(
       typeof body.csrfToken === "string"
     ) {
       return { kind: "CLAIMED" };
+    }
+    return { kind: "UNAVAILABLE" };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export type JudgeAcceptanceResult =
+  | Readonly<{ kind: "ACTIVATED"; tournamentId: string }>
+  | Readonly<{ kind: "SIGN_IN_REQUIRED" }>
+  | Readonly<{ kind: "ACCOUNT_STEP_REQUIRED" }>
+  | Readonly<{ kind: "ACCOUNT_CONFLICT" }>
+  | Readonly<{ kind: "CLAIM_CONFLICT" }>
+  | Readonly<{ kind: "INVALID_OR_UNAVAILABLE" }>
+  | Readonly<{ kind: "RATE_LIMITED" }>
+  | Readonly<{ kind: "UNAVAILABLE" }>;
+
+// Sent only from an explicit click on the invitation page. The server derives
+// the account and tournament authority from the invitation record alone.
+export async function acceptJudgeInvitation(
+  activationId: string,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<JudgeAcceptanceResult> {
+  try {
+    const response = await sameOriginJsonPost(
+      "/api/activate/accept",
+      { activationId },
+      fetchImplementation
+    );
+    const body = await readJsonObject(response);
+    const error = responseError(body);
+    if (response.status === 429) return { kind: "RATE_LIMITED" };
+    if (response.status === 401) return { kind: "INVALID_OR_UNAVAILABLE" };
+    if (response.status === 409) {
+      if (error === "SIGN_IN_REQUIRED") return { kind: "SIGN_IN_REQUIRED" };
+      if (error === "ACCOUNT_STEP_REQUIRED") return { kind: "ACCOUNT_STEP_REQUIRED" };
+      if (error === "ACCOUNT_CONTEXT_CONFLICT") return { kind: "ACCOUNT_CONFLICT" };
+      return { kind: "CLAIM_CONFLICT" };
+    }
+    if (
+      response.ok &&
+      body?.ok === true &&
+      isObject(body.claim) &&
+      typeof body.claim.tournamentId === "string" &&
+      body.claim.tournamentId.length > 0 &&
+      body.claim.identityType === "JUDGE" &&
+      typeof body.csrfToken === "string"
+    ) {
+      return { kind: "ACTIVATED", tournamentId: body.claim.tournamentId };
     }
     return { kind: "UNAVAILABLE" };
   } catch {

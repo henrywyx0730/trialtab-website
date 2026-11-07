@@ -44,6 +44,8 @@ export const AUTHENTICATION_RATE_LIMIT_POLICIES = {
   ACTIVATION_CLAIM_NETWORK: { limit: 30, windowMs: TEN_MINUTES_MS },
   ACTIVATION_CLAIM_CREDENTIAL: { limit: 10, windowMs: TEN_MINUTES_MS },
   ACTIVATION_CLAIM_USER: { limit: 10, windowMs: TEN_MINUTES_MS },
+  ACTIVATION_ACCEPT_NETWORK: { limit: 30, windowMs: TEN_MINUTES_MS },
+  ACTIVATION_ACCEPT_CREDENTIAL: { limit: 10, windowMs: TEN_MINUTES_MS },
 } as const satisfies Record<AuthenticationRateLimitScope, RateLimitPolicy>;
 
 const ATOMIC_RATE_LIMIT_SCRIPT = `

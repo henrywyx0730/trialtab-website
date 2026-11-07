@@ -228,6 +228,21 @@ export function createActivationHttpHandlers(dependencies: Dependencies) {
     };
   }
 
+  // Only the holder of a real invitation secret learns why it is unavailable;
+  // an unknown value stays indistinguishable from any other invalid input.
+  async function unavailablePreviewResponse(activationId: string, now: Date) {
+    let reason: Awaited<ReturnType<Claims["unavailableReason"]>>;
+    try {
+      reason = await dependencies.claims.unavailableReason({ activationId, now });
+    } catch {
+      return unavailableResponse();
+    }
+    return authenticationJsonResponse(
+      reason === "INVALID" ? { available: false } : { available: false, reason },
+      200
+    );
+  }
+
   async function preview(request: Request) {
     const now = operationNow();
     try {
@@ -255,18 +270,19 @@ export function createActivationHttpHandlers(dependencies: Dependencies) {
           activationId: body.activationId,
           now,
         });
-        return result.kind === "AVAILABLE"
-          ? authenticationJsonResponse(
-              { available: true, identity: result.identity },
-              200
-            )
-          : authenticationJsonResponse({ available: false }, 200);
+        if (result.kind === "AVAILABLE") {
+          return authenticationJsonResponse(
+            { available: true, identity: result.identity },
+            200
+          );
+        }
+        return unavailablePreviewResponse(body.activationId, now);
       } catch (error) {
         if (
           error instanceof ActivationClaimError &&
           error.code === "ACTIVATION_INVALID_OR_UNAVAILABLE"
         ) {
-          return authenticationJsonResponse({ available: false }, 200);
+          return unavailablePreviewResponse(body.activationId, now);
         }
         return unavailableResponse();
       }
@@ -473,10 +489,74 @@ export function createActivationHttpHandlers(dependencies: Dependencies) {
     }
   }
 
+  // One-click Judge acceptance from the invitation page. Same-origin,
+  // JSON-only POST with an exact body; an explicit click is required.
+  async function acceptInvitation(request: Request) {
+    const now = operationNow();
+    try {
+      const { configuration, body } = await guardedBody(
+        request,
+        ["activationId"],
+        { activationId: 128 }
+      );
+      const network = dependencies.trustedNetworkKey(request);
+      if (!network) return unavailableResponse();
+      const limited = await checkRateLimit(
+        dependencies.limiter,
+        [
+          authenticationRateLimitKey("ACTIVATION_ACCEPT_NETWORK", network),
+          authenticationRateLimitKey(
+            "ACTIVATION_ACCEPT_CREDENTIAL",
+            activationRateLimitValue(body.activationId)
+          ),
+        ],
+        now
+      );
+      const limitedResponse = rateLimitResponse(limited.kind);
+      if (limitedResponse) return limitedResponse;
+
+      let presentedSession: { id: string; userId: string } | null = null;
+      try {
+        const current = await dependencies.sessionRequests.resolveAuthenticatedRequest(
+          request,
+          now
+        );
+        presentedSession = { id: current.session.id, userId: current.user.id };
+      } catch (error) {
+        if (!isDeadSessionError(error)) return unavailableResponse();
+      }
+
+      let accepted;
+      try {
+        accepted = await dependencies.claims.acceptJudgeInvitation({
+          activationId: body.activationId,
+          presentedSession,
+          now,
+        });
+      } catch (error) {
+        if (error instanceof ActivationClaimError) return claimErrorResponse(error);
+        return unavailableResponse();
+      }
+      if (accepted.kind !== "ACTIVATED") {
+        return authenticationJsonResponse({ error: accepted.kind }, 409);
+      }
+      return setEstablishedSession(
+        dependencies,
+        accepted.session,
+        configuration,
+        now,
+        { ok: true, claim: accepted.claim }
+      );
+    } catch (error) {
+      return httpErrorResponse(error) ?? unavailableResponse();
+    }
+  }
+
   return {
     preview,
     requestAccountEstablishmentChallenge,
     completeAccountEstablishment,
     claimAuthenticated,
+    acceptInvitation,
   };
 }

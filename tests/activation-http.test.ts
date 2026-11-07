@@ -596,9 +596,10 @@ test("a post-commit cookie failure revokes the newly created session", () =>
     );
   }));
 
-test("activation routes are four POST-only Node route shims", () => {
+test("activation routes are five POST-only Node route shims", () => {
   const routes = [
     "app/api/activate/preview/route.ts",
+    "app/api/activate/accept/route.ts",
     "app/api/activate/account-establishment/challenges/route.ts",
     "app/api/activate/account-establishment/complete/route.ts",
     "app/api/activate/claim/route.ts",
@@ -610,3 +611,205 @@ test("activation routes are four POST-only Node route shims", () => {
     assert.doesNotMatch(source, /export const (GET|PUT|PATCH|DELETE) =/);
   }
 });
+
+test("Judge acceptance is a same-origin POST that activates, sets a session, and sends no email", () =>
+  withFixture(async (fixture) => {
+    const crossOrigin = await fixture.handlers.acceptInvitation(
+      post(
+        "/api/activate/accept",
+        { activationId: fixture.issued.activationId },
+        { origin: "https://attacker.example" }
+      )
+    );
+    assert.equal(crossOrigin.status, 403);
+    const crossSite = await fixture.handlers.acceptInvitation(
+      post(
+        "/api/activate/accept",
+        { activationId: fixture.issued.activationId },
+        { "sec-fetch-site": "cross-site" }
+      )
+    );
+    assert.equal(crossSite.status, 403);
+    const injected = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", {
+        activationId: fixture.issued.activationId,
+        email: "attacker@example.test",
+      })
+    );
+    assert.equal(injected.status, 400);
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: fixture.issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+
+    const accepted = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(accepted.status, 200);
+    const body = await json(accepted);
+    assert.deepEqual(Object.keys(body).sort(), ["claim", "csrfToken", "ok"]);
+    assert.deepEqual(body.claim, {
+      tournamentId: "tournament-1",
+      identityType: "JUDGE",
+    });
+    assert.equal(accepted.headers.get("cache-control"), "private, no-store");
+    assert.equal(fixture.cookieWrites.length, 1);
+    assert.equal(fixture.messages.length, 0);
+    assert.equal(fixture.deferred.length, 0);
+    assert.deepEqual(
+      fixture.rateKeys.at(-1)?.map((key) => key.split(":")[0]),
+      ["activation_accept_network", "activation_accept_credential"]
+    );
+    assert.doesNotMatch(
+      JSON.stringify(fixture.rateKeys),
+      new RegExp(fixture.issued.activationId)
+    );
+
+    const replay = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(replay.status, 401);
+    assert.equal(fixture.cookieWrites.length, 1);
+    const preview = await fixture.handlers.preview(
+      post("/api/activate/preview", { activationId: fixture.issued.activationId })
+    );
+    assert.deepEqual(await json(preview), { available: false, reason: "USED" });
+  }));
+
+test("Judge acceptance refuses a different signed-in account and asks administrators to sign in", () =>
+  withFixture(async (fixture) => {
+    await fixture.database.user.create({ data: { id: "other-user" } });
+    await fixture.database.userEmail.create({
+      data: {
+        id: "other-user-email",
+        userId: "other-user",
+        displayEmail: "other@example.test",
+        normalizedEmail: "other@example.test",
+        verifiedAt: now,
+        isPrimary: true,
+      },
+    });
+    const other = await fixture.sessions.createForUser({ userId: "other-user", now });
+    const conflict = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId }, {
+        cookie: `${configuration.cookieName}=${other.token}`,
+      })
+    );
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await json(conflict), { error: "ACCOUNT_CONTEXT_CONFLICT" });
+    assert.equal(fixture.cookieWrites.length, 0);
+
+    await fixture.database.user.create({ data: { id: "admin-user" } });
+    await fixture.database.userEmail.create({
+      data: {
+        id: "admin-user-email",
+        userId: "admin-user",
+        displayEmail: "invite@example.test",
+        normalizedEmail: "invite@example.test",
+        verifiedAt: now,
+        isPrimary: true,
+      },
+    });
+    await fixture.database.tournamentMembership.create({
+      data: {
+        userId: "admin-user",
+        tournamentId: "tournament-1",
+        role: "ADMIN",
+        roleGrants: { create: { role: "ADMIN" } },
+      },
+    });
+    const signIn = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(signIn.status, 409);
+    assert.deepEqual(await json(signIn), { error: "SIGN_IN_REQUIRED" });
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: fixture.issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+  }));
+
+test("Judge acceptance fails closed when rate limited or unavailable", () =>
+  withFixture(async (fixture) => {
+    fixture.setRate({ kind: "DENIED" });
+    const denied = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(denied.status, 429);
+    fixture.setRate({ kind: "UNAVAILABLE" });
+    const unavailable = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(unavailable.status, 503);
+    assert.equal(await fixture.database.user.count(), 0);
+    assert.equal(
+      (await fixture.database.activationCredential.findUniqueOrThrow({
+        where: { id: fixture.issued.credential.id },
+      })).status,
+      "ACTIVE"
+    );
+  }));
+
+test("a link-only request never receives a session for an existing account", () =>
+  withFixture(async (fixture) => {
+    await fixture.database.tournament.create({
+      data: { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" },
+    });
+    await fixture.database.user.create({ data: { id: "existing-judge" } });
+    await fixture.database.userEmail.create({
+      data: {
+        id: "existing-judge-email",
+        userId: "existing-judge",
+        displayEmail: "invite@example.test",
+        normalizedEmail: "invite@example.test",
+        verifiedAt: now,
+        isPrimary: true,
+      },
+    });
+    await fixture.database.tournamentMembership.create({
+      data: {
+        userId: "existing-judge",
+        tournamentId: "tournament-a",
+        role: "JUDGE",
+        roleGrants: { create: { role: "JUDGE" } },
+      },
+    });
+
+    const forwarded = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId })
+    );
+    assert.equal(forwarded.status, 409);
+    assert.deepEqual(await json(forwarded), { error: "SIGN_IN_REQUIRED" });
+    assert.equal(forwarded.headers.get("set-cookie"), null);
+    assert.equal(fixture.cookieWrites.length, 0);
+    assert.equal(await fixture.database.session.count(), 0);
+    assert.equal(
+      await fixture.database.tournamentMembership.count({
+        where: { userId: "existing-judge", tournamentId: "tournament-1" },
+      }),
+      0
+    );
+
+    // The real owner signs in normally, then accepts on that account.
+    const owner = await fixture.sessions.createForUser({ userId: "existing-judge", now });
+    const accepted = await fixture.handlers.acceptInvitation(
+      post("/api/activate/accept", { activationId: fixture.issued.activationId }, {
+        cookie: `${configuration.cookieName}=${owner.token}`,
+      })
+    );
+    assert.equal(accepted.status, 200);
+    assert.equal(fixture.cookieWrites.length, 1);
+    const rotated = await fixture.database.session.findUniqueOrThrow({
+      where: { id: fixture.cookieWrites[0].sessionId },
+    });
+    assert.equal(rotated.userId, "existing-judge");
+    assert.equal(
+      (await fixture.database.session.findUniqueOrThrow({ where: { id: owner.session.id } }))
+        .revokeReason,
+      "SECURITY_ROTATION"
+    );
+  }));

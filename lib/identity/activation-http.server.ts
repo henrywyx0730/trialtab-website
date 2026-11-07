@@ -57,3 +57,4 @@ export const handleAccountEstablishmentChallengeRequest =
 export const handleAccountEstablishmentCompletion =
   handlers.completeAccountEstablishment;
 export const handleAuthenticatedActivationClaim = handlers.claimAuthenticated;
+export const handleJudgeInvitationAcceptance = handlers.acceptInvitation;

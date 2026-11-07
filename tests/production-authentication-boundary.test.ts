@@ -87,6 +87,8 @@ function trustedRequest(
 
 test("production policy covers every established authentication scope", () => {
   assert.deepEqual(Object.keys(AUTHENTICATION_RATE_LIMIT_POLICIES).sort(), [
+    "ACTIVATION_ACCEPT_CREDENTIAL",
+    "ACTIVATION_ACCEPT_NETWORK",
     "ACTIVATION_CLAIM_CREDENTIAL",
     "ACTIVATION_CLAIM_NETWORK",
     "ACTIVATION_CLAIM_USER",

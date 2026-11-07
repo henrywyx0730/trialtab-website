@@ -204,3 +204,19 @@ test("Resend mapping uses one idempotent request and bounded provider results", 
   });
   assert.doesNotMatch(JSON.stringify(thrownFailure), new RegExp(activationId));
 });
+
+test("invitation email has one Accept invitation action and no separate Activation ID", () => {
+  const message = renderActivationInvitation({
+    applicationOrigin: "https://tab.numt.example",
+    activationId,
+    expiresAt: new Date("2026-09-15T12:00:00.000Z"),
+    identity: { type: "JUDGE", tournamentName: "NUMT Summer", personName: "Judge Person" },
+  });
+  assert.equal(message.html.match(/<a\s/gu)?.length, 1);
+  assert.match(message.html, />Accept invitation<\/a>/u);
+  assert.match(message.text, /^Accept invitation: https:\/\/tab\.numt\.example\/activate#id=/mu);
+  assert.doesNotMatch(message.text, /Activation ID/u);
+  assert.doesNotMatch(message.html, /Activation ID/u);
+  assert.match(message.text, /works once/u);
+  assert.doesNotMatch(message.text, /UTC UTC/u);
+});

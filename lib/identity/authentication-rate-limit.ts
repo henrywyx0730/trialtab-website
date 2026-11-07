@@ -21,7 +21,9 @@ export type AuthenticationRateLimitScope =
   | "ACTIVATION_COMPLETE_SELECTOR"
   | "ACTIVATION_CLAIM_NETWORK"
   | "ACTIVATION_CLAIM_CREDENTIAL"
-  | "ACTIVATION_CLAIM_USER";
+  | "ACTIVATION_CLAIM_USER"
+  | "ACTIVATION_ACCEPT_NETWORK"
+  | "ACTIVATION_ACCEPT_CREDENTIAL";
 
 export type AuthenticationRateLimitResult =
   | { kind: "ALLOWED" }

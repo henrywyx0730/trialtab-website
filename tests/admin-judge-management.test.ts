@@ -540,7 +540,7 @@ test("ADMIN invitation, intended-email OTP proof, and claim establish one Judge 
     assert.equal(response.status, 201);
 
     const invitationText = sender.messages.at(-1)?.text ?? "";
-    const activationId = invitationText.match(/Activation ID: (N1-[A-Z0-9-]+)/)?.[1];
+    const activationId = invitationText.match(/\/activate#id=(N1-[A-Z0-9-]+)/)?.[1];
     assert.ok(activationId);
     assert.deepEqual(
       await claims.prepareAccountEstablishment({

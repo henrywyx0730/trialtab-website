@@ -2,11 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser } from "@playwright/test";
 
-import {
-  e2eEmailMessageCount,
-  waitForActivationUrl,
-  waitForAuthenticationOtp,
-} from "./support/email-sink";
+import { e2eEmailMessageCount, waitForActivationUrl } from "./support/email-sink";
 import type { BrowserTestState } from "./support/seed";
 
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
@@ -33,7 +29,90 @@ async function authenticatedContext(browser: Browser, token: string) {
   return context;
 }
 
-test("a Judge invitation establishes a verified account and tournament membership", async ({
+test("a different signed-in account is never given the invitation", async ({ browser }) => {
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/activate/preview", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          available: true,
+          identity: {
+            type: "JUDGE",
+            displayName: "Stubbed Judge",
+            tournament: { id: state.tournament.id, name: state.tournament.name },
+          },
+        }),
+      })
+    );
+    let acceptCalls = 0;
+    await page.route("**/api/activate/accept", (route) => {
+      acceptCalls += 1;
+      return route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "ACCOUNT_CONTEXT_CONFLICT" }),
+      });
+    });
+    await page.goto("/activate#id=N1-2345-6789-ABCD-EFGH-JKMN-PQRS-TVWX");
+    await expect(page).toHaveURL(/\/activate$/u);
+    await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
+    await expect(
+      page
+        .getByRole("alert")
+        .filter({ hasText: "signed in to a different TrialTab account" })
+    ).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign out and accept" })).toBeVisible();
+    await expect(page).toHaveURL(/\/activate$/u);
+    expect(acceptCalls).toBe(1);
+  } finally {
+    await context.close();
+  }
+});
+
+test("an existing account is asked to sign in instead of receiving a session", async ({
+  browser,
+}) => {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    await page.route("**/api/activate/preview", (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          available: true,
+          identity: {
+            type: "JUDGE",
+            displayName: "Stubbed Judge",
+            tournament: { id: state.tournament.id, name: state.tournament.name },
+          },
+        }),
+      })
+    );
+    await page.route("**/api/activate/accept", (route) =>
+      route.fulfill({
+        status: 409,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "SIGN_IN_REQUIRED" }),
+      })
+    );
+    await page.goto("/activate#id=N1-2345-6789-ABCD-EFGH-JKMN-PQRS-TVWX");
+    await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
+    await expect(page.getByRole("heading", { name: "Sign in to accept" })).toBeVisible();
+    await expect(
+      page.getByText("This email already has a TrialTab account. Sign in to accept the invitation.")
+    ).toBeVisible();
+    await expect(page.getByLabel("Verified account email")).toBeVisible();
+    expect((await context.cookies()).some((cookie) => cookie.name === state.cookieName)).toBe(false);
+  } finally {
+    await context.close();
+  }
+});
+
+test("a Judge accepts an invitation with one click and lands in the Judge Portal", async ({
   browser,
 }) => {
   const recipientEmail = "pending-judge@example.test";
@@ -59,36 +138,62 @@ test("a Judge invitation establishes a verified account and tournament membershi
     recipientEmail,
     after: invitationCount,
   });
-  const activationContext = await browser.newContext();
+  expect(new URL(activationUrl).search).toBe("");
+  expect(new URL(activationUrl).hash.startsWith("#id=")).toBe(true);
+
+  // A mail security scanner that renders the link, scripts included, must not
+  // consume the invitation.
+  const scannerContext = await browser.newContext();
   try {
-    const page = await activationContext.newPage();
+    const scanner = await scannerContext.newPage();
+    await scanner.goto(activationUrl);
+    await expect(
+      scanner.getByRole("heading", { name: "You’re invited to judge" })
+    ).toBeVisible();
+    await scanner.waitForTimeout(500);
+  } finally {
+    await scannerContext.close();
+  }
+
+  const afterInvitation = e2eEmailMessageCount();
+  const judgeContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  try {
+    const page = await judgeContext.newPage();
     await page.goto(activationUrl);
     await expect(
-      page.getByRole("heading", { name: "Is this invitation yours?" })
+      page.getByRole("heading", { name: "You’re invited to judge" })
     ).toBeVisible();
-    await page.getByRole("button", { name: "Yes, this is me" }).click();
-    await page.getByRole("button", { name: "Create a TrialTab account" }).click();
-    const otpCount = e2eEmailMessageCount();
-    await page.getByLabel("Email address").fill(recipientEmail);
-    await page.getByRole("button", { name: "Send verification code" }).click();
-    const otp = await waitForAuthenticationOtp({
-      recipientEmail,
-      purpose: "ACCOUNT_ESTABLISHMENT",
-      after: otpCount,
-    });
-    await page.getByLabel("Verification code").fill(otp);
-    await page.getByRole("button", { name: "Verify and activate" }).click();
+    await expect(page.getByText(state.tournament.name)).toBeVisible();
+    await expect(page.getByText("Pending Judge")).toBeVisible();
+    await expect(page).toHaveURL(/\/activate$/u);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= window.innerWidth
+      )
+    ).toBe(true);
+    await expect(page.getByLabel(/email/i)).toHaveCount(0);
+
+    await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
+    await expect(page).toHaveURL(
+      new RegExp(`/judge\\?tournamentId=${encodeURIComponent(state.tournament.id)}$`, "u")
+    );
     await expect(
-      page.getByText("Your invitation is activated and your TrialTab session is ready.")
+      page.getByRole("heading", { name: "Judge Portal", level: 1, exact: true })
     ).toBeVisible();
-    await page.getByRole("link", { name: "Return to TrialTab" }).click();
-    const openPortal = page
-      .getByRole("link", { name: /Open Judge Portal/u })
-      .filter({ hasText: state.tournament.name });
-    await expect(openPortal).toBeVisible();
-    await openPortal.click();
-    await expect(page).toHaveURL(/\/judge/u);
+    expect(e2eEmailMessageCount()).toBe(afterInvitation);
   } finally {
-    await activationContext.close();
+    await judgeContext.close();
+  }
+
+  const replayContext = await browser.newContext();
+  try {
+    const replay = await replayContext.newPage();
+    await replay.goto(activationUrl);
+    await expect(
+      replay.getByRole("heading", { name: "This invitation has already been accepted" })
+    ).toBeVisible();
+    await expect(replay.getByRole("button", { name: /Accept/u })).toHaveCount(0);
+  } finally {
+    await replayContext.close();
   }
 });

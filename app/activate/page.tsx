@@ -1,17 +1,21 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import TrialTabBrand from "@/components/trialtab-brand";
 import {
+  acceptJudgeInvitation,
   canonicalizeActivationIdForEntry,
   claimActivationForAuthenticatedUser,
   completeAccountEstablishment,
   previewActivationInvitation,
   requestAccountEstablishmentCode,
   type ActivationIdentityPreview,
+  type ActivationUnavailableReason,
 } from "@/lib/identity/activation-entry-client";
 import {
+  logoutAuthenticatedUser,
   requestSignInCode,
   restoreAuthenticationContext,
   verifySignInCode,
@@ -21,7 +25,8 @@ import {
 
 type FlowStep =
   | "LOADING"
-  | "ENTRY"
+  | "NO_INVITATION"
+  | "UNAVAILABLE"
   | "CONFIRM"
   | "ACCOUNT_CHOICE"
   | "ESTABLISH_EMAIL"
@@ -33,9 +38,11 @@ type SessionState = "CHECKING" | "AUTHENTICATED" | "ANONYMOUS" | "UNAVAILABLE";
 type RequestState =
   | "IDLE"
   | "PREVIEWING"
+  | "ACCEPTING"
   | "REQUESTING_CODE"
   | "VERIFYING_CODE"
   | "CLAIMING";
+type UnavailableState = ActivationUnavailableReason | "INVALID";
 
 const inputClass =
   "mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-3 text-base outline-none focus:border-black focus:ring-2 focus:ring-black/15 disabled:bg-neutral-100";
@@ -43,9 +50,36 @@ const primaryButtonClass =
   "w-full rounded-md bg-black px-4 py-3 text-sm font-semibold text-white hover:bg-neutral-800 disabled:cursor-not-allowed disabled:bg-neutral-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black";
 const secondaryButtonClass =
   "w-full rounded-md border border-black px-4 py-3 text-sm font-semibold hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black";
+const textButtonClass =
+  "text-sm font-semibold underline underline-offset-4 disabled:text-neutral-400";
+
+const unavailableCopy: Record<UnavailableState, { title: string; body: string }> = {
+  USED: {
+    title: "This invitation has already been accepted",
+    body: "If you accepted it, sign in with the invited email to open the Judge Portal.",
+  },
+  EXPIRED: {
+    title: "This invitation has expired",
+    body: "Ask the tournament administrator to send you a new invitation.",
+  },
+  REVOKED: {
+    title: "This invitation was withdrawn",
+    body: "Contact the tournament administrator if you still need access.",
+  },
+  INVALID: {
+    title: "This invitation link isn't valid",
+    body: "Open the link from your most recent TrialTab invitation email, or ask the tournament administrator to send it again.",
+  },
+};
+
+function judgePortalHref(tournamentId: string) {
+  return `/judge?tournamentId=${encodeURIComponent(tournamentId)}`;
+}
 
 export default function ActivatePage() {
+  const router = useRouter();
   const capturedFragmentId = useRef<string | null | undefined>(undefined);
+  const acceptInFlight = useRef(false);
   const [flowStep, setFlowStep] = useState<FlowStep>("LOADING");
   const [sessionState, setSessionState] = useState<SessionState>("CHECKING");
   const [authentication, setAuthentication] =
@@ -53,6 +87,9 @@ export default function ActivatePage() {
   const [requestState, setRequestState] = useState<RequestState>("IDLE");
   const [activationId, setActivationId] = useState("");
   const [preview, setPreview] = useState<ActivationIdentityPreview | null>(null);
+  const [unavailable, setUnavailable] = useState<UnavailableState>("INVALID");
+  const [accountConflict, setAccountConflict] = useState(false);
+  const [portalHref, setPortalHref] = useState("");
   const [accountEmail, setAccountEmail] = useState("");
   const [establishmentSelector, setEstablishmentSelector] = useState("");
   const [establishmentOtp, setEstablishmentOtp] = useState("");
@@ -78,6 +115,8 @@ export default function ActivatePage() {
     []
   );
 
+  // Previewing is read-only: opening the link, or a mail scanner rendering
+  // it, never activates anything. Acceptance needs an explicit click.
   const loadPreview = useCallback(async (candidate: string) => {
     setRequestState("PREVIEWING");
     setMessage("");
@@ -90,18 +129,18 @@ export default function ActivatePage() {
       return;
     }
     setPreview(null);
-    setFlowStep("ENTRY");
-    if (result.kind === "RATE_LIMITED") {
-      setMessage("Please wait before checking this invitation again.");
-    } else if (result.kind === "INVALID_OR_UNAVAILABLE") {
-      setMessage(
-        "This invitation is invalid, expired, revoked, or already used. Check the Activation ID or contact the tournament administrator."
-      );
-    } else {
-      setMessage(
-        "TrialTab could not check this invitation. Check your connection and try again."
-      );
+    if (result.kind === "INVALID_OR_UNAVAILABLE") {
+      setActivationId("");
+      setUnavailable(result.reason ?? "INVALID");
+      setFlowStep("UNAVAILABLE");
+      return;
     }
+    setFlowStep("NO_INVITATION");
+    setMessage(
+      result.kind === "RATE_LIMITED"
+        ? "Please wait a moment before opening this invitation again."
+        : "TrialTab could not check this invitation. Check your connection and reload the page."
+    );
   }, []);
 
   useEffect(() => {
@@ -128,14 +167,13 @@ export default function ActivatePage() {
     void Promise.resolve().then(() => {
       if (!active) return;
       if (!fragmentId) {
-        setFlowStep("ENTRY");
+        setFlowStep("NO_INVITATION");
         return;
       }
-
       const canonical = canonicalizeActivationIdForEntry(fragmentId);
       if (!canonical) {
-        setFlowStep("ENTRY");
-        setMessage("The invitation link contains an invalid Activation ID.");
+        setUnavailable("INVALID");
+        setFlowStep("UNAVAILABLE");
       } else {
         setActivationId(canonical);
         void loadPreview(canonical);
@@ -159,19 +197,64 @@ export default function ActivatePage() {
 
   function rejectIdentity() {
     clearSensitiveFlow();
-    setFlowStep("ENTRY");
+    setAccountConflict(false);
+    setFlowStep("NO_INVITATION");
     setMessage("Invitation cleared. No account or tournament access was changed.");
   }
 
-  async function submitActivationId(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const canonical = canonicalizeActivationIdForEntry(activationId);
-    if (!canonical) {
-      setMessage("Enter the complete Activation ID from your invitation.");
-      return;
+  function openJudgePortal(tournamentId: string) {
+    const href = judgePortalHref(tournamentId);
+    clearSensitiveFlow();
+    setPortalHref(href);
+    setFlowStep("SUCCESS");
+    setMessage("");
+    router.replace(href);
+  }
+
+  async function acceptInvitation(options?: { signOutFirst?: boolean }) {
+    if (acceptInFlight.current || !activationId) return;
+    acceptInFlight.current = true;
+    setRequestState("ACCEPTING");
+    setMessage("");
+    try {
+      if (options?.signOutFirst) {
+        const signedOut = await logoutAuthenticatedUser();
+        if (signedOut.kind !== "SIGNED_OUT") {
+          setMessage("TrialTab could not sign you out. Try again.");
+          return;
+        }
+        setAuthentication(null);
+        setSessionState("ANONYMOUS");
+      }
+      const result = await acceptJudgeInvitation(activationId);
+      if (result.kind === "ACTIVATED") {
+        setAccountConflict(false);
+        openJudgePortal(result.tournamentId);
+      } else if (result.kind === "ACCOUNT_CONFLICT") {
+        setAccountConflict(true);
+      } else if (result.kind === "SIGN_IN_REQUIRED") {
+        setAccountConflict(false);
+        setFlowStep("SIGN_IN_EMAIL");
+        setMessage(
+          "This email already has a TrialTab account. Sign in to accept the invitation."
+        );
+      } else if (result.kind === "ACCOUNT_STEP_REQUIRED") {
+        setFlowStep("ACCOUNT_CHOICE");
+      } else if (result.kind === "INVALID_OR_UNAVAILABLE") {
+        await loadPreview(activationId);
+      } else if (result.kind === "CLAIM_CONFLICT") {
+        setMessage(
+          "This invitation can't be added to this TrialTab account. Contact the tournament administrator. No access was changed."
+        );
+      } else if (result.kind === "RATE_LIMITED") {
+        setMessage("Please wait a moment before trying again.");
+      } else {
+        setMessage("TrialTab could not accept the invitation. Check your connection and try again.");
+      }
+    } finally {
+      acceptInFlight.current = false;
+      setRequestState("IDLE");
     }
-    setActivationId(canonical);
-    await loadPreview(canonical);
   }
 
   async function refreshSessionAfterActivation() {
@@ -203,9 +286,7 @@ export default function ActivatePage() {
         "This invitation cannot be added to the signed-in account. No account was changed."
       );
     } else if (result.kind === "INVALID_OR_UNAVAILABLE") {
-      setMessage(
-        "This invitation is invalid, expired, revoked, or already used."
-      );
+      await loadPreview(activationId);
     } else if (result.kind === "RATE_LIMITED") {
       setMessage("Please wait before trying to activate this invitation again.");
     } else {
@@ -265,7 +346,7 @@ export default function ActivatePage() {
         "This invitation conflicts with the current account context. No account was changed."
       );
     } else if (result.kind === "INVALID_OR_UNAVAILABLE") {
-      setMessage("This invitation is no longer available.");
+      await loadPreview(activationId);
     } else if (result.kind === "RATE_LIMITED") {
       setMessage("Too many attempts. Please wait before trying again.");
     } else {
@@ -316,8 +397,12 @@ export default function ActivatePage() {
       setSignInSelector("");
       setSignInOtp("");
       if (restored.kind === "AUTHENTICATED") {
-        setFlowStep("ACCOUNT_CHOICE");
-        setMessage("Signed in. You can now claim this invitation.");
+        setFlowStep(preview?.type === "JUDGE" ? "CONFIRM" : "ACCOUNT_CHOICE");
+        setMessage(
+          preview?.type === "JUDGE"
+            ? "Signed in. Accept the invitation to continue."
+            : "Signed in. You can now claim this invitation."
+        );
       } else {
         setFlowStep("SIGN_IN_EMAIL");
         setMessage("Your session could not be restored. Request a new code.");
@@ -335,34 +420,19 @@ export default function ActivatePage() {
   }
 
   const busy = requestState !== "IDLE";
-  const roleLabel = preview?.type === "JUDGE" ? "Judge" : "Participant";
+  const isJudge = preview?.type === "JUDGE";
 
   return (
-    <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8 lg:px-12">
-      <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-6xl flex-col">
+    <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8">
+      <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-xl flex-col">
         <header className="flex items-center justify-between border-b-2 border-black py-4">
-          <TrialTabBrand context="Invitation activation" />
+          <TrialTabBrand context="Invitation" />
           <Link href="/" className="text-sm font-semibold hover:underline">
             Home
           </Link>
         </header>
 
-        <section className="grid flex-1 items-center gap-10 py-10 lg:grid-cols-[minmax(0,1fr)_minmax(380px,480px)] lg:gap-16 lg:py-16">
-          <div className="max-w-2xl">
-            <h1 className="text-4xl font-semibold leading-tight sm:text-5xl">
-              Activate your tournament access
-            </h1>
-            <p className="mt-5 max-w-xl text-base leading-7 text-neutral-700 sm:text-lg">
-              Confirm the invitation, then use a verified email to create or sign in
-              to your global TrialTab account.
-            </p>
-            <div className="mt-9 border-y border-neutral-300 py-4 text-sm leading-6 text-neutral-700">
-              Judge invitations must be activated with the verified email address
-              that received the invitation. The invitation remains a separate,
-              one-time credential.
-            </div>
-          </div>
-
+        <section className="flex-1 py-10 sm:py-16">
           <div className="rounded-lg border border-neutral-300 bg-white p-6 shadow-sm sm:p-8">
             {flowStep === "LOADING" ? (
               <div role="status" className="py-12 text-center">
@@ -371,38 +441,89 @@ export default function ActivatePage() {
               </div>
             ) : null}
 
-            {flowStep === "ENTRY" ? (
-              <form onSubmit={submitActivationId}>
-                <h2 className="text-2xl font-semibold">Enter Activation ID</h2>
+            {flowStep === "NO_INVITATION" ? (
+              <div>
+                <h1 className="text-2xl font-semibold">Open your invitation link</h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  Use the temporary ID from your invitation email.
+                  Use the Accept invitation button in your TrialTab invitation email.
+                  The link opens this page with your invitation.
                 </p>
-                <label htmlFor="activation-id" className="mt-6 block text-sm font-semibold">
-                  Activation ID
-                </label>
-                <input
-                  id="activation-id"
-                  name="activation-id"
-                  type="text"
-                  autoComplete="off"
-                  autoCapitalize="characters"
-                  spellCheck={false}
-                  required
-                  value={activationId}
-                  onChange={(event) => setActivationId(event.target.value.toUpperCase())}
-                  disabled={busy}
-                  className={`${inputClass} font-mono uppercase`}
-                  placeholder="N1-2345-6789-ABCD-EFGH-JKMN-PQRS-TVWX"
-                />
-                <button type="submit" disabled={busy} className={`mt-6 ${primaryButtonClass}`}>
-                  {requestState === "PREVIEWING" ? "Checking..." : "Check invitation"}
-                </button>
-              </form>
+                <Link href="/login" className={`mt-6 block text-center ${secondaryButtonClass}`}>
+                  Sign in to TrialTab
+                </Link>
+              </div>
             ) : null}
 
-            {flowStep === "CONFIRM" && preview ? (
+            {flowStep === "UNAVAILABLE" ? (
               <div>
-                <h2 className="text-2xl font-semibold">Is this invitation yours?</h2>
+                <h1 className="text-2xl font-semibold">{unavailableCopy[unavailable].title}</h1>
+                <p className="mt-3 text-sm leading-6 text-neutral-700">
+                  {unavailableCopy[unavailable].body}
+                </p>
+                {unavailable === "USED" ? (
+                  <Link href="/login" className={`mt-6 block text-center ${primaryButtonClass}`}>
+                    Sign in
+                  </Link>
+                ) : null}
+              </div>
+            ) : null}
+
+            {flowStep === "CONFIRM" && preview && isJudge ? (
+              <div>
+                <h1 className="text-2xl font-semibold">You&rsquo;re invited to judge</h1>
+                <dl className="mt-6 divide-y divide-neutral-300 border-y border-neutral-300 text-sm">
+                  <div className="grid grid-cols-[100px_1fr] gap-4 py-3">
+                    <dt className="font-medium text-neutral-600">Tournament</dt>
+                    <dd className="font-semibold">{preview.tournament.name}</dd>
+                  </div>
+                  <div className="grid grid-cols-[100px_1fr] gap-4 py-3">
+                    <dt className="font-medium text-neutral-600">Judge</dt>
+                    <dd className="font-semibold">{preview.displayName}</dd>
+                  </div>
+                </dl>
+                {accountConflict ? (
+                  <div
+                    role="alert"
+                    className="mt-6 border-l-2 border-black bg-neutral-100 px-4 py-3 text-sm leading-6"
+                  >
+                    You&rsquo;re signed in to a different TrialTab account, so this
+                    invitation wasn&rsquo;t added to it. Sign out to accept it with the
+                    invited email.
+                  </div>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void acceptInvitation({ signOutFirst: accountConflict })
+                  }
+                  disabled={busy}
+                  aria-busy={requestState === "ACCEPTING"}
+                  className={`mt-6 ${primaryButtonClass}`}
+                >
+                  {requestState === "ACCEPTING"
+                    ? "Opening Judge Portal..."
+                    : accountConflict
+                      ? "Sign out and accept"
+                      : "Accept and open Judge Portal"}
+                </button>
+                <p className="mt-4 text-xs leading-5 text-neutral-600">
+                  Only accept if this invitation was sent to you. Accepting signs you
+                  in with the email address that received it.
+                </p>
+                <button
+                  type="button"
+                  onClick={rejectIdentity}
+                  disabled={busy}
+                  className={`mt-4 ${textButtonClass}`}
+                >
+                  This is not me
+                </button>
+              </div>
+            ) : null}
+
+            {flowStep === "CONFIRM" && preview && !isJudge ? (
+              <div>
+                <h1 className="text-2xl font-semibold">Is this invitation yours?</h1>
                 <dl className="mt-6 divide-y divide-neutral-300 border-y border-neutral-300 text-sm">
                   <div className="grid grid-cols-[100px_1fr] gap-4 py-3">
                     <dt className="font-medium text-neutral-600">Tournament</dt>
@@ -414,7 +535,7 @@ export default function ActivatePage() {
                   </div>
                   <div className="grid grid-cols-[100px_1fr] gap-4 py-3">
                     <dt className="font-medium text-neutral-600">Role</dt>
-                    <dd className="font-semibold">{roleLabel}</dd>
+                    <dd className="font-semibold">Participant</dd>
                   </div>
                 </dl>
                 <div className="mt-6 grid gap-3">
@@ -437,11 +558,11 @@ export default function ActivatePage() {
 
             {flowStep === "ACCOUNT_CHOICE" ? (
               <div>
-                <h2 className="text-2xl font-semibold">
+                <h1 className="text-2xl font-semibold">
                   {sessionState === "AUTHENTICATED"
                     ? "Claim with your signed-in account"
                     : "Connect a TrialTab account"}
-                </h2>
+                </h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   {sessionState === "AUTHENTICATED"
                     ? "The server will recheck your current account and tournament authority before claiming this invitation."
@@ -486,7 +607,7 @@ export default function ActivatePage() {
                   type="button"
                   onClick={rejectIdentity}
                   disabled={busy}
-                  className="mt-5 text-sm font-semibold underline underline-offset-4 disabled:text-neutral-400"
+                  className={`mt-5 ${textButtonClass}`}
                 >
                   This is not me
                 </button>
@@ -495,11 +616,9 @@ export default function ActivatePage() {
 
             {flowStep === "ESTABLISH_EMAIL" ? (
               <form onSubmit={sendEstablishmentCode}>
-                <h2 className="text-2xl font-semibold">Choose your account email</h2>
+                <h1 className="text-2xl font-semibold">Choose your account email</h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  {preview?.type === "JUDGE"
-                    ? "Use the email address that received this Judge invitation."
-                    : "Choose the verified email for your TrialTab account."}
+                  Choose the verified email for your TrialTab account.
                 </p>
                 <label htmlFor="account-email" className="mt-6 block text-sm font-semibold">
                   Email address
@@ -526,7 +645,7 @@ export default function ActivatePage() {
 
             {flowStep === "ESTABLISH_OTP" ? (
               <form onSubmit={verifyEstablishmentCode}>
-                <h2 className="text-2xl font-semibold">Enter your email code</h2>
+                <h1 className="text-2xl font-semibold">Enter your email code</h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Enter the eight-character code sent for <strong>{accountEmail}</strong>.
                 </p>
@@ -561,7 +680,7 @@ export default function ActivatePage() {
                       setMessage("");
                     }}
                     disabled={busy}
-                    className="font-semibold underline underline-offset-4 disabled:text-neutral-400"
+                    className={textButtonClass}
                   >
                     Change email
                   </button>
@@ -569,7 +688,7 @@ export default function ActivatePage() {
                     type="button"
                     onClick={() => void sendEstablishmentCode()}
                     disabled={busy}
-                    className="font-semibold underline underline-offset-4 disabled:text-neutral-400"
+                    className={textButtonClass}
                   >
                     {requestState === "REQUESTING_CODE" ? "Sending..." : "Send a new code"}
                   </button>
@@ -579,9 +698,9 @@ export default function ActivatePage() {
 
             {flowStep === "SIGN_IN_EMAIL" ? (
               <form onSubmit={sendSignInCode}>
-                <h2 className="text-2xl font-semibold">Sign in without leaving</h2>
+                <h1 className="text-2xl font-semibold">Sign in to accept</h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  Your invitation remains in memory while you sign in on this page.
+                  Your invitation stays on this page while you sign in.
                 </p>
                 <label htmlFor="sign-in-email" className="mt-6 block text-sm font-semibold">
                   Verified account email
@@ -608,7 +727,7 @@ export default function ActivatePage() {
 
             {flowStep === "SIGN_IN_OTP" ? (
               <form onSubmit={verifyExistingAccount}>
-                <h2 className="text-2xl font-semibold">Enter your sign-in code</h2>
+                <h1 className="text-2xl font-semibold">Enter your sign-in code</h1>
                 <p className="mt-3 text-sm leading-6 text-neutral-700">
                   Enter the code sent for <strong>{signInEmail}</strong>.
                 </p>
@@ -643,7 +762,7 @@ export default function ActivatePage() {
                       setMessage("");
                     }}
                     disabled={busy}
-                    className="font-semibold underline underline-offset-4 disabled:text-neutral-400"
+                    className={textButtonClass}
                   >
                     Change email
                   </button>
@@ -651,7 +770,7 @@ export default function ActivatePage() {
                     type="button"
                     onClick={() => void sendSignInCode()}
                     disabled={busy}
-                    className="font-semibold underline underline-offset-4 disabled:text-neutral-400"
+                    className={textButtonClass}
                   >
                     {requestState === "REQUESTING_CODE" ? "Sending..." : "Send a new code"}
                   </button>
@@ -660,12 +779,25 @@ export default function ActivatePage() {
             ) : null}
 
             {flowStep === "SUCCESS" ? (
-              <div>
-                <h2 className="text-2xl font-semibold">Your invitation is active</h2>
-                <p className="mt-4 text-sm leading-6 text-neutral-700">{message}</p>
-                <Link href="/" className={`mt-6 block text-center ${primaryButtonClass}`}>
-                  Return to TrialTab
-                </Link>
+              <div role="status">
+                <h1 className="text-2xl font-semibold">Your invitation is active</h1>
+                {portalHref ? (
+                  <>
+                    <p className="mt-4 text-sm leading-6 text-neutral-700">
+                      Opening the Judge Portal...
+                    </p>
+                    <Link href={portalHref} className={`mt-6 block text-center ${primaryButtonClass}`}>
+                      Open Judge Portal
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <p className="mt-4 text-sm leading-6 text-neutral-700">{message}</p>
+                    <Link href="/" className={`mt-6 block text-center ${primaryButtonClass}`}>
+                      Return to TrialTab
+                    </Link>
+                  </>
+                )}
               </div>
             ) : null}
 
@@ -680,11 +812,6 @@ export default function ActivatePage() {
             ) : null}
           </div>
         </section>
-
-        <footer className="border-t border-neutral-300 py-4 text-xs leading-5 text-neutral-600">
-          Activation establishes tournament access only after the server verifies the
-          invitation, account, and current identity rules.
-        </footer>
       </div>
     </main>
   );
