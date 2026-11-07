@@ -1,7 +1,11 @@
 <!-- BEGIN:nextjs-agent-rules -->
+
 # This is NOT the Next.js you know
 
-This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` before writing any code. Heed deprecation notices.
+This version has breaking changes — APIs, conventions, and file structure may all differ from your training data. Read the relevant guide in `node_modules/next/dist/docs/` (resolved from this file's directory; in monorepos the `next` package may not be visible from the repo root) before writing any code. Heed deprecation notices.
+
+This block is written and re-added by `next dev` — verify at `node_modules/next/dist/server/lib/generate-agent-files.js`. Removing it from a diff only re-creates the uncommitted change; committing it with your work keeps the tree clean.
+
 <!-- END:nextjs-agent-rules -->
 
 ## Project Type
@@ -109,7 +113,10 @@ For substantial design work, do not implement the entire redesign in one uninter
 
 ## Project-Specific Defaults
 
-- Pairings creates matchups only; courtroom room/judge scheduling belongs to Courtroom Schedule.
+- Assignment authority is split by page, and no other page may duplicate it:
+  - Judges owns the Judge roster, invitations, account activation status, and tournament access (invite, resend, revoke, restore). It may summarize assignments read-only but must not create, remove, or reactivate them.
+  - Pairings owns matchups and the account-based Presiding/Scoring JudgeAssignments for each individual pairing, using the shared `PairingJudgeAssignments` component and the existing `/api/judge-assignments` rules.
+  - Courtroom Schedule owns courtroom scheduling, room allocation, and the legacy display-only Judge names; those names are not JudgeAssignments and grant no Judge Portal access.
 - Courtroom All Loss belongs to Paper Ballot Entry and is displayed read-only where needed.
 - Preliminary standings, awards, and championship workflows are separate; avoid changes that mix them unintentionally.
 - CSV/image exports must match the data and wording shown in the corresponding UI.

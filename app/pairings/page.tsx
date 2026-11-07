@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import PairingJudgeAssignments from "@/components/pairing-judge-assignments";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import {
   OPERATIONS_HOME_LINK,
@@ -20,6 +21,10 @@ import {
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
+import {
+  loadAdminJudges,
+  type AdminJudge,
+} from "@/lib/authorization/admin-judges-client";
 import {
   createAdminPairing,
   deleteAdminPairing,
@@ -40,6 +45,9 @@ type WorkspaceState =
       teams: readonly AdminTeam[];
       pairings: readonly AdminPairing[];
     }>;
+type JudgesState =
+  | Readonly<{ kind: "LOADING" | "UNAVAILABLE" }>
+  | Readonly<{ kind: "READY"; judges: readonly AdminJudge[] }>;
 type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
 const officialMode = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
@@ -146,6 +154,10 @@ export default function PairingsPage() {
   const [creating, setCreating] = useState(false);
   const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [judgesState, setJudgesState] = useState<JudgesState>({
+    kind: "LOADING",
+  });
+  const judgesRequestId = useRef(0);
   const prosecutionInput = useRef<HTMLSelectElement>(null);
   const workspaceRequestId = useRef(0);
   const navigationVersion = useRef(0);
@@ -153,25 +165,38 @@ export default function PairingsPage() {
   const loadWorkspace = useCallback(async (tournamentId: string) => {
     const requestId = workspaceRequestId.current + 1;
     workspaceRequestId.current = requestId;
-    const [teamsResult, pairingsResult] = await Promise.all([
+    judgesRequestId.current += 1;
+    const judgesRequest = judgesRequestId.current;
+    setJudgesState({ kind: "LOADING" });
+    const [teamsResult, pairingsResult, judgesResult] = await Promise.all([
       loadAdminTeams(tournamentId),
       loadAdminPairings(tournamentId),
+      loadAdminJudges(tournamentId),
     ]);
     if (workspaceRequestId.current !== requestId) return;
 
     if (
       teamsResult.kind === "ANONYMOUS" ||
-      pairingsResult.kind === "ANONYMOUS"
+      pairingsResult.kind === "ANONYMOUS" ||
+      judgesResult.kind === "ANONYMOUS"
     ) {
       setPageState({ kind: "ANONYMOUS" });
       return;
     }
     if (
       teamsResult.kind === "FORBIDDEN" ||
-      pairingsResult.kind === "FORBIDDEN"
+      pairingsResult.kind === "FORBIDDEN" ||
+      judgesResult.kind === "FORBIDDEN"
     ) {
       setPageState({ kind: "FORBIDDEN" });
       return;
+    }
+    if (judgesRequestId.current === judgesRequest) {
+      setJudgesState(
+        judgesResult.kind === "SUCCESS"
+          ? { kind: "READY", judges: judgesResult.judges }
+          : { kind: "UNAVAILABLE" }
+      );
     }
     if (
       teamsResult.kind !== "SUCCESS" ||
@@ -188,6 +213,24 @@ export default function PairingsPage() {
     });
     setProsecutionId(teamsResult.teams[0]?.id ?? "");
     setDefenseId(teamsResult.teams[1]?.id ?? "");
+  }, []);
+
+  // Refreshes only Judge assignments, keeping the Pairings list mounted so
+  // per-pairing feedback and focus survive an assignment change.
+  const refreshJudges = useCallback(async (tournamentId: string) => {
+    judgesRequestId.current += 1;
+    const requestId = judgesRequestId.current;
+    const result = await loadAdminJudges(tournamentId);
+    if (judgesRequestId.current !== requestId) return;
+    if (result.kind === "ANONYMOUS" || result.kind === "FORBIDDEN") {
+      setPageState({ kind: result.kind });
+      return;
+    }
+    setJudgesState(
+      result.kind === "SUCCESS"
+        ? { kind: "READY", judges: result.judges }
+        : { kind: "UNAVAILABLE" }
+    );
   }, []);
 
   useEffect(() => {
@@ -214,6 +257,7 @@ export default function PairingsPage() {
     return () => {
       active = false;
       workspaceRequestId.current += 1;
+      judgesRequestId.current += 1;
     };
   }, [loadWorkspace]);
 
@@ -373,6 +417,10 @@ export default function PairingsPage() {
   const teams = workspaceState.kind === "READY" ? workspaceState.teams : [];
   const pairings = workspaceState.kind === "READY" ? workspaceState.pairings : [];
   const canCreatePairing = teams.length >= 2;
+  const judges = judgesState.kind === "READY" ? judgesState.judges : [];
+  const activeJudgeCount = judges.filter(
+    (judge) => judge.accessStatus === "ACTIVE"
+  ).length;
 
   return (
     <TournamentOperationsShell navigation={navigation}>
@@ -392,7 +440,8 @@ export default function PairingsPage() {
                 Pairings
               </h1>
               <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
-                Build preliminary-round matchups with one P Team and one D Team.
+                Build preliminary-round matchups and assign each pairing&rsquo;s
+                Presiding and Scoring Judges.
               </p>
             </div>
             {!officialMode && workspaceState.kind === "READY" && canCreatePairing ? (
@@ -582,7 +631,7 @@ export default function PairingsPage() {
                   Round {selectedRound}
                 </h2>
                 <p className="mt-2 text-sm text-neutral-600">
-                  P Team and D Team assignments for this round.
+                  Matchups and Judge assignments for this round.
                 </p>
               </div>
               {roundPairings.length > 0 ? (
@@ -655,6 +704,43 @@ export default function PairingsPage() {
               </div>
             ) : null}
 
+            {workspaceState.kind === "READY" &&
+            roundPairings.length > 0 &&
+            judgesState.kind === "UNAVAILABLE" ? (
+              <div
+                role="alert"
+                className="mt-5 border-l-4 border-red-700 bg-red-50 px-3 py-2 text-sm leading-6 text-red-900"
+              >
+                TrialTab could not load Judge assignments. Matchups are still
+                shown.{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setJudgesState({ kind: "LOADING" });
+                    void refreshJudges(selectedTournament.id);
+                  }}
+                  className="font-semibold underline underline-offset-4 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-800"
+                >
+                  Try again
+                </button>
+              </div>
+            ) : null}
+
+            {workspaceState.kind === "READY" &&
+            roundPairings.length > 0 &&
+            judgesState.kind === "READY" &&
+            activeJudgeCount === 0 ? (
+              <p className="mt-5 border-l-4 border-neutral-400 bg-neutral-50 px-3 py-2 text-sm leading-6 text-neutral-700">
+                No Judge has active access yet, so positions cannot be filled.{" "}
+                <Link
+                  href={`/judges?tournamentId=${encodeURIComponent(selectedTournament.id)}`}
+                  className="font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                >
+                  Invite Judges
+                </Link>
+              </p>
+            ) : null}
+
             {workspaceState.kind === "READY" && roundPairings.length > 0 ? (
               <ul className="mt-5 divide-y divide-neutral-300 border-y border-neutral-300">
                 {roundPairings.map((pairing) => (
@@ -679,17 +765,20 @@ export default function PairingsPage() {
                         <span className="text-neutral-600">Room:</span>{" "}
                         {pairing.room || "Not assigned"}
                       </p>
-                      {pairing.presidingJudgeName ? (
-                        <p>
-                          <span className="text-neutral-600">Presiding:</span>{" "}
-                          {pairing.presidingJudgeName}
-                        </p>
-                      ) : null}
-                      {pairing.scoringJudgeNames ? (
-                        <p>
-                          <span className="text-neutral-600">Scoring:</span>{" "}
-                          {pairing.scoringJudgeNames}
-                        </p>
+                      {pairing.presidingJudgeName || pairing.scoringJudgeNames ? (
+                        <div className="text-xs text-neutral-600">
+                          <p className="font-medium">Courtroom schedule display</p>
+                          {pairing.presidingJudgeName ? (
+                            <p className="mt-0.5">
+                              Presiding: {pairing.presidingJudgeName}
+                            </p>
+                          ) : null}
+                          {pairing.scoringJudgeNames ? (
+                            <p className="mt-0.5">
+                              Scoring: {pairing.scoringJudgeNames}
+                            </p>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                     <button
@@ -700,6 +789,28 @@ export default function PairingsPage() {
                     >
                       {deletingPairingId === pairing.id ? "Removing..." : "Delete"}
                     </button>
+                    <div className="border-t border-neutral-200 pt-4 lg:col-span-4">
+                      <h3 className="mb-3 text-xs font-medium text-neutral-600">
+                        Judge assignments
+                      </h3>
+                      {judgesState.kind === "READY" ? (
+                        <PairingJudgeAssignments
+                          tournamentId={selectedTournament.id}
+                          pairing={pairing}
+                          judges={judges}
+                          onReload={() => refreshJudges(selectedTournament.id)}
+                          onAccessLost={(kind) => setPageState({ kind })}
+                        />
+                      ) : judgesState.kind === "LOADING" ? (
+                        <p role="status" className="text-sm text-neutral-600">
+                          Loading Judge assignments...
+                        </p>
+                      ) : (
+                        <p className="text-sm text-neutral-600">
+                          Judge assignments are unavailable.
+                        </p>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>

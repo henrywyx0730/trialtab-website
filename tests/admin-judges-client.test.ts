@@ -347,40 +347,89 @@ test("Judge assignment mutations use the existing CSRF-protected route", async (
 
 test("Judges workspace uses authorized tournament context and exposes no legacy authority", () => {
   const page = readFileSync("app/judges/page.tsx", "utf8");
+  const roster = readFileSync("components/judge-roster.tsx", "utf8");
+  const dialog = readFileSync("components/judge-invitation-dialog.tsx", "utf8");
+  const presentation = readFileSync(
+    "lib/authorization/admin-judges-presentation.ts",
+    "utf8"
+  );
   const admin = readFileSync("app/admin/page.tsx", "utf8");
+  const workspace = [page, roster, dialog, presentation].join("\n");
 
   assert.match(page, /TournamentOperationsShell/);
   assert.match(page, /loadAdminDashboard/);
   assert.match(page, /selectAuthorizedAdminTournament/);
   assert.match(page, /loadAdminJudges/);
-  assert.match(page, /Verified account email/);
-  assert.match(page, /Contact email · not verified/);
-  assert.match(page, /Not invited/);
-  assert.match(page, /describeAdminJudgeAssignment/);
-  assert.match(page, /adminJudgeNeedsAttention/);
-  assert.match(page, /Pairing assignments/);
-  assert.match(page, /Restore access/);
-  assert.match(page, /Reactivate assignment/);
-  assert.match(page, /verify the invitation email address/);
-  assert.match(page, /ASSIGNMENT_CONFLICT/);
-  assert.match(page, /OPERATION_CONFLICT/);
-  assert.match(page, /Open Ballot Review/);
-  assert.match(page, /NoticeMessage/);
-  assert.match(page, /Send invitation/);
-  assert.match(page, /Resend invitation/);
+  assert.match(page, /JudgeRoster/);
+  assert.match(page, /JudgeInvitationDialog/);
+  assert.match(roster, /Verified account email/);
+  assert.match(roster, /Contact email · not verified/);
+  assert.match(presentation, /Not invited/);
+  assert.match(presentation, /describeAdminJudgeAssignment/);
+  assert.match(presentation, /adminJudgeNeedsAttention/);
+  assert.match(roster, /Restore access/);
+  assert.match(dialog, /must verify this email address/);
+  assert.match(presentation, /OPERATION_CONFLICT/);
+  assert.match(page, /OperationNotice/);
+  assert.match(roster, /Send invitation/);
+  assert.match(roster, /Resend invitation/);
   assert.match(page, /Search Judges/);
   assert.match(page, /Historical Ballots, scores, comments, and revisions/);
   assert.match(page, /pageState\.tournaments\.length > 1/);
   assert.match(page, /<dialog/);
+  assert.match(dialog, /<dialog/);
   assert.match(admin, /href: "\/judges"/);
-  assert.doesNotMatch(page, /numtAccount|accessCode|\/api\/login/);
-  assert.doesNotMatch(page, /needs reassignment/);
-  assert.doesNotMatch(page, /eligible for removal or reassignment/);
+  assert.doesNotMatch(workspace, /numtAccount|accessCode|\/api\/login/);
+  assert.doesNotMatch(workspace, /needs reassignment/);
+  assert.doesNotMatch(workspace, /eligible for removal or reassignment/);
   assert.doesNotMatch(page, /noticeRef/);
   assert.doesNotMatch(
-    page,
+    workspace,
     /<h[1-6][^>]*className="[^"]*(?:uppercase|tracking-\[)/i
   );
+});
+
+test("Judges manages access only; per-pairing assignment lives exclusively in Pairings", () => {
+  const judgesWorkspace = [
+    readFileSync("app/judges/page.tsx", "utf8"),
+    readFileSync("components/judge-roster.tsx", "utf8"),
+    readFileSync("components/judge-invitation-dialog.tsx", "utf8"),
+  ].join("\n");
+  const pairings = readFileSync("app/pairings/page.tsx", "utf8");
+  const assignmentPanel = readFileSync(
+    "components/pairing-judge-assignments.tsx",
+    "utf8"
+  );
+
+  // Judges no longer renders or calls any assignment mutation.
+  assert.doesNotMatch(judgesWorkspace, /Pairing assignments/);
+  assert.doesNotMatch(
+    judgesWorkspace,
+    /assignAdminJudge|removeAdminJudgeAssignment|reactivateAdminJudgeAssignment/
+  );
+  assert.doesNotMatch(judgesWorkspace, /loadAdminPairings|PairingJudgeAssignments/);
+  assert.doesNotMatch(judgesWorkspace, /selectedRound|name: "Round"/);
+  assert.match(judgesWorkspace, /View in Pairings/);
+
+  // Pairings is the single home of Presiding and Scoring assignment.
+  assert.match(pairings, /PairingJudgeAssignments/);
+  assert.match(pairings, /loadAdminJudges/);
+  assert.match(assignmentPanel, /assignAdminJudge/);
+  assert.match(assignmentPanel, /removeAdminJudgeAssignment/);
+  assert.match(assignmentPanel, /reactivateAdminJudgeAssignment/);
+  assert.match(assignmentPanel, /judgeEligibleForPairing/);
+  assert.match(assignmentPanel, /Reactivate assignment/);
+  assert.match(assignmentPanel, /Open Ballot Review/);
+  assert.match(assignmentPanel, /<dialog/);
+
+  // Exactly one assignment UI implementation exists in the application.
+  for (const file of ["app/judges/page.tsx", "app/pairings/page.tsx", "app/courtrooms/page.tsx"]) {
+    assert.doesNotMatch(
+      readFileSync(file, "utf8"),
+      /assignAdminJudge\(/,
+      `${file} must use the shared Pairing assignment component`
+    );
+  }
 });
 
 test("revoked-Judge contingency preserves history and prevents duplicate counting", () => {

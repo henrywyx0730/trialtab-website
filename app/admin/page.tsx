@@ -23,13 +23,13 @@ const workflowLinks = [
   {
     href: "/judges",
     title: "Judges",
-    description: "Invite Judges and review access and round assignments.",
+    description: "Invite Judges and manage their tournament access.",
     includeTournament: true,
   },
   {
     href: "/pairings",
     title: "Pairings",
-    description: "Build round matchups for the selected tournament.",
+    description: "Build round matchups and assign Presiding and Scoring Judges.",
   },
   {
     href: "/ballots",
