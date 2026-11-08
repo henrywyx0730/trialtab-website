@@ -224,7 +224,7 @@ export function createJudgeAssignmentManagementHandlers(
           }),
           tx.pairing.findUnique({
             where: { id: pairingId },
-            select: { id: true, tournamentId: true, roundNumber: true },
+            select: { id: true, tournamentId: true, roundNumber: true, isChampionship: true },
           }),
         ]);
         const identity = judge?.tournamentIdentity;
@@ -265,6 +265,8 @@ export function createJudgeAssignmentManagementHandlers(
                 pairing: {
                   tournamentId: authorized.tournamentId,
                   roundNumber: pairing.roundNumber,
+                  // A final and a preliminary round can share a number.
+                  isChampionship: pairing.isChampionship,
                 },
               },
             ],
@@ -358,7 +360,7 @@ export function createJudgeAssignmentManagementHandlers(
             status: true,
             ballot: { select: { lifecycleStatus: true } },
             pairing: {
-              select: { tournamentId: true, roundNumber: true },
+              select: { tournamentId: true, roundNumber: true, isChampionship: true },
             },
             judge: {
               select: {
@@ -424,6 +426,7 @@ export function createJudgeAssignmentManagementHandlers(
                 pairing: {
                   tournamentId: authorized.tournamentId,
                   roundNumber: assignment.pairing.roundNumber,
+                  isChampionship: assignment.pairing.isChampionship,
                 },
               },
             ],

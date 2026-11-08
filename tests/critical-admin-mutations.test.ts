@@ -538,6 +538,156 @@ test("ADMIN mutations preserve team, pairing, All Loss, and TeamMember behavior"
     assert.equal((await handlers.deletePairing(request({ method: "DELETE", path: `/api/pairings?id=${createdPairing.id}`, userId: "admin-a" }))).status, 200);
   }));
 
+test("Team numbers are trimmed, required, and unique within one tournament", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const create = (userId: string, tournamentId: string, teamNumber: unknown) =>
+      handlers.createTeam(
+        request({ method: "POST", path: "/api/teams", userId, body: { tournamentId, teamNumber } })
+      );
+    const trimmed = await create("admin-a", "tournament-a", " 105 ");
+    assert.equal(trimmed.status, 200);
+    assert.equal(((await body(trimmed)) as { teamNumber: string }).teamNumber, "105");
+
+    for (const duplicate of ["105", " 105", "101"]) {
+      const response = await create("admin-a", "tournament-a", duplicate);
+      assert.equal(response.status, 409, duplicate);
+      assert.deepEqual(await body(response), { error: "MUTATION_CONFLICT" });
+    }
+    for (const invalid of ["", "   ", {}, [], null, true]) {
+      assert.equal((await create("admin-a", "tournament-a", invalid)).status, 400);
+    }
+    assert.equal(
+      await database.team.count({ where: { tournamentId: "tournament-a", teamNumber: "105" } }),
+      1
+    );
+    // The same number in another tournament is a different team.
+    assert.equal((await create("admin-b", "tournament-b", "101")).status, 200);
+  }));
+
+test("Pairing rounds must be whole rounds within the tournament", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const before = await database.pairing.count();
+    const create = (roundNumber: unknown) =>
+      handlers.createPairing(
+        request({
+          method: "POST",
+          path: "/api/pairings",
+          userId: "admin-a",
+          body: { tournamentId: "tournament-a", roundNumber, prosecutionId: "team-a3", defenseId: "team-a1" },
+        })
+      );
+    for (const invalid of [2.5, 0, -1, 5, 99, "abc", "3", null, Number.NaN]) {
+      const response = await create(invalid);
+      assert.equal(response.status, 400, String(invalid));
+      assert.deepEqual(await body(response), { error: "INVALID_REQUEST" });
+    }
+    assert.equal(await database.pairing.count(), before);
+    assert.equal((await create(4)).status, 200);
+  }));
+
+test("rematches are rejected whichever round is entered first", () =>
+  fixture(async ({ handlers, request }) => {
+    const create = (roundNumber: number, prosecutionId: string, defenseId: string) =>
+      handlers.createPairing(
+        request({
+          method: "POST",
+          path: "/api/pairings",
+          userId: "admin-a",
+          body: { tournamentId: "tournament-a", roundNumber, prosecutionId, defenseId },
+        })
+      );
+    assert.equal((await create(4, "team-a1", "team-a3")).status, 200);
+    const earlierRound = await create(3, "team-a3", "team-a1");
+    assert.equal(earlierRound.status, 409);
+    assert.deepEqual(await body(earlierRound), { error: "MUTATION_CONFLICT" });
+    // Round 1 already has Team 101 v Team 102.
+    assert.equal((await create(3, "team-a2", "team-a1")).status, 409);
+    assert.equal((await create(3, "team-a2", "team-a3")).status, 200);
+  }));
+
+test("a pairing with Judge assignments or roster rows cannot be deleted", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.judge.create({
+      data: { id: "judge-delete-guard", tournamentId: "tournament-a", name: "Guard Judge", accessCode: "guard-judge" },
+    });
+    await database.judgeAssignment.create({
+      data: { id: "assignment-delete-guard", pairingId: "pairing-a-delete", judgeId: "judge-delete-guard", position: "PRESIDING", status: "assigned" },
+    });
+    const response = await handlers.deletePairing(
+      request({ method: "DELETE", path: "/api/pairings?id=pairing-a-delete", userId: "admin-a" })
+    );
+    assert.equal(response.status, 409);
+    assert.deepEqual(await body(response), { error: "MUTATION_CONFLICT" });
+    assert.ok(await database.pairing.findUnique({ where: { id: "pairing-a-delete" } }));
+  }));
+
+test("finals are created and edited only through the Championship workflow", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const finalsBefore = await database.pairing.count({ where: { isChampionship: true } });
+    const created = await handlers.createPairing(
+      request({
+        method: "POST",
+        path: "/api/pairings",
+        userId: "admin-a",
+        body: { tournamentId: "tournament-a", roundNumber: 4, prosecutionId: "team-a3", defenseId: "team-a4", isChampionship: true, allLossPenalty: true },
+      })
+    );
+    assert.equal(created.status, 400);
+    assert.deepEqual(await body(created), { error: "INVALID_REQUEST" });
+    assert.equal(await database.pairing.count({ where: { isChampionship: true } }), finalsBefore);
+
+    const edited = await handlers.updatePairing(
+      request({ method: "PATCH", path: "/api/pairings", userId: "admin-a", body: { id: "championship-a", allLossPenalty: true, room: "Elsewhere" } })
+    );
+    assert.equal(edited.status, 409);
+    assert.deepEqual(await body(edited), { error: "MUTATION_CONFLICT" });
+    const final = await database.pairing.findUniqueOrThrow({ where: { id: "championship-a" } });
+    assert.equal(final.prosecutionAllLossPenalty, false);
+    assert.equal(final.defenseAllLossPenalty, false);
+    assert.notEqual(final.room, "Elsewhere");
+  }));
+
+test("a tournament with two finals fails closed instead of choosing one", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.pairing.create({
+      data: { id: "championship-a-duplicate", tournamentId: "tournament-a", roundNumber: 5, prosecutionId: "team-a3", defenseId: "team-a4", isChampionship: true },
+    });
+    const ballotsBefore = await database.ballot.count();
+
+    const saved = await handlers.saveChampionship(
+      request({ method: "POST", path: "/api/championship", userId: "admin-a", body: { tournamentId: "tournament-a", prosecutionId: "team-a1", defenseId: "team-a2" } })
+    );
+    assert.equal(saved.status, 409);
+    assert.deepEqual(await body(saved), { error: "CHAMPIONSHIP_CONFLICT" });
+
+    const ballot = await handlers.saveChampionshipBallot(
+      request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "Blocked Final Judge", scores: scores(10, 9) } })
+    );
+    assert.equal(ballot.status, 409);
+    assert.deepEqual(await body(ballot), { error: "CHAMPIONSHIP_CONFLICT" });
+    assert.equal(await database.ballot.count(), ballotsBefore);
+    assert.equal(await database.pairing.count({ where: { tournamentId: "tournament-a", isChampionship: true } }), 2);
+  }));
+
+test("concurrent finalist saves leave exactly one final", () =>
+  fixture(async ({ database, handlers, request }) => {
+    // Start tournament-b with no final.
+    const finalBallots = { ballot: { pairingId: "championship-b" } };
+    await database.score.deleteMany({ where: finalBallots });
+    await database.awardNomination.deleteMany({ where: finalBallots });
+    await database.ballotRevision.deleteMany({ where: finalBallots });
+    await database.ballot.deleteMany({ where: { pairingId: "championship-b" } });
+    await database.judgeAssignment.deleteMany({ where: { pairingId: "championship-b" } });
+    await database.pairing.delete({ where: { id: "championship-b" } });
+    const save = (prosecutionId: string, defenseId: string) =>
+      handlers.saveChampionship(
+        request({ method: "POST", path: "/api/championship", userId: "admin-b", body: { tournamentId: "tournament-b", prosecutionId, defenseId } })
+      );
+    const responses = await Promise.all([save("team-b1", "team-b2"), save("team-b2", "team-b1")]);
+    assert.deepEqual(responses.map(({ status }) => status), [200, 200]);
+    assert.equal(await database.pairing.count({ where: { tournamentId: "tournament-b", isChampionship: true } }), 1);
+  }));
+
 test("ADMIN ballot mutations preserve scoring and atomically replace child rows", () =>
   fixture(async ({ database, handlers, request }) => {
     const createdResponse = await handlers.createBallot(

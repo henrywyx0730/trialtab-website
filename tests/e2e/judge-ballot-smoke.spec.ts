@@ -1218,6 +1218,7 @@ test("protected route families preserve scope, CSRF, and bounded public failures
         state.tournament.id,
         state.sixBySix.tournament.id,
         state.emptyTournament.id,
+        state.simulation.tournament.id,
       ].sort()
     );
 

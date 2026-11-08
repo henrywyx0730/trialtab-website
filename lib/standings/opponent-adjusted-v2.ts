@@ -6,9 +6,74 @@ import {
   type TeamForStandings,
 } from "./types";
 
+// BigInt constants (the TypeScript target predates BigInt literals).
+const BIG_0 = BigInt(0);
+const BIG_1 = BigInt(1);
+const BIG_2 = BigInt(2);
+const BIG_3 = BigInt(3);
+const BIG_20 = BigInt(20);
+const BIG_64 = BigInt(64);
+const BIG_100 = BigInt(100);
+
+// OAP is computed with exact fractions and converted to a number once, so
+// mathematically equal results are bit-for-bit equal regardless of the order in
+// which ballots are summed. Exact ties then share a rank as documented instead
+// of being split by floating-point noise and Team Number display order.
+type Fraction = Readonly<{ numerator: bigint; denominator: bigint }>;
+
+const ZERO: Fraction = { numerator: BIG_0, denominator: BIG_1 };
+
+function greatestCommonDivisor(left: bigint, right: bigint) {
+  let a = left < BIG_0 ? -left : left;
+  let b = right < BIG_0 ? -right : right;
+  while (b !== BIG_0) [a, b] = [b, a % b];
+  return a;
+}
+
+function fraction(numerator: bigint, denominator: bigint): Fraction {
+  if (denominator === BIG_0) throw new Error("Fraction denominator cannot be zero.");
+  const sign = denominator < BIG_0 ? -BIG_1 : BIG_1;
+  const divisor = greatestCommonDivisor(numerator, denominator) || BIG_1;
+  return {
+    numerator: (sign * numerator) / divisor,
+    denominator: (sign * denominator) / divisor,
+  };
+}
+
+function addFractions(left: Fraction, right: Fraction) {
+  return fraction(
+    left.numerator * right.denominator + right.numerator * left.denominator,
+    left.denominator * right.denominator
+  );
+}
+
+// Raw W values are multiples of 0.5, so twice the value is an exact integer.
+function halfUnits(value: number) {
+  const doubled = value * 2;
+  if (!Number.isSafeInteger(doubled)) {
+    throw new Error("Win totals must be multiples of 0.5.");
+  }
+  return BigInt(doubled);
+}
+
+const MAX_EXACT_INTEGER = BigInt(Number.MAX_SAFE_INTEGER);
+
+function fractionToNumber(value: Fraction) {
+  const { numerator, denominator } = value;
+  const magnitude = numerator < BIG_0 ? -numerator : numerator;
+  if (magnitude <= MAX_EXACT_INTEGER && denominator <= MAX_EXACT_INTEGER) {
+    // Both operands are exact, so IEEE division is correctly rounded.
+    return Number(numerator) / Number(denominator);
+  }
+  const scale = BIG_64;
+  const quotient = (magnitude << scale) / denominator;
+  const result = Number(quotient) / 2 ** Number(scale);
+  return numerator < BIG_0 ? -result : result;
+}
+
 type InternalStanding = OpponentAdjustedStanding & {
   ballotCount: number;
-  contributionTotal: number;
+  contributionTotal: Fraction;
   ballotCountByOpponent: Map<string, number>;
   rawWinsByOpponent: Map<string, number>;
 };
@@ -35,39 +100,50 @@ function addOpponentResult(
   );
 }
 
+// opponentWinRate as an exact fraction: Raw W (in half units) over twice the
+// ballot count, excluding every head-to-head ballot against teamId.
 function opponentWinRate(
   teamId: string,
   opponent: InternalStanding
-) {
+): Fraction {
   const adjustedBallotCount =
     opponent.ballotCount -
     (opponent.ballotCountByOpponent.get(teamId) ?? 0);
 
   if (adjustedBallotCount === 0) {
-    return 0.5;
+    return { numerator: BIG_1, denominator: BIG_2 };
   }
 
   const adjustedRawWins =
     opponent.rawWins - (opponent.rawWinsByOpponent.get(teamId) ?? 0);
-  const rate = adjustedRawWins / adjustedBallotCount;
 
-  if (rate < 0 || rate > 1) {
+  if (adjustedRawWins < 0 || adjustedRawWins > adjustedBallotCount) {
     throw new Error(
       `Opponent win rate for team ${opponent.teamId} is outside [0, 1].`
     );
   }
 
-  return rate;
+  return fraction(halfUnits(adjustedRawWins), BIG_2 * BigInt(adjustedBallotCount));
 }
 
-function ballotContribution(teamPD: number, opponentRate: number) {
-  const marginFactor = teamPD / (Math.abs(teamPD) + 20);
-  const opponentFactor =
+// marginFactor = PD / (|PD| + 20)
+// opponentFactor = (0.5 + rate) / 1.5 = (1 + 2 × rate) / 3 when PD ≥ 0
+// opponentFactor = (1.5 - rate) / 1.5 = (3 - 2 × rate) / 3 when PD < 0
+function ballotContribution(teamPD: number, opponentRate: Fraction): Fraction {
+  if (!Number.isSafeInteger(teamPD)) {
+    throw new Error("Ballot point differentials must be integers.");
+  }
+  const pd = BigInt(teamPD);
+  const { numerator: rate, denominator: rateDenominator } = opponentRate;
+  const opponentFactorNumerator =
     teamPD >= 0
-      ? (0.5 + opponentRate) / 1.5
-      : (1.5 - opponentRate) / 1.5;
+      ? rateDenominator + BIG_2 * rate
+      : BIG_3 * rateDenominator - BIG_2 * rate;
 
-  return marginFactor * opponentFactor;
+  return fraction(
+    pd * opponentFactorNumerator,
+    (BigInt(Math.abs(teamPD)) + BIG_20) * BIG_3 * rateDenominator
+  );
 }
 
 export function opponentAdjustedScore(rankingWins: number, OAP: number) {
@@ -107,7 +183,7 @@ export function calculateOpponentAdjustedV2Standings(
       S: 0,
       opponents: [],
       ballotCount: 0,
-      contributionTotal: 0,
+      contributionTotal: ZERO,
       ballotCountByOpponent: new Map(),
       rawWinsByOpponent: new Map(),
     });
@@ -186,22 +262,38 @@ export function calculateOpponentAdjustedV2Standings(
 
     if (!prosecution || !defense) continue;
 
-    prosecution.contributionTotal += ballotContribution(
-      ballot.prosecutionPD,
-      opponentWinRate(prosecution.teamId, defense)
+    prosecution.contributionTotal = addFractions(
+      prosecution.contributionTotal,
+      ballotContribution(
+        ballot.prosecutionPD,
+        opponentWinRate(prosecution.teamId, defense)
+      )
     );
-    defense.contributionTotal += ballotContribution(
-      -ballot.prosecutionPD,
-      opponentWinRate(defense.teamId, prosecution)
+    defense.contributionTotal = addFractions(
+      defense.contributionTotal,
+      ballotContribution(
+        -ballot.prosecutionPD,
+        opponentWinRate(defense.teamId, prosecution)
+      )
     );
   }
 
   const standings = Array.from(standingsMap.values()).map((standing) => {
-    standing.OAP =
+    const exactOAP =
       standing.ballotCount === 0
-        ? 0
-        : standing.contributionTotal / standing.ballotCount;
-    standing.S = opponentAdjustedScore(standing.rankingWins, standing.OAP);
+        ? ZERO
+        : fraction(
+            standing.contributionTotal.numerator,
+            standing.contributionTotal.denominator * BigInt(standing.ballotCount)
+          );
+    standing.OAP = fractionToNumber(exactOAP);
+    // S = 100W + 20 × OAP, evaluated exactly (W is a multiple of 0.5).
+    standing.S = fractionToNumber(
+      addFractions(
+        fraction(BIG_100 * halfUnits(standing.rankingWins), BIG_2),
+        fraction(BIG_20 * exactOAP.numerator, exactOAP.denominator)
+      )
+    );
 
     const publicStanding: OpponentAdjustedStanding = {
       teamId: standing.teamId,

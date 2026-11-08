@@ -19,7 +19,7 @@ type AuthenticatedRead = (request: Request, now?: Date) => Promise<{
 }>;
 
 class ProtectedReadRequestError extends Error {
-  constructor(readonly status: 400 | 404, readonly code: string) {
+  constructor(readonly status: 400 | 404 | 409, readonly code: string) {
     super(code);
     this.name = "ProtectedReadRequestError";
   }
@@ -740,6 +740,13 @@ export function createProtectedTournamentReadHandlers(options: {
         "tournamentId"
       );
       await requireTournamentAdmin(userId, tournamentId);
+      // More than one final would make the displayed result arbitrary.
+      const finals = await database.pairing.count({
+        where: { tournamentId, isChampionship: true },
+      });
+      if (finals > 1) {
+        throw new ProtectedReadRequestError(409, "CHAMPIONSHIP_CONFLICT");
+      }
       const [teams, pairing] = await Promise.all([
         database.team.findMany({
           where: { tournamentId },

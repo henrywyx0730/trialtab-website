@@ -389,22 +389,23 @@ test("a complete isolated tournament simulation preserves scoring, lifecycle, an
       )
     );
 
-    const championship = await admin.createPairing(
+    // Finals are created only through the Championship workflow.
+    const championship = await admin.saveChampionship(
       request(
         "admin-a",
         {
           tournamentId: tournamentA.id,
-          roundNumber: 4,
           prosecutionId: teamIds[0],
           defenseId: teamIds[2],
-          isChampionship: true,
           room: "Final Courtroom",
         },
-        "/api/pairings"
+        "/api/championship"
       )
     );
     assert.equal(championship.status, 200);
-    const championshipId = (await body<{ id: string }>(championship)).id;
+    const championshipId = (
+      await body<{ pairing: { id: string } }>(championship)
+    ).pairing.id;
     await lifecycle.createAdminPaperBallot({
       userId: "admin-a",
       pairingId: championshipId,

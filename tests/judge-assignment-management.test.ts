@@ -569,6 +569,29 @@ test("a Judge cannot be assigned to two Pairings in the same round", () =>
     );
   }));
 
+test("a final and a preliminary round with the same number do not conflict", () =>
+  fixture(async ({ database, handlers, request }) => {
+    await database.tournament.update({ where: { id: "tournament-a" }, data: { rounds: 5 } });
+    await database.pairing.createMany({
+      data: [
+        { id: "pairing-a5", tournamentId: "tournament-a", roundNumber: 5, prosecutionId: "team-a1", defenseId: "team-a2", room: "A105" },
+        { id: "championship-a", tournamentId: "tournament-a", roundNumber: 5, prosecutionId: "team-a2", defenseId: "team-a1", room: "Final", isChampionship: true },
+      ],
+    });
+    const assign = (pairingId: string) =>
+      handlers.createAssignment(
+        request("POST", { userId: "admin-a", body: { judgeId: "judge-a", pairingId, position: "PRESIDING" } })
+      );
+    assert.equal((await assign("pairing-a5")).status, 201);
+    assert.equal((await assign("championship-a")).status, 201);
+    assert.equal(
+      await database.judgeAssignment.count({
+        where: { judgeId: "judge-a", pairingId: { in: ["pairing-a5", "championship-a"] } },
+      }),
+      2
+    );
+  }));
+
 test("assignment creation requires a claimed active Judge membership", () =>
   fixture(async ({ database, handlers, request }) => {
     await database.tournamentMembership.delete({

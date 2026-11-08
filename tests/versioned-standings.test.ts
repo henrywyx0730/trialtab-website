@@ -11,6 +11,7 @@ import {
   sortOpponentAdjustedStandings,
 } from "../lib/standings/opponent-adjusted-v2";
 import { getRankingFormulaMetadata } from "../lib/standings/metadata";
+import { rankStandings } from "../lib/standings/ranking";
 
 const unsupportedFormulaMessage = "Unsupported ranking formula configuration.";
 
@@ -340,4 +341,87 @@ test("formula metadata exposes version-specific official columns and documentati
       adjusted.fullExplanation.toLowerCase().includes(phrase.toLowerCase())
     );
   }
+});
+
+// Mathematically equal OAP values must stay equal regardless of the order the
+// ballots are summed in, so exact ties share a rank instead of falling back to
+// Team Number display order.
+function marginPairing(
+  id: string,
+  prosecutionId: string,
+  defenseId: string,
+  margins: readonly number[]
+): Pairing {
+  return {
+    id,
+    prosecutionId,
+    defenseId,
+    prosecutionAllLossPenalty: false,
+    defenseAllLossPenalty: false,
+    ballots: margins.map((margin, index) => ({
+      id: `${id}-ballot-${index}`,
+      submitted: true,
+      prosecutionTotal: 80 + Math.max(margin, 0),
+      defenseTotal: 80 + Math.max(-margin, 0),
+    })),
+  };
+}
+
+function rankedTeams(pairings: Pairing[]) {
+  const teams = ["1", "2", "3", "4"].map((number) => team(`t${number}`, number));
+  return rankStandings(calculateStandings("opponent_adjusted_v2", teams, pairings));
+}
+
+test("v2 exact ties share a rank when the same margins arrive in a different order", () => {
+  const ranked = rankedTeams([
+    marginPairing("p1", "t1", "t2", [2, 5, 6]),
+    marginPairing("p2", "t3", "t4", [6, 5, 2]),
+  ]);
+  const byTeam = new Map(ranked.map(({ rank, standing }) => [standing.teamNumber, { rank, standing }]));
+  assert.equal(byTeam.get("1")?.rank, 1);
+  assert.equal(byTeam.get("3")?.rank, 1);
+  assert.equal(byTeam.get("4")?.rank, 3);
+  assert.equal(byTeam.get("2")?.rank, 3);
+  assert.equal(byTeam.get("1")?.standing.OAP, byTeam.get("3")?.standing.OAP);
+  assert.equal(byTeam.get("1")?.standing.S, byTeam.get("3")?.standing.S);
+  // (2/22 + 5/25 + 6/26) × (2/3) / 3, computed exactly.
+  assert.equal(byTeam.get("1")?.standing.OAP, 746 / 6435);
+});
+
+test("v2 exact ties across several rounds share a rank", () => {
+  const ranked = rankedTeams([
+    marginPairing("r1a", "t1", "t2", [-1, 8, 10]),
+    marginPairing("r1b", "t3", "t4", [-2, 2, 10]),
+    marginPairing("r2a", "t1", "t3", [5, 5, -5]),
+    marginPairing("r2b", "t2", "t4", [8, -11, -12]),
+    marginPairing("r3a", "t4", "t1", [-4, 8, -1]),
+    marginPairing("r3b", "t3", "t2", [1, 8, 5]),
+  ]);
+  const byTeam = new Map(ranked.map(({ rank, standing }) => [standing.teamNumber, { rank, standing }]));
+  assert.equal(byTeam.get("1")?.standing.OAP, 61 / 1215);
+  assert.equal(byTeam.get("3")?.standing.OAP, 61 / 1215);
+  assert.equal(byTeam.get("1")?.rank, byTeam.get("3")?.rank);
+});
+
+test("v2 results do not depend on ballot or pairing order", () => {
+  const pairings = [
+    marginPairing("r1a", "t1", "t2", [-1, 8, 10]),
+    marginPairing("r1b", "t3", "t4", [-2, 2, 10]),
+    marginPairing("r2a", "t1", "t3", [5, 5, -5]),
+    marginPairing("r2b", "t2", "t4", [8, -11, -12]),
+  ];
+  const forward = rankedTeams(pairings);
+  const reversed = rankedTeams(
+    [...pairings].reverse().map((pairing) => ({
+      ...pairing,
+      ballots: [...pairing.ballots].reverse(),
+    }))
+  );
+  // Opponents are listed in pairing order; every ranking value must match.
+  const canonical = (ranked: ReturnType<typeof rankedTeams>) =>
+    ranked.map(({ rank, standing }) => ({
+      rank,
+      standing: { ...standing, opponents: [...standing.opponents].sort() },
+    }));
+  assert.deepEqual(canonical(reversed), canonical(forward));
 });

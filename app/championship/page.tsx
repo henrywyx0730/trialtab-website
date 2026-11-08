@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import { championshipErrorMessage } from "@/lib/ballots/championship-errors";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 
 type Tournament = {
@@ -335,7 +336,7 @@ export default function ChampionshipPage() {
     const data = await res.json();
 
     if (!res.ok) {
-      setMessage(data.error || "Failed to load championship round.");
+      setMessage(championshipErrorMessage(data.error, "LOAD", res.status));
       return;
     }
 
@@ -441,7 +442,9 @@ export default function ChampionshipPage() {
       syncChampionshipState(data);
       setMessage("Saved championship finalist pairing.");
     } else {
-      setMessage(data.error || "Failed to save championship pairing.");
+      setMessage(
+        championshipErrorMessage(data.error, "SAVE_FINALISTS", res.status)
+      );
     }
   }
 
@@ -498,45 +501,16 @@ export default function ChampionshipPage() {
       syncChampionshipState(data);
       setMessage(`Saved championship ballot ${index + 1}.`);
     } else {
-      setMessage(
-        data.error === "CONCURRENT_MODIFICATION"
-          ? "This championship ballot changed after it loaded. Reload before correcting it."
-          : data.error || "Failed to save championship ballot."
-      );
+      setMessage(championshipErrorMessage(data.error, "SAVE_BALLOT", res.status));
     }
   }
 
-  async function deleteBallot(index: number) {
-    const form = ballotForms[index];
-
-    if (!form.ballotId) {
-      resetDraft(index);
-      setMessage(`Reset unsaved championship ballot ${index + 1}.`);
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `Delete saved championship ballot ${index + 1}? Preliminary ballots are not affected.`
-    );
-
-    if (!confirmed) return;
-
-    const res = await authenticatedMutationFetch(
-      `/api/championship?ballotId=${form.ballotId}`,
-      {
-      method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      }
-    );
-    const data = await res.json();
-
-    if (res.ok) {
-      syncChampionshipState(data);
-      setMessage(`Deleted championship ballot ${index + 1}.`);
-    } else {
-      setMessage(data.error || "Failed to delete championship ballot.");
-    }
+  // Saved championship ballots keep their revision history and are changed
+  // only through a reasoned correction; only unsaved drafts can be cleared.
+  function clearUnsavedBallot(index: number) {
+    if (ballotForms[index].ballotId) return;
+    resetDraft(index);
+    setMessage(`Cleared unsaved championship ballot ${index + 1}.`);
   }
 
   return (
@@ -714,6 +688,12 @@ export default function ChampionshipPage() {
                       {form.ballotId ? "Saved ballot" : "Unsaved ballot"} · π{" "}
                       {prosecutionTotal} - Δ {defenseTotal}
                     </p>
+                    {form.ballotId ? (
+                      <p className="mt-1 text-sm text-neutral-700">
+                        Saved ballots are kept for audit. To change one, enter a
+                        correction reason and save the ballot again.
+                      </p>
+                    ) : null}
                   </div>
                   <div className="flex flex-col gap-2 md:flex-row">
                     <button
@@ -723,13 +703,15 @@ export default function ChampionshipPage() {
                     >
                       Reset Draft
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => deleteBallot(index)}
-                      className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
-                    >
-                      {form.ballotId ? "Delete Saved Ballot" : "Clear Unsaved Ballot"}
-                    </button>
+                    {form.ballotId ? null : (
+                      <button
+                        type="button"
+                        onClick={() => clearUnsavedBallot(index)}
+                        className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
+                      >
+                        Clear Unsaved Ballot
+                      </button>
+                    )}
                   </div>
                 </div>
 

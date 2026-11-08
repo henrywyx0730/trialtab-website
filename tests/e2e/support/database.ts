@@ -260,12 +260,24 @@ export async function cleanupBrowserTestDatabase(input: {
         where: { id: { in: [...state.fixtureIds.tournaments] } },
         select: { id: true },
       }),
+      // Teams and pairings created through the UI inside a fixture-owned
+      // Tournament are owned by the fixture too.
       database.team.findMany({
-        where: { id: { in: [...state.fixtureIds.teams] } },
+        where: {
+          OR: [
+            { id: { in: [...state.fixtureIds.teams] } },
+            { tournamentId: { in: [...state.fixtureIds.tournaments] } },
+          ],
+        },
         select: { id: true },
       }),
       database.pairing.findMany({
-        where: { id: { in: [...state.fixtureIds.pairings] } },
+        where: {
+          OR: [
+            { id: { in: [...state.fixtureIds.pairings] } },
+            { tournamentId: { in: [...state.fixtureIds.tournaments] } },
+          ],
+        },
         select: { id: true },
       }),
       database.judge.findMany({
@@ -277,6 +289,8 @@ export async function cleanupBrowserTestDatabase(input: {
         select: { id: true },
       }),
     ]);
+  const ownedPairingIds = pairingRows.map(({ id }) => id);
+  const ownedTeamIds = teamRows.map(({ id }) => id);
   const identityOwners = await database.tournamentIdentity.findMany({
     where: { id: { in: [...state.fixtureIds.identities] } },
     select: { id: true, claimedByUserId: true },
@@ -343,7 +357,7 @@ export async function cleanupBrowserTestDatabase(input: {
     : [];
   const providerEventIds = ids(providerEvents);
   const ballots = await database.ballot.findMany({
-    where: { pairingId: { in: [...state.fixtureIds.pairings] } },
+    where: { pairingId: { in: ownedPairingIds } },
     select: { id: true },
   });
   const ballotIds = ids(ballots);
@@ -375,7 +389,7 @@ export async function cleanupBrowserTestDatabase(input: {
     select: { id: true },
   });
   const roundRoles = await database.roundRoleAssignment.findMany({
-    where: { pairingId: { in: [...state.fixtureIds.pairings] } },
+    where: { pairingId: { in: ownedPairingIds } },
     select: { id: true },
   });
   const judgeConflicts = await database.judgeConflict.findMany({
@@ -383,7 +397,7 @@ export async function cleanupBrowserTestDatabase(input: {
     select: { id: true },
   });
   const assignments = await database.judgeAssignment.findMany({
-    where: { pairingId: { in: [...state.fixtureIds.pairings] } },
+    where: { pairingId: { in: ownedPairingIds } },
     select: { id: true },
   });
   const memberships = await database.tournamentMembership.findMany({
@@ -398,7 +412,7 @@ export async function cleanupBrowserTestDatabase(input: {
     select: { id: true },
   });
   const teamMembers = await database.teamMember.findMany({
-    where: { teamId: { in: [...state.fixtureIds.teams] } },
+    where: { teamId: { in: ownedTeamIds } },
     select: { id: true },
   });
   const userAccounts = await database.userAccount.findMany({

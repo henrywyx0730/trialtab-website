@@ -63,6 +63,10 @@ export type BrowserTestState = Readonly<{
     }>;
   }>;
   emptyTournament: Readonly<{ id: string; name: string }>;
+  simulation: Readonly<{
+    tournament: Readonly<{ id: string; name: string }>;
+    judges: ReadonlyArray<Readonly<{ id: string; name: string; token: string }>>;
+  }>;
   bootstrap: Readonly<{
     tournament: Readonly<{ id: string; name: string }>;
     grantSelector: string;
@@ -94,6 +98,17 @@ export type BrowserTestState = Readonly<{
   fixtureIds: BrowserTestFixtureIds;
 }>;
 
+// The four-team simulation starts with no teams or pairings. Its Judges are
+// separate accounts so other specs' membership and assignment views are
+// unchanged.
+const SIMULATION_JUDGE_KEYS = ["sim-1", "sim-2", "sim-3", "sim-4"] as const;
+export const SIMULATION_JUDGE_NAMES = [
+  "Simulation Judge One",
+  "Simulation Judge Two",
+  "Simulation Judge Three",
+  "Simulation Judge Four",
+] as const;
+
 export function createBrowserTestFixtureIds(
   fixtureId: string
 ): BrowserTestFixtureIds {
@@ -101,6 +116,8 @@ export function createBrowserTestFixtureIds(
     throw new Error("E2E seed rejected an invalid fixture identifier.");
   }
   const id = (suffix: string) => `${fixtureId}-${suffix}`;
+  const simulation = (prefix: string) =>
+    SIMULATION_JUDGE_KEYS.map((key) => id(`${prefix}-${key}`));
   return {
     tournaments: [
       id("tournament"),
@@ -108,6 +125,7 @@ export function createBrowserTestFixtureIds(
       id("tournament-foreign"),
       id("tournament-empty"),
       id("tournament-bootstrap"),
+      id("tournament-simulation"),
     ],
     teams: [
       id("team-101"),
@@ -132,6 +150,7 @@ export function createBrowserTestFixtureIds(
       id("judge-a-6v6"),
       id("judge-c-empty"),
       id("judge-revocable"),
+      ...simulation("judge"),
     ],
     users: [
       id("user-judge-a"),
@@ -139,6 +158,7 @@ export function createBrowserTestFixtureIds(
       id("user-judge-c"),
       id("user-judge-revocable"),
       id("user-admin"),
+      ...simulation("user-judge"),
     ],
     userEmails: [
       id("email-judge-a"),
@@ -146,6 +166,7 @@ export function createBrowserTestFixtureIds(
       id("email-judge-c"),
       id("email-judge-revocable"),
       id("email-admin"),
+      ...simulation("email-judge"),
     ],
     memberships: [
       id("membership-judge-a"),
@@ -156,6 +177,8 @@ export function createBrowserTestFixtureIds(
       id("membership-admin-empty"),
       id("membership-judge-c-empty"),
       id("membership-judge-revocable"),
+      id("membership-admin-simulation"),
+      ...simulation("membership-judge"),
     ],
     identities: [
       id("identity-judge-a"),
@@ -164,6 +187,7 @@ export function createBrowserTestFixtureIds(
       id("identity-judge-a-6v6"),
       id("identity-judge-c-empty"),
       id("identity-judge-revocable"),
+      ...simulation("identity-judge"),
     ],
     assignments: [
       id("assignment-judge-a"),
@@ -660,7 +684,87 @@ export async function seedBrowserTestDatabase(input: {
       },
     });
 
+    const simulationTournament = {
+      id: id("tournament-simulation"),
+      name: "TrialTab E2E Four-Team Simulation",
+    };
+    const simulationJudges = SIMULATION_JUDGE_KEYS.map((key, index) => ({
+      key,
+      userId: id(`user-judge-${key}`),
+      judgeId: id(`judge-${key}`),
+      name: SIMULATION_JUDGE_NAMES[index],
+    }));
+    await database.tournament.create({
+      data: {
+        id: simulationTournament.id,
+        name: simulationTournament.name,
+        rounds: 1,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
+      },
+    });
+    await database.judge.createMany({
+      data: simulationJudges.map((judge) => ({
+        id: judge.judgeId,
+        tournamentId: simulationTournament.id,
+        name: judge.name,
+        accessCode: id(`legacy-judge-${judge.key}`),
+      })),
+    });
+    await database.user.createMany({
+      data: simulationJudges.map((judge) => ({ id: judge.userId })),
+    });
+    await database.userEmail.createMany({
+      data: simulationJudges.map((judge) => ({
+        id: id(`email-judge-${judge.key}`),
+        userId: judge.userId,
+        displayEmail: `judge-${judge.key}@example.test`,
+        normalizedEmail: `judge-${judge.key}@example.test`,
+        verifiedAt: now,
+        isPrimary: true,
+      })),
+    });
+    const simulationMemberships = [
+      {
+        id: id("membership-admin-simulation"),
+        userId: admin.id,
+        role: "ADMIN" as const,
+      },
+      ...simulationJudges.map((judge) => ({
+        id: id(`membership-judge-${judge.key}`),
+        userId: judge.userId,
+        role: "JUDGE" as const,
+      })),
+    ];
+    await database.tournamentMembership.createMany({
+      data: simulationMemberships.map((membership) => ({
+        ...membership,
+        tournamentId: simulationTournament.id,
+      })),
+    });
+    await database.tournamentRoleGrant.createMany({
+      data: simulationMemberships.map((membership) => ({
+        membershipId: membership.id,
+        role: membership.role,
+      })),
+    });
+    await database.tournamentIdentity.createMany({
+      data: simulationJudges.map((judge) => ({
+        id: id(`identity-judge-${judge.key}`),
+        tournamentId: simulationTournament.id,
+        type: "JUDGE" as const,
+        claimedByUserId: judge.userId,
+        judgeId: judge.judgeId,
+        claimedAt: now,
+      })),
+    });
+
     const sessions = createSessionLifecycleService({ database });
+    const simulationSessions = await Promise.all(
+      simulationJudges.map((judge) =>
+        sessions.createForUser({ userId: judge.userId, now })
+      )
+    );
     const [
       judgeASession,
       judgeASignOutSession,
@@ -726,6 +830,14 @@ export async function seedBrowserTestDatabase(input: {
         teams: { prosecution: sixProsecution, defense: sixDefense },
       },
       emptyTournament,
+      simulation: {
+        tournament: simulationTournament,
+        judges: simulationJudges.map((judge, index) => ({
+          id: judge.userId,
+          name: judge.name,
+          token: simulationSessions[index].token,
+        })),
+      },
       bootstrap: {
         tournament: bootstrapTournament,
         grantSelector: bootstrapGrantSelector,
@@ -764,6 +876,7 @@ export async function seedBrowserTestDatabase(input: {
           adminSession.session.id,
           adminSignOutSession.session.id,
           adminBallotSignOutSession.session.id,
+          ...simulationSessions.map(({ session }) => session.id),
           id("session-expired"),
         ],
       },

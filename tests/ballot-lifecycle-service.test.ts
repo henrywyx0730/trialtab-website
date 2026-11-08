@@ -407,6 +407,61 @@ test("Judge submission requires a complete valid score structure", () =>
     );
   }));
 
+test("award nominations allow one student per rank and one rank per student", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: [],
+      awardNominations: [],
+    });
+    const nomination = (
+      category: "attorney" | "witness",
+      rank: number,
+      studentName: string,
+      side: "P" | "D" = "P"
+    ) => ({ category, rank, studentName, side });
+    const rejected = [
+      // The same rank twice in one category.
+      [nomination("attorney", 1, "Alice"), nomination("attorney", 1, "Bea", "D")],
+      // Six copies of one nomination.
+      Array.from({ length: 6 }, () => nomination("attorney", 1, "Alice")),
+      // The same student at two ranks of one category (names are trimmed).
+      [nomination("attorney", 1, "Alice"), nomination("attorney", 2, " Alice ")],
+    ];
+    for (const awardNominations of rejected) {
+      await rejectsWithCode(
+        lifecycle.submitJudgeBallot({
+          userId: "judge-user",
+          ballotId: draft.ballot.id,
+          expectedRevisionNumber: 1,
+          judgeName: "Judge A",
+          scores: completeScores(),
+          awardNominations,
+        }),
+        "INVALID_INPUT"
+      );
+    }
+    assert.equal(await database.awardNomination.count({ where: { ballotId: draft.ballot.id } }), 0);
+
+    // One student may hold an attorney and a witness nomination.
+    const submitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [
+        nomination("attorney", 1, "Alice"),
+        nomination("attorney", 2, "Bea", "D"),
+        nomination("witness", 1, "Alice"),
+      ],
+    });
+    assert.equal(submitted.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(await database.awardNomination.count({ where: { ballotId: draft.ballot.id } }), 3);
+  }));
+
 test("concurrent Judge draft creation cannot create duplicate online Ballots", () =>
   fixture(async ({ database, lifecycle }) => {
     const attempts = await Promise.allSettled([

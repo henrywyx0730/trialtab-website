@@ -381,3 +381,90 @@ test("browser cleanup rolls back every deletion when an unowned relationship blo
     temporary.cleanup();
   }
 });
+
+test("browser cleanup removes UI-created teams, pairings, and Ballots only inside fixture tournaments", async () => {
+  const temporary = createDisposableTestDatabase("trialtab-e2e-cleanup-created-");
+  deployCommittedMigrations(process.cwd(), temporary);
+  const configuration = resolveBrowserTestDatabaseConfiguration({
+    DATABASE_URL: temporary.databaseUrl,
+  });
+  const database = createBrowserTestDatabaseClient(configuration);
+  const fixtureId = "e2e-cleanup-created";
+  const fixtureIds = createBrowserTestFixtureIds(fixtureId);
+  try {
+    for (const id of [fixtureIds.tournaments[0], "unrelated-tournament"]) {
+      await database.tournament.create({
+        data: { id, name: id, rounds: 1, format: "4v4" },
+      });
+      await database.team.createMany({
+        data: [
+          { id: `${id}-p`, tournamentId: id, teamNumber: "1" },
+          { id: `${id}-d`, tournamentId: id, teamNumber: "2" },
+        ],
+      });
+      await database.teamMember.create({
+        data: { id: `${id}-member`, teamId: `${id}-p`, name: "Student" },
+      });
+      await database.pairing.create({
+        data: {
+          id: `${id}-pairing`,
+          tournamentId: id,
+          roundNumber: 1,
+          prosecutionId: `${id}-p`,
+          defenseId: `${id}-d`,
+        },
+      });
+      await database.ballot.create({
+        data: {
+          id: `${id}-ballot`,
+          pairingId: `${id}-pairing`,
+          judgeName: "Paper Judge",
+          lifecycleStatus: "SUBMITTED",
+          submitted: true,
+        },
+      });
+      await database.score.create({
+        data: { id: `${id}-score`, ballotId: `${id}-ballot`, side: "P", category: "opening", value: 8 },
+      });
+    }
+
+    await cleanupBrowserTestDatabase({
+      configuration,
+      database,
+      state: {
+        database: {
+          backend: "sqlite",
+          databaseIdentity: configuration.databaseIdentity,
+        },
+        fixtureId,
+        fixtureIds,
+      },
+    });
+
+    const remaining = async (tournamentId: string) => ({
+      tournaments: await database.tournament.count({ where: { id: tournamentId } }),
+      teams: await database.team.count({ where: { tournamentId } }),
+      pairings: await database.pairing.count({ where: { tournamentId } }),
+      ballots: await database.ballot.count({ where: { pairing: { tournamentId } } }),
+      members: await database.teamMember.count({ where: { team: { tournamentId } } }),
+    });
+    assert.deepEqual(await remaining(fixtureIds.tournaments[0]), {
+      tournaments: 0,
+      teams: 0,
+      pairings: 0,
+      ballots: 0,
+      members: 0,
+    });
+    assert.deepEqual(await remaining("unrelated-tournament"), {
+      tournaments: 1,
+      teams: 2,
+      pairings: 1,
+      ballots: 1,
+      members: 1,
+    });
+    assert.equal(await database.score.count(), 1);
+  } finally {
+    await database.$disconnect();
+    temporary.cleanup();
+  }
+});

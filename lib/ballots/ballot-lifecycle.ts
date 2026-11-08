@@ -200,8 +200,12 @@ function normalizeScores(
   return scores;
 }
 
+// Both Ballot UIs offer one slot per category and rank (1-4) and never list the
+// same student twice within a category; the server enforces the same shape.
 function normalizeAwards(values: readonly BallotAwardInput[]) {
   if (!Array.isArray(values)) reject("INVALID_INPUT");
+  const ranks = new Set<string>();
+  const students = new Set<string>();
   return values.map((value) => {
     const studentName =
       value && typeof value.studentName === "string"
@@ -217,6 +221,11 @@ function normalizeAwards(values: readonly BallotAwardInput[]) {
     ) {
       reject("INVALID_INPUT");
     }
+    const rankKey = `${value.category}:${value.rank}`;
+    const studentKey = `${value.category}:${value.side}:${studentName}`;
+    if (ranks.has(rankKey) || students.has(studentKey)) reject("INVALID_INPUT");
+    ranks.add(rankKey);
+    students.add(studentKey);
     return { ...value, studentName };
   });
 }

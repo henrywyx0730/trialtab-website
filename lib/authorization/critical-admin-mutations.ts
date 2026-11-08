@@ -12,6 +12,11 @@ import {
   type BallotScoreInput,
 } from "@/lib/ballots/ballot-lifecycle";
 
+import {
+  isRetryableSerializableTransactionError,
+  runSerializableTransactionWithRetry,
+} from "@/lib/database/serializable-transaction";
+
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
 
@@ -32,7 +37,9 @@ type Dependencies = {
 type MutationErrorCode =
   | "INVALID_REQUEST"
   | "RESOURCE_NOT_FOUND"
-  | "MUTATION_CONFLICT";
+  | "MUTATION_CONFLICT"
+  | "CONCURRENT_MODIFICATION"
+  | "CHAMPIONSHIP_CONFLICT";
 
 class CriticalAdminMutationError extends Error {
   constructor(readonly code: MutationErrorCode) {
@@ -75,6 +82,8 @@ function errorResponse(error: unknown) {
       INVALID_REQUEST: 400,
       RESOURCE_NOT_FOUND: 404,
       MUTATION_CONFLICT: 409,
+      CONCURRENT_MODIFICATION: 409,
+      CHAMPIONSHIP_CONFLICT: 409,
     };
     return response({ error: error.code }, statuses[error.code]);
   }
@@ -106,6 +115,17 @@ function readOptionalString(value: unknown) {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed || null;
+}
+
+function requiredTeamNumber(value: unknown) {
+  const text =
+    typeof value === "string"
+      ? value.trim()
+      : typeof value === "number" && Number.isSafeInteger(value)
+        ? String(value)
+        : "";
+  if (!text) reject("INVALID_REQUEST");
+  return text;
 }
 
 function readUntrimmedOptionalString(value: unknown) {
@@ -164,10 +184,23 @@ function compareTeamNumbers(a: string, b: string) {
   return a.localeCompare(b);
 }
 
+// A tournament has at most one final. If more than one exists, which result is
+// shown would be arbitrary, so every championship operation fails closed.
+async function requireSingleChampionship(
+  database: Prisma.TransactionClient,
+  tournamentId: string
+) {
+  const finals = await database.pairing.count({
+    where: { tournamentId, isChampionship: true },
+  });
+  if (finals > 1) reject("CHAMPIONSHIP_CONFLICT");
+}
+
 async function loadChampionship(
   database: Prisma.TransactionClient,
   tournamentId: string
 ) {
+  await requireSingleChampionship(database, tournamentId);
   const [teams, pairing] = await Promise.all([
     database.team.findMany({ where: { tournamentId } }),
     database.pairing.findFirst({
@@ -238,12 +271,19 @@ export function createCriticalAdminMutationHandlers(
       const actor = await authenticated(request);
       const input = await body(request);
       const tournamentId = requiredString(input.tournamentId);
-      const teamNumber = requiredString(String(input.teamNumber ?? ""));
+      const teamNumber = requiredTeamNumber(input.teamNumber);
       const team = await dependencies.database.$transaction(async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
           userId: actor.userId,
           tournamentId,
         });
+        // Team number identifies a team within its tournament (the Teams page
+        // reports a conflict as a duplicate team number).
+        const duplicate = await tx.team.findFirst({
+          where: { tournamentId, teamNumber },
+          select: { id: true },
+        });
+        if (duplicate) reject("MUTATION_CONFLICT");
         return tx.team.create({
           data: {
             tournamentId,
@@ -310,11 +350,19 @@ export function createCriticalAdminMutationHandlers(
       const tournamentId = requiredString(input.tournamentId);
       const prosecutionId = requiredString(input.prosecutionId);
       const defenseId = requiredString(input.defenseId);
-      if (!input.roundNumber || prosecutionId === defenseId) {
+      if (prosecutionId === defenseId) reject("INVALID_REQUEST");
+      const roundNumber = input.roundNumber;
+      if (
+        typeof roundNumber !== "number" ||
+        !Number.isSafeInteger(roundNumber) ||
+        roundNumber < 1
+      ) {
         reject("INVALID_REQUEST");
       }
-      const roundNumber = Number(input.roundNumber);
-      const isChampionship = Boolean(input.isChampionship);
+      // Finals are created and changed only through the Championship workflow.
+      if (input.isChampionship !== undefined && input.isChampionship !== false) {
+        reject("INVALID_REQUEST");
+      }
       const allLossPenalty = readCourtroomAllLossPenalty(input);
       const pairing = await dependencies.database.$transaction(async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
@@ -326,32 +374,35 @@ export function createCriticalAdminMutationHandlers(
           defenseId,
         ]);
 
-        if (!isChampionship) {
-          const existingPairings = await tx.pairing.findMany({
-            where: { tournamentId, isChampionship: false },
-            select: {
-              roundNumber: true,
-              prosecutionId: true,
-              defenseId: true,
-            },
-          });
-          const sameRoundConflict = existingPairings.some(
-            (existing) =>
-              existing.roundNumber === roundNumber &&
-              [existing.prosecutionId, existing.defenseId].some((teamId) =>
-                [prosecutionId, defenseId].includes(teamId)
-              )
-          );
-          if (sameRoundConflict) reject("MUTATION_CONFLICT");
-          if (
-            existingPairings.some(
-              (existing) =>
-                existing.roundNumber < roundNumber &&
-                sameMatchup(existing, prosecutionId, defenseId)
+        const tournament = await tx.tournament.findUniqueOrThrow({
+          where: { id: tournamentId },
+          select: { rounds: true },
+        });
+        if (roundNumber > tournament.rounds) reject("INVALID_REQUEST");
+        const existingPairings = await tx.pairing.findMany({
+          where: { tournamentId, isChampionship: false },
+          select: {
+            roundNumber: true,
+            prosecutionId: true,
+            defenseId: true,
+          },
+        });
+        const sameRoundConflict = existingPairings.some(
+          (existing) =>
+            existing.roundNumber === roundNumber &&
+            [existing.prosecutionId, existing.defenseId].some((teamId) =>
+              [prosecutionId, defenseId].includes(teamId)
             )
-          ) {
-            reject("MUTATION_CONFLICT");
-          }
+        );
+        if (sameRoundConflict) reject("MUTATION_CONFLICT");
+        // Teams meet at most once in preliminary rounds, whichever round is
+        // entered first.
+        if (
+          existingPairings.some((existing) =>
+            sameMatchup(existing, prosecutionId, defenseId)
+          )
+        ) {
+          reject("MUTATION_CONFLICT");
         }
 
         return tx.pairing.create({
@@ -363,7 +414,7 @@ export function createCriticalAdminMutationHandlers(
             room: readUntrimmedOptionalString(input.room),
             prosecutionAllLossPenalty: allLossPenalty,
             defenseAllLossPenalty: allLossPenalty,
-            isChampionship,
+            isChampionship: false,
             presidingJudgeName: readOptionalString(input.presidingJudgeName),
             scoringJudgeNames: readOptionalString(input.scoringJudgeNames),
           },
@@ -396,6 +447,12 @@ export function createCriticalAdminMutationHandlers(
           userId: actor.userId,
           resource: { type: "PAIRING", id },
         });
+        const existing = await tx.pairing.findUnique({
+          where: { id },
+          select: { isChampionship: true },
+        });
+        if (!existing) reject("RESOURCE_NOT_FOUND");
+        if (existing.isChampionship) reject("MUTATION_CONFLICT");
         return tx.pairing.update({ where: { id }, data });
       });
       return response(pairing, 200);
@@ -413,10 +470,19 @@ export function createCriticalAdminMutationHandlers(
         });
         const pairing = await tx.pairing.findUnique({
           where: { id },
-          include: { _count: { select: { ballots: true } } },
+          include: {
+            _count: {
+              select: { ballots: true, judgeAssignments: true, roleAssignments: true },
+            },
+          },
         });
         if (!pairing) reject("RESOURCE_NOT_FOUND");
-        if (pairing.isChampionship || pairing._count.ballots > 0) {
+        if (
+          pairing.isChampionship ||
+          pairing._count.ballots > 0 ||
+          pairing._count.judgeAssignments > 0 ||
+          pairing._count.roleAssignments > 0
+        ) {
           reject("MUTATION_CONFLICT");
         }
         await tx.pairing.delete({ where: { id } });
@@ -504,7 +570,11 @@ export function createCriticalAdminMutationHandlers(
       const prosecutionId = requiredString(input.prosecutionId);
       const defenseId = requiredString(input.defenseId);
       if (prosecutionId === defenseId) reject("INVALID_REQUEST");
-      const result = await dependencies.database.$transaction(async (tx) => {
+      // Serializable with retry so two concurrent saves cannot both create a
+      // final.
+      const result = await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
           userId: actor.userId,
           tournamentId,
@@ -513,6 +583,7 @@ export function createCriticalAdminMutationHandlers(
           prosecutionId,
           defenseId,
         ]);
+        await requireSingleChampionship(tx, tournamentId);
         const existing = await tx.pairing.findFirst({
           where: { tournamentId, isChampionship: true },
           include: { ballots: { select: { id: true } } },
@@ -552,6 +623,12 @@ export function createCriticalAdminMutationHandlers(
           });
         }
         return loadChampionship(tx, tournamentId);
+        }
+      ).catch((error: unknown) => {
+        if (isRetryableSerializableTransactionError(error)) {
+          reject("CONCURRENT_MODIFICATION");
+        }
+        throw error;
       });
       return response(result, 200);
     });
@@ -568,6 +645,7 @@ export function createCriticalAdminMutationHandlers(
         select: { id: true, tournamentId: true, isChampionship: true },
       });
       if (!pairing || !pairing.isChampionship) reject("RESOURCE_NOT_FOUND");
+      await requireSingleChampionship(dependencies.database, pairing.tournamentId);
       if (input.ballotId) {
         const ballotId = requiredString(input.ballotId);
         const ballot = await dependencies.database.ballot.findUnique({

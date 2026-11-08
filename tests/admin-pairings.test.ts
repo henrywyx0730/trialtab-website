@@ -171,8 +171,12 @@ test("Pairings page uses live ADMIN scope and round-oriented controls", () => {
   assert.match(source, /navigationVersion\.current !== expectedNavigationVersion/);
   assert.match(
     mutationSource,
-    /if \(!input\.roundNumber \|\| prosecutionId === defenseId\) \{\s*reject\("INVALID_REQUEST"\);/
+    /if \(prosecutionId === defenseId\) reject\("INVALID_REQUEST"\);/
   );
+  // Rounds are whole numbers within the tournament (behavior is covered in
+  // critical-admin-mutations.test.ts).
+  assert.match(mutationSource, /!Number\.isSafeInteger\(roundNumber\)/);
+  assert.match(mutationSource, /roundNumber > tournament\.rounds/);
   assert.doesNotMatch(
     source,
     /numtAccount|accessCode|\/api\/login|role\s*===\s*["']ADMIN/

@@ -352,15 +352,13 @@ export default function PairingsPage() {
       });
       return;
     }
-    const previousMatchup = workspaceState.pairings.some(
-      (pairing) =>
-        pairing.roundNumber < formRoundNumber &&
-        sameMatchup(pairing, prosecutionId, defenseId)
+    const previousMatchup = workspaceState.pairings.some((pairing) =>
+      sameMatchup(pairing, prosecutionId, defenseId)
     );
     if (previousMatchup) {
       setNotice({
         kind: "ERROR",
-        text: "These teams already played in a previous round.",
+        text: "These teams are already paired in another round.",
       });
       return;
     }
