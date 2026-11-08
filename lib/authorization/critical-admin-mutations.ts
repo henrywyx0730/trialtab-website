@@ -175,6 +175,24 @@ async function requireTeamsInTournament(
   if (count !== uniqueIds.length) reject("RESOURCE_NOT_FOUND");
 }
 
+// Check-then-insert writes (team number, pairing conflicts, the single final)
+// run Serializable with retry: under PostgreSQL's default Read Committed,
+// concurrent requests could all pass the same check and all insert. A retry
+// re-runs the checks; exhausted retries become a bounded 409.
+async function serializableMutation<TResult>(
+  database: PrismaClient,
+  operation: (transaction: Prisma.TransactionClient) => Promise<TResult>
+) {
+  try {
+    return await runSerializableTransactionWithRetry(database, operation);
+  } catch (error) {
+    if (isRetryableSerializableTransactionError(error)) {
+      reject("CONCURRENT_MODIFICATION");
+    }
+    throw error;
+  }
+}
+
 function compareTeamNumbers(a: string, b: string) {
   const numericA = Number(a);
   const numericB = Number(b);
@@ -272,7 +290,7 @@ export function createCriticalAdminMutationHandlers(
       const input = await body(request);
       const tournamentId = requiredString(input.tournamentId);
       const teamNumber = requiredTeamNumber(input.teamNumber);
-      const team = await dependencies.database.$transaction(async (tx) => {
+      const team = await serializableMutation(dependencies.database, async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
           userId: actor.userId,
           tournamentId,
@@ -364,7 +382,7 @@ export function createCriticalAdminMutationHandlers(
         reject("INVALID_REQUEST");
       }
       const allLossPenalty = readCourtroomAllLossPenalty(input);
-      const pairing = await dependencies.database.$transaction(async (tx) => {
+      const pairing = await serializableMutation(dependencies.database, async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
           userId: actor.userId,
           tournamentId,
@@ -570,9 +588,8 @@ export function createCriticalAdminMutationHandlers(
       const prosecutionId = requiredString(input.prosecutionId);
       const defenseId = requiredString(input.defenseId);
       if (prosecutionId === defenseId) reject("INVALID_REQUEST");
-      // Serializable with retry so two concurrent saves cannot both create a
-      // final.
-      const result = await runSerializableTransactionWithRetry(
+      // Two concurrent saves must not both create a final.
+      const result = await serializableMutation(
         dependencies.database,
         async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
@@ -624,12 +641,7 @@ export function createCriticalAdminMutationHandlers(
         }
         return loadChampionship(tx, tournamentId);
         }
-      ).catch((error: unknown) => {
-        if (isRetryableSerializableTransactionError(error)) {
-          reject("CONCURRENT_MODIFICATION");
-        }
-        throw error;
-      });
+      );
       return response(result, 200);
     });
   }

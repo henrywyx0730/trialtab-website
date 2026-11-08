@@ -58,6 +58,9 @@ function mutationError(
   result: Exclude<AdminTeamMutationResult, { kind: "SUCCESS" }>
 ) {
   if (result.kind === "INVALID") {
+    if (result.error === "CONCURRENT_MODIFICATION") {
+      return "Teams changed while this was saving. Reload the page, then try again.";
+    }
     return result.error === "INVALID_REQUEST"
       ? "Check the team number and name, then try again."
       : "That team could not be saved. Check for a duplicate team number.";

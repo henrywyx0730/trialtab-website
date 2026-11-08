@@ -688,6 +688,43 @@ test("concurrent finalist saves leave exactly one final", () =>
     assert.equal(await database.pairing.count({ where: { tournamentId: "tournament-b", isChampionship: true } }), 1);
   }));
 
+// On PostgreSQL the default isolation (Read Committed) let concurrent requests
+// pass the same duplicate check and all insert (B.8.1). SQLite cannot reproduce
+// that race, so this pins the protection: Serializable, retried, and a bounded
+// 409 once retries are exhausted.
+test("team, pairing and finalist creation retry Serializable conflicts, then return 409", async () => {
+  const cases = [
+    { handler: "createTeam", body: { tournamentId: "tournament-a", teamNumber: "999" } },
+    { handler: "createPairing", body: { tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a1", defenseId: "team-a2" } },
+    { handler: "saveChampionship", body: { tournamentId: "tournament-a", prosecutionId: "team-a1", defenseId: "team-a2" } },
+  ] as const;
+  for (const { handler, body: input } of cases) {
+    const isolationLevels: unknown[] = [];
+    const handlers = createCriticalAdminMutationHandlers({
+      database: {
+        async $transaction(_operation: unknown, options?: { isolationLevel?: string }) {
+          isolationLevels.push(options?.isolationLevel);
+          throw Object.assign(new Error("write conflict"), { code: "P2034" });
+        },
+      } as unknown as PrismaClient,
+      async authenticateMutation() {
+        return { userId: "admin-a", sessionId: "session-a" };
+      },
+      now: () => now,
+    });
+    const response = await handlers[handler](
+      new Request(`${origin}/api/test`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(input),
+      })
+    );
+    assert.equal(response.status, 409, handler);
+    assert.deepEqual(await body(response), { error: "CONCURRENT_MODIFICATION" }, handler);
+    assert.deepEqual(isolationLevels, ["Serializable", "Serializable", "Serializable"], handler);
+  }
+});
+
 test("ADMIN ballot mutations preserve scoring and atomically replace child rows", () =>
   fixture(async ({ database, handlers, request }) => {
     const createdResponse = await handlers.createBallot(

@@ -83,6 +83,9 @@ function mutationError(
   operation: "CREATE" | "DELETE"
 ) {
   if (result.kind === "INVALID") {
+    if (result.error === "CONCURRENT_MODIFICATION") {
+      return "Pairings changed while this was saving. Reload the page, then try again.";
+    }
     return result.error === "MUTATION_CONFLICT"
       ? operation === "CREATE"
         ? "That pairing conflicts with an existing round or matchup."
