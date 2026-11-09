@@ -3,6 +3,11 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import {
+  officialRosterSaveMessage,
+  saveOfficialRoster,
+} from "@/lib/authorization/admin-roster-client";
+
 const STATE_WITNESSES = ["Morgan Hale", "Taylor Brooks", "Avery Reed, M.D."];
 const DEFENSE_WITNESSES = ["Alex Carter", "Riley Stone, M.D.", "Jordan Miller"];
 
@@ -124,11 +129,17 @@ export default function RostersPage() {
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [selectedPairingId, setSelectedPairingId] = useState("");
   const [side, setSide] = useState<"P" | "D">("P");
-  const [members, setMembers] = useState<TeamMember[]>([]);
+  // Members are kept with the team they were loaded for, so switching to a
+  // pairing of the same team keeps them and another team's never show.
+  const [loadedMembers, setLoadedMembers] = useState<{
+    teamId: string;
+    members: TeamMember[];
+  }>({ teamId: "", members: [] });
   const [witness1, setWitness1] = useState(STATE_WITNESSES[0]);
   const [witness2, setWitness2] = useState(STATE_WITNESSES[1]);
   const [roles, setRoles] = useState<RosterRole[]>(buildRosterRoles("P"));
   const [message, setMessage] = useState("");
+  const [saving, setSaving] = useState(false);
 
   const selectedPairing = useMemo(
     () => pairings.find((pairing) => pairing.id === selectedPairingId),
@@ -141,6 +152,11 @@ export default function RostersPage() {
       ? selectedPairing.prosecutionTeam
       : selectedPairing.defenseTeam;
   }, [selectedPairing, side]);
+
+  const members =
+    selectedTeam?.id && loadedMembers.teamId === selectedTeam.id
+      ? loadedMembers.members
+      : [];
 
   const witnessPool = side === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
 
@@ -162,9 +178,13 @@ export default function RostersPage() {
   useEffect(() => {
     if (!selectedTournamentId) return;
 
+    let current = true;
+
     async function loadPairings() {
       const res = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
       const data = await res.json();
+      // Ignore a response for a tournament that is no longer selected.
+      if (!current) return;
 
       setPairings(data);
 
@@ -176,28 +196,42 @@ export default function RostersPage() {
     }
 
     loadPairings();
+    return () => {
+      current = false;
+    };
   }, [selectedTournamentId]);
 
   useEffect(() => {
     if (!selectedTeam?.id) return;
 
+    let current = true;
+    const teamId = selectedTeam.id;
+
     async function loadMembers() {
-      const res = await fetch(`/api/team-members?teamId=${selectedTeam?.id}`);
+      const res = await fetch(`/api/team-members?teamId=${teamId}`);
       const data = await res.json();
-      setMembers(data);
+      if (current) setLoadedMembers({ teamId, members: data });
     }
 
     loadMembers();
+    return () => {
+      current = false;
+    };
   }, [selectedTeam?.id]);
 
   useEffect(() => {
     if (!selectedPairingId || !selectedTeam?.id) return;
+
+    let current = true;
 
     async function loadSavedRoster() {
       const res = await fetch(
         `/api/rosters?pairingId=${selectedPairingId}&teamId=${selectedTeam?.id}&side=${side}`
       );
       const data: SavedAssignment[] = await res.json();
+      // A late response for a previously selected pairing or side must not
+      // replace the form, or saving would write it onto the selected pairing.
+      if (!current) return;
 
       const nextRoles = buildRosterRoles(side).map((role) => {
         const saved = data.find(
@@ -213,6 +247,9 @@ export default function RostersPage() {
     }
 
     loadSavedRoster();
+    return () => {
+      current = false;
+    };
   }, [selectedPairingId, selectedTeam?.id, side]);
 
   function updateRole(key: string, memberId: string) {
@@ -226,7 +263,6 @@ export default function RostersPage() {
   function changeSide(nextSide: "P" | "D") {
     const nextPool = nextSide === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
     setSide(nextSide);
-    setMembers([]);
     setWitness1(nextPool[0]);
     setWitness2(nextPool[1]);
     setRoles(buildRosterRoles(nextSide));
@@ -247,12 +283,9 @@ export default function RostersPage() {
       return;
     }
 
-    const res = await fetch("/api/rosters", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
+    setSaving(true);
+    try {
+      const result = await saveOfficialRoster({
         pairingId: selectedPairing.id,
         teamId: selectedTeam.id,
         side,
@@ -263,15 +296,10 @@ export default function RostersPage() {
           role: role.role,
           witnessSlot: role.witnessSlot,
         })),
-      }),
-    });
-
-    const data = await res.json();
-
-    if (res.ok) {
-      setMessage(`Saved ${data.length} roster assignments.`);
-    } else {
-      setMessage(data.error || "Something went wrong");
+      });
+      setMessage(officialRosterSaveMessage(result));
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -300,7 +328,6 @@ export default function RostersPage() {
               value={selectedTournamentId}
               onChange={(e) => {
                 setSelectedTournamentId(e.target.value);
-                setMembers([]);
               }}
             >
               <option value="">Please Select</option>
@@ -321,7 +348,6 @@ export default function RostersPage() {
               value={selectedPairingId}
               onChange={(e) => {
                 setSelectedPairingId(e.target.value);
-                setMembers([]);
               }}
             >
               <option value="">Please Select</option>
@@ -522,11 +548,19 @@ export default function RostersPage() {
             </div>
           </section>
 
-          <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
-            Save Official Roster
+          <button
+            type="submit"
+            disabled={saving}
+            className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {saving ? "Saving..." : "Save Official Roster"}
           </button>
 
-          {message && <p className="text-sm text-black">{message}</p>}
+          {message && (
+            <p role="status" className="text-sm text-black">
+              {message}
+            </p>
+          )}
         </form>
 
         <section className="rounded-2xl border border-neutral-300 bg-white p-6">
