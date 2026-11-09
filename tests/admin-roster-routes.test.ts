@@ -117,6 +117,8 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
       data: [
         { id: "team-a1", tournamentId: "tournament-a", teamNumber: "101" },
         { id: "team-a2", tournamentId: "tournament-a", teamNumber: "102" },
+        { id: "team-b1", tournamentId: "tournament-b", teamNumber: "201" },
+        { id: "team-b2", tournamentId: "tournament-b", teamNumber: "202" },
       ],
     });
     await prisma.teamMember.createMany({
@@ -124,10 +126,14 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
         { id: "member-1", teamId: "team-a1", name: "Fixture Student One" },
         { id: "member-2", teamId: "team-a1", name: "Fixture Student Two" },
         { id: "member-opponent", teamId: "team-a2", name: "Fixture Opponent" },
+        { id: "member-b1", teamId: "team-b1", name: "Fixture Foreign Student" },
       ],
     });
-    await prisma.pairing.create({
-      data: { id: "pairing-a", tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a1", defenseId: "team-a2" },
+    await prisma.pairing.createMany({
+      data: [
+        { id: "pairing-a", tournamentId: "tournament-a", roundNumber: 1, prosecutionId: "team-a1", defenseId: "team-a2" },
+        { id: "pairing-b", tournamentId: "tournament-b", roundNumber: 1, prosecutionId: "team-b1", defenseId: "team-b2" },
+      ],
     });
     await prisma.roundRoleAssignment.create({
       data: { id: "roster-existing", pairingId: "pairing-a", teamId: "team-a1", memberId: "member-1", side: "P", role: "opening" },
@@ -218,6 +224,22 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
     }
     const foreignMember = officialRosterBody({ "opening:none": "member-opponent" });
     assert.equal((await rosterPost("admin-a", foreignMember)).status, 404);
+    assert.deepEqual(await persisted(), original);
+
+    // No cross-tournament mutation: another tournament's pairing, team or
+    // member is never accepted under tournament A, even by a valid ADMIN.
+    const crossTournament = [
+      { ...pageBody, pairingId: "pairing-b" },
+      { ...pageBody, teamId: "team-b1" },
+      officialRosterBody({ "opening:none": "member-b1" }),
+    ];
+    for (const body of crossTournament) {
+      assert.equal((await rosterPost("admin-a", body)).status, 404);
+    }
+    assert.equal(
+      await prisma.roundRoleAssignment.count({ where: { pairingId: "pairing-b" } }),
+      0
+    );
     assert.deepEqual(await persisted(), original);
 
     // The otherwise identical request with the Session CSRF token succeeds.

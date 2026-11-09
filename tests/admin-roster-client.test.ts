@@ -114,5 +114,5 @@ test("Official Roster page saves only through the CSRF-aware roster client", () 
   assert.doesNotMatch(source, /fetch\("\/api\/rosters"/);
   assert.doesNotMatch(source, /method:\s*"POST"/);
   assert.doesNotMatch(source, /data\.error \|\| "Something went wrong"/);
-  assert.match(source, /disabled=\{saving\}/);
+  assert.match(source, /disabled=\{saving[ }]/);
 });

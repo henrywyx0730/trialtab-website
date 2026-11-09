@@ -4,6 +4,15 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import {
+  loadAdminDashboard,
+  selectAuthorizedAdminTournament,
+  type AdminTournament,
+} from "@/lib/authorization/admin-dashboard-client";
+import {
+  loadAdminPairings,
+  type AdminPairing,
+} from "@/lib/authorization/admin-pairings-client";
+import {
   officialRosterSaveMessage,
   saveOfficialRoster,
 } from "@/lib/authorization/admin-roster-client";
@@ -11,19 +20,62 @@ import {
 const STATE_WITNESSES = ["Morgan Hale", "Taylor Brooks", "Avery Reed, M.D."];
 const DEFENSE_WITNESSES = ["Alex Carter", "Riley Stone, M.D.", "Jordan Miller"];
 
-type Tournament = {
-  id: string;
-  name: string;
-  rounds: number;
-  format: string;
-};
+const TOURNAMENT_UNAVAILABLE =
+  "This tournament is unavailable or your ADMIN access has changed.";
 
-type Team = {
-  id: string;
+// Tournament context follows the shared ADMIN selection rules: an explicit
+// ?tournamentId, then the remembered active tournament, then the first ADMIN
+// tournament. An explicit ID that is missing or not ADMIN never falls back.
+type AccessState =
+  | Readonly<{ kind: "LOADING" | "ANONYMOUS" | "FORBIDDEN" | "EMPTY" | "UNAVAILABLE" }>
+  | Readonly<{ kind: "TOURNAMENT_UNAVAILABLE" }>
+  | Readonly<{ kind: "AUTHORIZED"; tournaments: readonly AdminTournament[] }>;
+
+// Pairings are kept with the tournament they were loaded for, so another
+// tournament's pairings can never be shown or saved under the selected one.
+type LoadedPairings = Readonly<{
   tournamentId: string;
-  teamNumber: string;
-  name: string | null;
-};
+  status: "LOADING" | "READY" | "UNAVAILABLE";
+  pairings: readonly AdminPairing[];
+}>;
+
+const NO_PAIRINGS: readonly AdminPairing[] = [];
+
+function rememberTournament(tournament: AdminTournament) {
+  window.localStorage.setItem("activeTournamentId", tournament.id);
+  window.localStorage.setItem("activeTournamentName", tournament.name);
+}
+
+function rosterKey(pairingId: string, teamId: string, side: "P" | "D") {
+  return `${pairingId}|${teamId}|${side}`;
+}
+
+function AccessNotice({ state }: Readonly<{ state: AccessState }>) {
+  if (state.kind === "AUTHORIZED") return null;
+  const content =
+    state.kind === "LOADING"
+      ? { title: "Loading Official Roster...", body: "" }
+      : state.kind === "ANONYMOUS"
+        ? { title: "Sign in to continue", body: "Official Roster requires a current TrialTab Session." }
+        : state.kind === "TOURNAMENT_UNAVAILABLE"
+          ? { title: "Tournament unavailable", body: TOURNAMENT_UNAVAILABLE }
+          : state.kind === "UNAVAILABLE"
+            ? { title: "Official Roster unavailable", body: "TrialTab could not verify the current Session and tournament access. No cached authority was used." }
+            : state.kind === "EMPTY"
+              ? { title: "No tournaments", body: "No tournament is available for this account." }
+              : { title: "Admin access required", body: "Your account does not currently have ADMIN membership in an available tournament." };
+  return (
+    <section role="status" className="rounded-2xl border border-neutral-300 bg-white p-6">
+      <h2 className="text-xl font-semibold text-black">{content.title}</h2>
+      {content.body ? <p className="mt-2 text-black">{content.body}</p> : null}
+      {state.kind === "ANONYMOUS" ? (
+        <Link href="/login" className="mt-4 inline-flex text-sm font-semibold underline">
+          Sign in
+        </Link>
+      ) : null}
+    </section>
+  );
+}
 
 type TeamMember = {
   id: string;
@@ -33,17 +85,6 @@ type TeamMember = {
   sidePreference: string | null;
   characterName: string | null;
   notes: string | null;
-};
-
-type Pairing = {
-  id: string;
-  tournamentId: string;
-  roundNumber: number;
-  prosecutionId: string;
-  defenseId: string;
-  room: string | null;
-  prosecutionTeam: Team | null;
-  defenseTeam: Team | null;
 };
 
 type SavedAssignment = {
@@ -124,9 +165,13 @@ function buildRosterRoles(side: "P" | "D"): RosterRole[] {
 }
 
 export default function RostersPage() {
-  const [tournaments, setTournaments] = useState<Tournament[]>([]);
+  const [access, setAccess] = useState<AccessState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [loadedPairings, setLoadedPairings] = useState<LoadedPairings>({
+    tournamentId: "",
+    status: "LOADING",
+    pairings: [],
+  });
   const [selectedPairingId, setSelectedPairingId] = useState("");
   const [side, setSide] = useState<"P" | "D">("P");
   // Members are kept with the team they were loaded for, so switching to a
@@ -140,6 +185,17 @@ export default function RostersPage() {
   const [roles, setRoles] = useState<RosterRole[]>(buildRosterRoles("P"));
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
+  // Key of the pairing/team/side whose saved roster is in the form; Save stays
+  // disabled until it matches the current selection.
+  const [loadedRosterKey, setLoadedRosterKey] = useState("");
+
+  const tournaments = access.kind === "AUTHORIZED" ? access.tournaments : [];
+  const pairingsStatus =
+    loadedPairings.tournamentId === selectedTournamentId
+      ? loadedPairings.status
+      : "LOADING";
+  const pairings =
+    pairingsStatus === "READY" ? loadedPairings.pairings : NO_PAIRINGS;
 
   const selectedPairing = useMemo(
     () => pairings.find((pairing) => pairing.id === selectedPairingId),
@@ -158,44 +214,57 @@ export default function RostersPage() {
       ? loadedMembers.members
       : [];
 
+  const currentRosterKey =
+    selectedPairing && selectedTeam
+      ? rosterKey(selectedPairing.id, selectedTeam.id, side)
+      : "";
+  const rosterReady = currentRosterKey !== "" && loadedRosterKey === currentRosterKey;
+
   const witnessPool = side === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
 
   useEffect(() => {
-    async function loadTournaments() {
-      const res = await fetch("/api/tournaments");
-      const data = await res.json();
-
-      setTournaments(data);
-
-      if (data.length > 0) {
-        setSelectedTournamentId(data[0].id);
+    let active = true;
+    void loadAdminDashboard().then((result) => {
+      if (!active) return;
+      if (result.kind !== "AUTHORIZED") {
+        setAccess(result);
+        return;
       }
-    }
-
-    loadTournaments();
+      const selected = selectAuthorizedAdminTournament(
+        result.tournaments,
+        new URLSearchParams(window.location.search).get("tournamentId"),
+        window.localStorage.getItem("activeTournamentId")
+      );
+      if (!selected) {
+        setAccess({ kind: "TOURNAMENT_UNAVAILABLE" });
+        return;
+      }
+      rememberTournament(selected);
+      setSelectedTournamentId(selected.id);
+      setAccess(result);
+    });
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
     if (!selectedTournamentId) return;
 
     let current = true;
+    const tournamentId = selectedTournamentId;
 
-    async function loadPairings() {
-      const res = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
-      const data = await res.json();
+    void loadAdminPairings(tournamentId).then((result) => {
       // Ignore a response for a tournament that is no longer selected.
       if (!current) return;
-
-      setPairings(data);
-
-      if (data.length > 0) {
-        setSelectedPairingId(data[0].id);
-      } else {
+      if (result.kind !== "SUCCESS") {
+        setLoadedPairings({ tournamentId, status: "UNAVAILABLE", pairings: [] });
         setSelectedPairingId("");
+        return;
       }
-    }
-
-    loadPairings();
+      setLoadedPairings({ tournamentId, status: "READY", pairings: result.pairings });
+      setSelectedPairingId(result.pairings[0]?.id ?? "");
+    });
     return () => {
       current = false;
     };
@@ -209,8 +278,13 @@ export default function RostersPage() {
 
     async function loadMembers() {
       const res = await fetch(`/api/team-members?teamId=${teamId}`);
-      const data = await res.json();
-      if (current) setLoadedMembers({ teamId, members: data });
+      const data: unknown = res.ok ? await res.json().catch(() => null) : null;
+      if (current) {
+        setLoadedMembers({
+          teamId,
+          members: Array.isArray(data) ? (data as TeamMember[]) : [],
+        });
+      }
     }
 
     loadMembers();
@@ -223,15 +297,22 @@ export default function RostersPage() {
     if (!selectedPairingId || !selectedTeam?.id) return;
 
     let current = true;
+    const key = rosterKey(selectedPairingId, selectedTeam.id, side);
 
     async function loadSavedRoster() {
       const res = await fetch(
         `/api/rosters?pairingId=${selectedPairingId}&teamId=${selectedTeam?.id}&side=${side}`
       );
-      const data: SavedAssignment[] = await res.json();
+      const body: unknown = res.ok ? await res.json().catch(() => null) : null;
       // A late response for a previously selected pairing or side must not
       // replace the form, or saving would write it onto the selected pairing.
       if (!current) return;
+      if (!Array.isArray(body)) {
+        setLoadedRosterKey("");
+        setMessage("The saved roster could not be loaded. Reload the page before saving.");
+        return;
+      }
+      const data = body as SavedAssignment[];
 
       const nextRoles = buildRosterRoles(side).map((role) => {
         const saved = data.find(
@@ -244,6 +325,7 @@ export default function RostersPage() {
       });
 
       setRoles(nextRoles);
+      setLoadedRosterKey(key);
     }
 
     loadSavedRoster();
@@ -258,6 +340,27 @@ export default function RostersPage() {
         role.key === key ? { ...role, memberId } : role
       )
     );
+  }
+
+  // Re-selecting the current tournament or pairing must not clear the form:
+  // nothing would reload it, and saving a cleared form deletes assignments.
+  function selectTournament(id: string) {
+    if (id === selectedTournamentId) return;
+    const tournament = tournaments.find((item) => item.id === id);
+    if (!tournament) return;
+    rememberTournament(tournament);
+    setSelectedTournamentId(tournament.id);
+    setLoadedPairings({ tournamentId: tournament.id, status: "LOADING", pairings: [] });
+    setSelectedPairingId("");
+    setRoles(buildRosterRoles(side));
+    setMessage("");
+  }
+
+  function selectPairing(id: string) {
+    if (id === selectedPairingId) return;
+    setSelectedPairingId(id);
+    setRoles(buildRosterRoles(side));
+    setMessage("");
   }
 
   function changeSide(nextSide: "P" | "D") {
@@ -275,6 +378,11 @@ export default function RostersPage() {
 
     if (!selectedPairing || !selectedTeam) {
       setMessage("Missing pairing or team.");
+      return;
+    }
+
+    if (!rosterReady || loadedPairings.tournamentId !== selectedTournamentId) {
+      setMessage("Wait for the selected pairing's roster to load, then save.");
       return;
     }
 
@@ -318,6 +426,10 @@ export default function RostersPage() {
           </p>
         </div>
 
+        {access.kind !== "AUTHORIZED" ? (
+          <AccessNotice state={access} />
+        ) : (
+          <>
         <section className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3">
           <div>
             <label className="block text-sm font-medium text-black">
@@ -326,11 +438,8 @@ export default function RostersPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedTournamentId}
-              onChange={(e) => {
-                setSelectedTournamentId(e.target.value);
-              }}
+              onChange={(e) => selectTournament(e.target.value)}
             >
-              <option value="">Please Select</option>
               {tournaments.map((tournament) => (
                 <option key={tournament.id} value={tournament.id}>
                   {tournament.name} · {tournament.format}
@@ -346,9 +455,7 @@ export default function RostersPage() {
             <select
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
               value={selectedPairingId}
-              onChange={(e) => {
-                setSelectedPairingId(e.target.value);
-              }}
+              onChange={(e) => selectPairing(e.target.value)}
             >
               <option value="">Please Select</option>
               {pairings.map((pairing) => (
@@ -359,6 +466,15 @@ export default function RostersPage() {
                 </option>
               ))}
             </select>
+            {pairingsStatus === "LOADING" ? (
+              <p className="mt-2 text-sm text-black">Loading pairings...</p>
+            ) : pairingsStatus === "UNAVAILABLE" ? (
+              <p className="mt-2 text-sm text-black">
+                Pairings could not be loaded for this tournament. Reload the page, then try again.
+              </p>
+            ) : pairings.length === 0 ? (
+              <p className="mt-2 text-sm text-black">No pairings in this tournament yet.</p>
+            ) : null}
           </div>
 
           <div>
@@ -550,7 +666,7 @@ export default function RostersPage() {
 
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || !rosterReady}
             className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? "Saving..." : "Save Official Roster"}
@@ -576,6 +692,8 @@ export default function RostersPage() {
             </div>
           </div>
         </section>
+          </>
+        )}
       </div>
     </main>
   );
