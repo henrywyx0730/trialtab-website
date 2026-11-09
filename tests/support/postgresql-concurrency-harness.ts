@@ -1,5 +1,7 @@
 import { randomBytes } from "node:crypto";
 
+import { LATEST_APPROVED_POSTGRESQL_MIGRATION } from "../../scripts/postgresql/migration-registry";
+
 const WRITE_METHODS = new Set([
   "create",
   "createMany",
@@ -241,16 +243,20 @@ export const POSTGRESQL_CONCURRENCY_CATALOG_QUERY = `
      WHERE "namespace"."nspname" = 'public' AND "constraint"."contype" = 'c') AS "check_count"
 `;
 
+// Disposable databases carry the full reviewed schema: the latest approved
+// registry entry's cumulative catalog.
+const LATEST_CATALOG = LATEST_APPROVED_POSTGRESQL_MIGRATION.catalogAfter;
+
 export function assertPostgresqlConcurrencyCatalogCounts(
   counts: PostgresqlConcurrencyCatalogCounts | undefined
 ) {
   if (
     !counts ||
-    counts.enum_count !== BigInt(17) ||
-    counts.application_index_count !== BigInt(54) ||
+    counts.enum_count !== BigInt(LATEST_CATALOG.enum_count) ||
+    counts.application_index_count !== BigInt(LATEST_CATALOG.application_index_count) ||
     counts.migration_index_count !== BigInt(1) ||
-    counts.foreign_key_count !== BigInt(31) ||
-    counts.check_count !== BigInt(38)
+    counts.foreign_key_count !== BigInt(LATEST_CATALOG.foreign_key_count) ||
+    counts.check_count !== BigInt(LATEST_CATALOG.check_count)
   ) {
     throw new Error("Disposable PostgreSQL concurrency catalog is invalid.");
   }

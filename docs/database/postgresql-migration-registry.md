@@ -1,0 +1,71 @@
+# PostgreSQL Migration Registry (G1)
+
+`scripts/postgresql/migration-registry.ts` is the single reviewed, ordered, checksum-pinned list of the PostgreSQL migrations TrialTab tooling may accept. It currently approves exactly:
+
+| # | Migration | sha256 of `migration.sql` | Tables introduced | Catalog after (tables / indexes / FKs / enums / CHECKs) |
+| --- | --- | --- | --- | --- |
+| 1 | `0001_complete_foundation` | `75c25d40a7e62a640a894cb3af78caa00c6c55333d9289c5afe28cf901ed9fef` | 23 foundation tables | 23 / 51 / 30 / 17 / 38 |
+| 2 | `0002_add_tournament_role_grants` | `144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e` | `TournamentRoleGrant` | 24 / 54 / 31 / 17 / 38 |
+
+## Fail-closed guarantees
+
+- **Local directory** (`assertLocalPostgresqlMigrationsApproved`): `prisma/postgresql/migrations` must contain exactly the approved migrations, each holding only `migration.sql` with the reviewed checksum, plus `migration_lock.toml`.
+  - A numbered directory that is not approved, such as an unreviewed `0003_*`, is refused with `UNAPPROVED_MIGRATION`.
+  - Edited SQL is refused with `CHECKSUM_MISMATCH`.
+  - Missing items are refused with `MISSING_MIGRATION`.
+  - Stray files and symbolic links are refused with `UNEXPECTED_ENTRY`; links are never followed.
+- **Applied history** (`assertAppliedPostgresqlMigrations`): `_prisma_migrations`, read in `started_at, id` order, must be exactly the approved prefix: finished, not rolled back, with matching checksums. Unknown rows, reordering, duplicates, failed rows and rolled-back rows are refused.
+- **Registry integrity:** the module refuses to load unless the registry is well formed. That means numbering contiguous from 0001, canonical names, 64-hex checksums, no table introduced twice, and table counts consistent with the catalog.
+- **Guarded deploy** (`npm run db:migrate:postgresql` → `scripts/postgresql/migrate-deploy.ts`):
+  1. Verifies the local directory **before any connection**.
+  2. Verifies the target identity.
+  3. Requires the applied history to be an approved prefix.
+  4. Runs `prisma migrate deploy`.
+  5. Re-verifies the target and requires the history to be **exactly** the approved list.
+
+  A registry failure prints only its allowlisted code and a migration name.
+
+## What derives from the registry
+
+| Consumer | Pins | Scope |
+| --- | --- | --- |
+| `scripts/postgresql/runtime-acl-recovery.ts` | `ACL_RECOVERY_MIGRATIONS`, `ACL_RECOVERY_EXPECTED_CATALOG` | Fixed to **0002 by name** |
+| `scripts/postgresql/persistent-beta-migration.ts` | `PB_MIGRATION_ENTRIES`, `PB_PRE_CATALOG` (0001), `PB_POST_CATALOG` (0002) | Fixed to **0001 → 0002** |
+| `scripts/postgresql/migration-acceptance.ts` | `EXPECTED_PRE_MIGRATION_TABLES`, `NEW_MIGRATION_TABLE`, migration-name checks | Fixed to **0001 → 0002** |
+| `scripts/postgresql/migrate-deploy.ts` | Local and applied-history checks | Latest approved |
+| `tests/support/postgresql-test-baseline.ts` | Expected migration names and checksums, history order | Latest approved |
+| `tests/support/postgresql-concurrency-harness.ts` | Disposable catalog counts | Latest approved |
+
+The single-purpose operator tools never reference the latest entry, so approving a new migration cannot widen what they accept. A test enforces this.
+
+`scripts/postgresql/persistent-beta-readonly-audit.sql` keeps its literal checksum `CASE` (SQL cannot import the registry). `tests/postgresql-migration-registry.test.ts` fails if that block differs from the approved 0001/0002 entries.
+
+## Approving a future migration (for example 0003)
+
+Do this only in a separately approved change. Until then, the existing protections refuse a `0003` directory everywhere.
+
+1. Add the reviewed `migration.sql`, and a registry entry with its checksum, introduced tables and verified cumulative catalog counts.
+2. Add the new tables to `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` and `POSTGRESQL_APPLICATION_TABLES`. The registry tests require all three lists to agree.
+3. Re-pin the reviewed digest of `scripts/postgresql/migration-registry.ts` in `PB_INTEGRITY_DIGESTS` and in the Persistent Beta test literals.
+4. Decide explicitly whether any single-purpose tool should move beyond 0002; by default none do.
+5. Add the new checksum to the read-only audit `CASE` block (and runbook), and validate on a disposable PostgreSQL 17 database.
+
+## Reviewed integrity pins changed by G1
+
+`PB_INTEGRITY_DIGESTS` pins the files that decide what `migrate deploy` runs. G1 deliberately re-pinned two entries:
+
+| File | Before | After |
+| --- | --- | --- |
+| `scripts/postgresql/migrate-deploy.ts` | `aa494fb7bfce3090cf6b582b2d661f5027ac43f74be1a571516974c90d575fcf` | `a32829c4ab77ba5fd11701d8525227cc596f3ebf89b6068d23113d5925a82c14` |
+| `scripts/postgresql/migration-registry.ts` | (new) | `6bd2537b85312acccdd976729a4bd1893ca2235447a227a03c42c3d411c58a26` |
+
+## Operator files outside the repository (`~/trialtab-b610`)
+
+These were inspected by file name and pattern only; none were modified.
+
+- `pb-baseline.json`, `pb-baseline-freeze.json` and `audit-persistent-beta-pre.txt` record the 0001 checksum. That value is unchanged, so **no update is required for G1**.
+- No operator file references `migrate-deploy.ts`, its digest, `persistent-beta-migration.ts`, `runtime-acl-recovery.ts` or `migration-acceptance.ts`.
+- **Required later (with an approved 0003):**
+  - any operator runbook that applies or audits migrations must expect the new checksum;
+  - the Persistent Beta runner's re-pinned integrity digests must be the reviewed ones;
+  - a new pre-0003 Neon checkpoint is needed, created only with authorization; `br-misty-feather-b89fp502` stays preserved.

@@ -41,6 +41,12 @@ import {
 } from "../../tests/support/postgresql-runtime-role-target";
 
 import {
+  POSTGRESQL_MIGRATION_LOCK_FILE,
+  POSTGRESQL_MIGRATION_SQL_FILE,
+  approvedPostgresqlMigration,
+  approvedPostgresqlMigrationsThrough,
+} from "./migration-registry";
+import {
   ACL_RECOVERY_DATA_TABLES,
   ACL_RECOVERY_EXPECTED_CATALOG,
   ACL_RECOVERY_MIGRATIONS,
@@ -106,12 +112,15 @@ export const PB_PRE_TABLES = Object.freeze(
 );
 export const PB_POST_TABLES = ACL_RECOVERY_DATA_TABLES;
 
+// This runner applies exactly 0002 onto the 0001 baseline. Both catalog states
+// derive from the reviewed registry and stay pinned to those two migrations.
+const PB_PRE_CATALOG_AFTER = approvedPostgresqlMigration(MIGRATION_0001!.name).catalogAfter;
 export const PB_PRE_CATALOG = Object.freeze({
-  application_index_count: 51,
+  application_index_count: PB_PRE_CATALOG_AFTER.application_index_count,
   migration_index_count: 1,
-  foreign_key_count: 30,
-  enum_count: 17,
-  check_count: 38,
+  foreign_key_count: PB_PRE_CATALOG_AFTER.foreign_key_count,
+  enum_count: PB_PRE_CATALOG_AFTER.enum_count,
+  check_count: PB_PRE_CATALOG_AFTER.check_count,
 });
 export const PB_POST_CATALOG = ACL_RECOVERY_EXPECTED_CATALOG;
 
@@ -481,12 +490,14 @@ export type PbLocalMigrations = Readonly<{
 
 export const PB_PRISMA_VERSION = "7.8.0";
 export const PB_MIGRATION_ENTRIES = Object.freeze([
-  "0001_complete_foundation/migration.sql",
-  "0002_add_tournament_role_grants/migration.sql",
-  "migration_lock.toml",
+  ...approvedPostgresqlMigrationsThrough(PB_MIGRATION_NAME).map(
+    ({ name }) => `${name}/${POSTGRESQL_MIGRATION_SQL_FILE}`
+  ),
+  POSTGRESQL_MIGRATION_LOCK_FILE,
 ]);
 // Reviewed SHA-256 digests of the files that decide what `migrate deploy`
-// runs: the tracked runner, config and schema (as committed); the installed
+// runs: the tracked runner, the reviewed migration registry it enforces,
+// config and schema (as committed); the installed
 // Prisma 7.8.0 CLI, its schema WebAssembly and config entry point; the
 // @prisma/config loader; @prisma/engines, which selects the schema-engine
 // binary; and the macOS arm64 schema engine itself. Any other value, including
@@ -510,7 +521,8 @@ export const PB_INTEGRITY_DIGESTS: Readonly<Record<string, string>> = Object.fre
   "prisma/postgresql/migrations/migration_lock.toml": "1db17a8d051aa136110736752c5e1f8b7ed92b6ea8e803112fbbe2497047c210",
   "prisma/postgresql/prisma.migrate.config.ts": "21e91d63e70d13cf0206e04e0e77700bd8107095305cbc1c3548ab44c0cad298",
   "prisma/postgresql/schema.prisma": "9bc206178d3c2895314cb26332beec0ec886c9951f8a8c17184d22b256ddb5d2",
-  "scripts/postgresql/migrate-deploy.ts": "aa494fb7bfce3090cf6b582b2d661f5027ac43f74be1a571516974c90d575fcf",
+  "scripts/postgresql/migrate-deploy.ts": "a32829c4ab77ba5fd11701d8525227cc596f3ebf89b6068d23113d5925a82c14",
+  "scripts/postgresql/migration-registry.ts": "6bd2537b85312acccdd976729a4bd1893ca2235447a227a03c42c3d411c58a26",
   "scripts/postgresql/migration-target.ts": "538b0dccbc52df3355fd0c0a904bf69749fcbfe807961e180aa6155fb311a2c3",
   "tsconfig.json": "e8dd007231551d97a6a05d752655c3c08e84418a049de329147cb2c15233acfb",
 });

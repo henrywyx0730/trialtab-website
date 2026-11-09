@@ -39,6 +39,11 @@ import {
   type PostgresqlRuntimeRoleTablePrivilegeRow,
 } from "../../tests/support/postgresql-runtime-role-target";
 
+import {
+  approvedPostgresqlMigration,
+  approvedPostgresqlMigrationsThrough,
+} from "./migration-registry";
+
 // ---------------------------------------------------------------------------
 // Pinned target
 // ---------------------------------------------------------------------------
@@ -61,23 +66,27 @@ const FORBIDDEN_BRANCH_IDS = Object.freeze([
   "br-cold-brook-b8fp04vp",
 ]);
 
-export const ACL_RECOVERY_MIGRATIONS = Object.freeze([
-  Object.freeze({
-    name: "0001_complete_foundation",
-    checksum: "75c25d40a7e62a640a894cb3af78caa00c6c55333d9289c5afe28cf901ed9fef",
-  }),
-  Object.freeze({
-    name: "0002_add_tournament_role_grants",
-    checksum: "144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e",
-  }),
-]);
+// This tool repairs the post-0002 state only. Its migration and catalog pins
+// derive from the reviewed registry but stay fixed to 0002 by name, so a later
+// registry entry never widens what it accepts.
+const ACL_RECOVERY_MIGRATION_STATE = "0002_add_tournament_role_grants";
+
+export const ACL_RECOVERY_MIGRATIONS = Object.freeze(
+  approvedPostgresqlMigrationsThrough(ACL_RECOVERY_MIGRATION_STATE).map(
+    ({ name, checksum }) => Object.freeze({ name, checksum })
+  )
+);
+
+const ACL_RECOVERY_CATALOG_AFTER = approvedPostgresqlMigration(
+  ACL_RECOVERY_MIGRATION_STATE
+).catalogAfter;
 
 export const ACL_RECOVERY_EXPECTED_CATALOG = Object.freeze({
-  application_index_count: 54,
+  application_index_count: ACL_RECOVERY_CATALOG_AFTER.application_index_count,
   migration_index_count: 1,
-  foreign_key_count: 31,
-  enum_count: 17,
-  check_count: 38,
+  foreign_key_count: ACL_RECOVERY_CATALOG_AFTER.foreign_key_count,
+  enum_count: ACL_RECOVERY_CATALOG_AFTER.enum_count,
+  check_count: ACL_RECOVERY_CATALOG_AFTER.check_count,
 });
 
 export const ACL_RECOVERY_EXPECTED_ROLE_GRANT_COUNT = 4;

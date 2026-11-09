@@ -1,7 +1,8 @@
-import { createHash } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
-
+import {
+  APPROVED_POSTGRESQL_MIGRATIONS,
+  assertLocalPostgresqlMigrationsApproved,
+  inspectLocalPostgresqlMigrations,
+} from "../../scripts/postgresql/migration-registry";
 import type { ApplicationPrismaClient } from "../../lib/database/application-prisma";
 import {
   assertPostgresqlConcurrencyCatalogCounts,
@@ -47,55 +48,28 @@ export type PostgresqlBaselineMigration = Readonly<{
   rolled_back_at: Date | null;
 }>;
 
-export function expectedPostgresqlBaselineChecksum(root = process.cwd()) {
-  const migrationsDirectory = join(root, "prisma", "postgresql", "migrations");
-  const migrationDirectories = readdirSync(migrationsDirectory, {
-    withFileTypes: true,
-  })
-    .filter((entry) => entry.isDirectory())
-    .map(({ name }) => name)
-    .sort();
-  if (
-    JSON.stringify(migrationDirectories) !==
-    JSON.stringify([
-      "0001_complete_foundation",
-      "0002_add_tournament_role_grants",
-    ])
-  ) {
-    throw new Error("Disposable PostgreSQL baseline migrations are invalid.");
+// Disposable PostgreSQL databases must be built from exactly the reviewed
+// migration registry: the local directory is verified (no unapproved
+// migration, matching checksums) before any expectation is derived.
+function verifiedLocalMigrations(root: string) {
+  try {
+    assertLocalPostgresqlMigrationsApproved(inspectLocalPostgresqlMigrations(root));
+  } catch {
+    throw new Error("Disposable PostgreSQL migrations are invalid.");
   }
-  return createHash("sha256")
-    .update(
-      readFileSync(
-        join(migrationsDirectory, "0001_complete_foundation", "migration.sql")
-      )
-    )
-    .digest("hex");
+  return APPROVED_POSTGRESQL_MIGRATIONS;
+}
+
+export function expectedPostgresqlBaselineChecksum(root = process.cwd()) {
+  return verifiedLocalMigrations(root)[0]!.checksum;
 }
 
 export function expectedPostgresqlMigrationChecksums(root = process.cwd()): Map<
   string,
   string
 > {
-  const migrationsDirectory = join(root, "prisma", "postgresql", "migrations");
-  const expected = [
-    "0001_complete_foundation",
-    "0002_add_tournament_role_grants",
-  ] as const;
-  const actual = readdirSync(migrationsDirectory, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory())
-    .map(({ name }) => name)
-    .sort();
-  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-    throw new Error("Disposable PostgreSQL migrations are invalid.");
-  }
   return new Map(
-    expected.map((name) => [
-      name,
-      createHash("sha256")
-        .update(readFileSync(join(migrationsDirectory, name, "migration.sql")))
-        .digest("hex"),
-    ])
+    verifiedLocalMigrations(root).map(({ name, checksum }) => [name, checksum])
   );
 }
 
@@ -106,7 +80,7 @@ export function assertPostgresqlBaselineMigration(
   const migration = migrations[0];
   if (
     migrations.length !== 1 ||
-    migration?.migration_name !== "0001_complete_foundation" ||
+    migration?.migration_name !== APPROVED_POSTGRESQL_MIGRATIONS[0]!.name ||
     migration.checksum !== expectedChecksum ||
     !migration.finished_at ||
     migration.rolled_back_at !== null
@@ -119,7 +93,11 @@ export function assertPostgresqlMigrations(
   migrations: readonly PostgresqlBaselineMigration[],
   expected = expectedPostgresqlMigrationChecksums()
 ) {
-  if (migrations.length !== expected.size) {
+  if (
+    migrations.length !== expected.size ||
+    JSON.stringify(migrations.map(({ migration_name }) => migration_name)) !==
+      JSON.stringify([...expected.keys()])
+  ) {
     throw new Error("Disposable PostgreSQL migrations are invalid.");
   }
   for (const migration of migrations) {
@@ -144,7 +122,7 @@ export async function verifyPostgresqlTestBaseline(input: {
   >(`
     SELECT "migration_name", "checksum", "finished_at", "rolled_back_at"
     FROM "_prisma_migrations"
-    ORDER BY "started_at" ASC
+    ORDER BY "started_at" ASC, "id" ASC
   `);
   assertPostgresqlMigrations(migrations);
 

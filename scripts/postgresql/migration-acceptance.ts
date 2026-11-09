@@ -21,6 +21,13 @@ import {
   type PostgresqlDatabaseIdentityRow,
 } from "../../lib/database/postgresql-database-identity";
 
+import { approvedPostgresqlMigration } from "./migration-registry";
+
+// This harness accepts exactly the 0001 -> 0002 migration. Its pins derive from
+// the reviewed registry by name, so later registry entries never widen it.
+const ACCEPTANCE_BASELINE_MIGRATION = approvedPostgresqlMigration("0001_complete_foundation");
+const ACCEPTANCE_TARGET_MIGRATION = approvedPostgresqlMigration("0002_add_tournament_role_grants");
+
 const CONFIGURATION_ERROR = "PostgreSQL migration acceptance configuration is invalid.";
 const VERIFICATION_ERROR = "PostgreSQL migration acceptance verification failed.";
 
@@ -77,32 +84,13 @@ export type MigrationAcceptanceFailure = Readonly<{
 
 // The 23 pre-0002 application tables plus the new TournamentRoleGrant table.
 export const EXPECTED_PRE_MIGRATION_TABLES = Object.freeze([
-  "Tournament",
-  "User",
-  "Session",
-  "UserEmail",
-  "AuthenticationChallenge",
-  "AdminBootstrapGrant",
-  "TournamentMembership",
-  "TournamentIdentity",
-  "ActivationCredential",
-  "InvitationDeliveryAttempt",
-  "InvitationDeliveryProviderEvent",
-  "Team",
-  "Pairing",
-  "Ballot",
-  "BallotRevision",
-  "Score",
-  "Judge",
-  "JudgeConflict",
-  "TeamMember",
-  "RoundRoleAssignment",
-  "JudgeAssignment",
-  "AwardNomination",
-  "UserAccount",
-] as const);
+  ...ACCEPTANCE_BASELINE_MIGRATION.introducedTables,
+]);
 
-export const NEW_MIGRATION_TABLE = "TournamentRoleGrant" as const;
+if (ACCEPTANCE_TARGET_MIGRATION.introducedTables.length !== 1) {
+  throw new Error("Migration acceptance expects exactly one new table.");
+}
+export const NEW_MIGRATION_TABLE = ACCEPTANCE_TARGET_MIGRATION.introducedTables[0]!;
 
 // Deterministic synthetic legacy fixtures used only on the verified child
 // branch when the inherited database lacks the required legacy roles. Their
@@ -484,9 +472,9 @@ export function assertMigrationCatalogAcceptance(
   }
 
   if (
-    !pre.migrationNames.includes("0001_complete_foundation") ||
-    !post.migrationNames.includes("0001_complete_foundation") ||
-    !post.migrationNames.includes("0002_add_tournament_role_grants")
+    !pre.migrationNames.includes(ACCEPTANCE_BASELINE_MIGRATION.name) ||
+    !post.migrationNames.includes(ACCEPTANCE_BASELINE_MIGRATION.name) ||
+    !post.migrationNames.includes(ACCEPTANCE_TARGET_MIGRATION.name)
   ) {
     reject(VERIFICATION_ERROR);
   }

@@ -466,7 +466,8 @@ const LITERAL_INTEGRITY_DIGESTS: Record<string, string> = {
   "prisma/postgresql/migrations/migration_lock.toml": "1db17a8d051aa136110736752c5e1f8b7ed92b6ea8e803112fbbe2497047c210",
   "prisma/postgresql/prisma.migrate.config.ts": "21e91d63e70d13cf0206e04e0e77700bd8107095305cbc1c3548ab44c0cad298",
   "prisma/postgresql/schema.prisma": "9bc206178d3c2895314cb26332beec0ec886c9951f8a8c17184d22b256ddb5d2",
-  "scripts/postgresql/migrate-deploy.ts": "aa494fb7bfce3090cf6b582b2d661f5027ac43f74be1a571516974c90d575fcf",
+  "scripts/postgresql/migrate-deploy.ts": "a32829c4ab77ba5fd11701d8525227cc596f3ebf89b6068d23113d5925a82c14",
+  "scripts/postgresql/migration-registry.ts": "6bd2537b85312acccdd976729a4bd1893ca2235447a227a03c42c3d411c58a26",
   "scripts/postgresql/migration-target.ts": "538b0dccbc52df3355fd0c0a904bf69749fcbfe807961e180aa6155fb311a2c3",
   "tsconfig.json": "e8dd007231551d97a6a05d752655c3c08e84418a049de329147cb2c15233acfb",
 };
@@ -1765,6 +1766,7 @@ test("the integrity file list and migration entries are pinned, and the real rep
 test("a checkout or edit while the prompts are open stops migrate before Prisma starts", async () => {
   const edits: Array<[string, (local: PbLocalMigrations) => PbLocalMigrations, RegExp]> = [
     ["runner edited", (l) => ({ ...l, fileDigests: { ...l.fileDigests, "scripts/postgresql/migrate-deploy.ts": "c".repeat(64) } }), /^digest\.scripts_postgresql_migrate-deploy\.ts$/u],
+    ["registry edited", (l) => ({ ...l, fileDigests: { ...l.fileDigests, "scripts/postgresql/migration-registry.ts": "9".repeat(64) } }), /^digest\.scripts_postgresql_migration-registry\.ts$/u],
     ["schema edited", (l) => ({ ...l, fileDigests: { ...l.fileDigests, "prisma/postgresql/schema.prisma": "d".repeat(64) } }), /^digest\.prisma_postgresql_schema\.prisma$/u],
     ["Prisma reinstalled", (l) => ({ ...l, fileDigests: { ...l.fileDigests, "node_modules/prisma/build/index.js": "e".repeat(64) } }), /^digest\.node_modules_prisma_build_index\.js$/u],
     ["engine replaced", (l) => ({ ...l, fileDigests: { ...l.fileDigests, "node_modules/@prisma/engines/schema-engine-darwin-arm64": "7".repeat(64) } }), /^digest\.node_modules__prisma_engines_schema-engine-darwin-arm64$/u],
