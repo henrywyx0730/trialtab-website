@@ -1,4 +1,5 @@
 import {
+  FIRST_TOURNAMENT_ID_PATTERN,
   FirstTournamentProvisioningError,
   type FirstTournamentInput,
 } from "./first-tournament-provisioning";
@@ -23,7 +24,7 @@ export class FirstTournamentCliStageError extends Error {
 export class FirstTournamentCliError extends Error {
   constructor() {
     super(
-      "Usage: first-tournament <preflight|create> --name <name> --rounds <count> --format <4v4|6v6> --ranking-formula opponent_adjusted_v2 [--confirm CREATE_FIRST_TOURNAMENT]"
+      "Usage: first-tournament <preflight|create> [--tournament-id <id>] --name <name> --rounds <count> --format <4v4|6v6> --ranking-formula opponent_adjusted_v2 [--confirm CREATE_FIRST_TOURNAMENT]"
     );
     this.name = "FirstTournamentCliError";
   }
@@ -45,6 +46,7 @@ export function parseFirstTournamentCliArguments(
   if (command !== "preflight" && command !== "create") invalidArguments();
 
   const allowed = new Set([
+    "--tournament-id",
     "--name",
     "--rounds",
     "--format",
@@ -67,8 +69,10 @@ export function parseFirstTournamentCliArguments(
     values.set(flag, value);
   }
 
-  const expectedLength = command === "create" ? 11 : 9;
-  const expectedValueCount = command === "create" ? 5 : 4;
+  // --tournament-id is optional (required by the Official target guard).
+  const idFlags = values.has("--tournament-id") ? 1 : 0;
+  const expectedLength = (command === "create" ? 11 : 9) + idFlags * 2;
+  const expectedValueCount = (command === "create" ? 5 : 4) + idFlags;
   if (argv.length !== expectedLength || values.size !== expectedValueCount) {
     invalidArguments();
   }
@@ -99,10 +103,15 @@ export function parseFirstTournamentCliArguments(
   if (!Number.isSafeInteger(rounds) || rounds > MAX_POSTGRESQL_INTEGER) {
     invalidArguments();
   }
+  const tournamentId = values.get("--tournament-id");
+  if (tournamentId !== undefined && !FIRST_TOURNAMENT_ID_PATTERN.test(tournamentId)) {
+    invalidArguments();
+  }
 
   return {
     command,
     input: {
+      ...(tournamentId !== undefined ? { id: tournamentId } : {}),
       name,
       rounds,
       format: format as FirstTournamentInput["format"],
@@ -123,6 +132,7 @@ type Operations = Readonly<{
     rounds: number;
     format: string;
     rankingFormulaVersion: string;
+    alreadyProvisioned?: boolean;
   }>;
 }>;
 
@@ -130,6 +140,7 @@ function writePlan(
   writeOutput: (line: string) => void,
   input: FirstTournamentInput
 ) {
+  if (input.id !== undefined) writeOutput(`Requested Tournament ID: ${input.id}`);
   writeOutput(`Name: ${input.name}`);
   writeOutput(`Rounds: ${input.rounds}`);
   writeOutput(`Format: ${input.format}`);
@@ -154,7 +165,11 @@ export async function runFirstTournamentCli(options: {
   }
 
   const created = await options.operations.create(parsed.input);
-  options.writeOutput("First Tournament created.");
+  options.writeOutput(
+    created.alreadyProvisioned
+      ? "First Tournament already provisioned with this exact ID and configuration. No data was written."
+      : "First Tournament created."
+  );
   options.writeOutput(`Tournament ID: ${created.id}`);
   writePlan(options.writeOutput, parsed.input);
 }

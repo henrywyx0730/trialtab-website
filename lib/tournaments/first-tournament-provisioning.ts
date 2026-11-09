@@ -1,6 +1,9 @@
 import type { Prisma } from "@/app/generated/prisma/client";
 
 export type FirstTournamentInput = Readonly<{
+  // Optional operator-chosen exact ID (required for the Official target). When
+  // omitted the database generates one, as the original staging flow did.
+  id?: string;
   name: string;
   rounds: number;
   format: "4v4" | "6v6";
@@ -27,6 +30,8 @@ type Database = Readonly<{
 }>;
 type Backend = "sqlite" | "postgresql";
 const MAX_POSTGRESQL_INTEGER = 2_147_483_647;
+// Lower-case slug, 3-64 characters, e.g. "numt-2026-fall-official".
+export const FIRST_TOURNAMENT_ID_PATTERN = /^[a-z0-9](?:[a-z0-9-]{1,62})[a-z0-9]$/u;
 
 class FirstTournamentIntegrityError extends Error {}
 
@@ -44,7 +49,9 @@ export function validateFirstTournamentInput(input: FirstTournamentInput) {
     input.rounds <= 0 ||
     input.rounds > MAX_POSTGRESQL_INTEGER ||
     !["4v4", "6v6"].includes(input.format) ||
-    input.rankingFormulaVersion !== "opponent_adjusted_v2"
+    input.rankingFormulaVersion !== "opponent_adjusted_v2" ||
+    (input.id !== undefined &&
+      (typeof input.id !== "string" || !FIRST_TOURNAMENT_ID_PATTERN.test(input.id)))
   ) {
     reject("INVALID_INPUT");
   }
@@ -154,6 +161,21 @@ export function createFirstTournamentProvisioningService(options: {
         if (options.backend === "postgresql") {
           await acquirePostgresqlInitializationLock(transaction);
         }
+        // A retry with the same explicit ID after a committed create (for
+        // example, lost output) converges instead of failing or duplicating:
+        // only when the database holds exactly that Tournament and nothing else.
+        if (validated.id !== undefined) {
+          const counts = await applicationRowCounts(transaction);
+          if (counts[0] === 1 && counts.slice(1).every((count) => count === 0)) {
+            const existing = await transaction.tournament.findUnique({
+              where: { id: validated.id },
+              select: { id: true, name: true, rounds: true, format: true, rankingFormulaVersion: true },
+            });
+            if (existing && sameTournament(existing, { ...validated, id: validated.id })) {
+              return Object.freeze({ ...existing, alreadyProvisioned: true as const });
+            }
+          }
+        }
         await requireEmptyApplicationDatabase(transaction);
         const created = await transaction.tournament.create({
           data: validated,
@@ -174,10 +196,14 @@ export function createFirstTournamentProvisioningService(options: {
             rankingFormulaVersion: true,
           },
         });
-        if (stored.length !== 1 || !sameTournament(stored[0], created)) {
+        if (
+          stored.length !== 1 ||
+          !sameTournament(stored[0], created) ||
+          (validated.id !== undefined && created.id !== validated.id)
+        ) {
           throw new FirstTournamentIntegrityError();
         }
-        return Object.freeze(created);
+        return Object.freeze({ ...created, alreadyProvisioned: false as const });
       });
     } catch (error) {
       if (error instanceof FirstTournamentProvisioningError) throw error;
