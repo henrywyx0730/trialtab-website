@@ -1,0 +1,2 @@
+trialtab_official_runtime_01 neondb t f f f f f f f t f f t f
+ActivationCredential=SIU AdminBootstrapGrant=SIU AuthenticationChallenge=SIU AwardNomination=SID Ballot=SIUD BallotRevision=SI InvitationDeliveryAttempt=SIU InvitationDeliveryProviderEvent=SI Judge=SI JudgeAssignment=SIUD JudgeConflict=S Pairing=SIUD RoundRoleAssignment=SID Score=SID Session=SIU Team=SIU TeamMember=SI Tournament=SI TournamentIdentity=SIU TournamentMembership=SID TournamentRoleGrant=SID User=SI UserAccount=S UserEmail=SI _prisma_migrations=

@@ -108,18 +108,94 @@ Each step below is preconditions → read-only check → mutation → expected r
 - Abort: it would connect to an existing Vercel project automatically.
 - Rollback: delete the new project (it holds no data).
 
-**O3. Official identity marker + migrations 0001/0002**
-- Pre: O2 is done, and the owner credential is used only in the operator's terminal.
-- Check: the database is empty, and `scripts/postgresql/migration-registry.ts` lists only 0001/0002.
-- Mutation: set the identity comment (`official`, exact branch ID and database); run `npm run db:migrate:postgresql` with `TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT=production` and the expected values. The registry checks the local directory before connecting and the exact history afterwards.
-- Expect: history exactly 0001, 0002; catalog 24 tables / 54 indexes / 31 FKs / 17 enums / 38 CHECKs.
-- Abort: any registry error, or a marker mismatch.
-- Rollback: drop and recreate the empty database.
+**O2 is done (B.9.6B.1, verified read-only through the Neon API):**
 
-**O4. Official runtime role** (e.g. `trialtab_official_runtime_01`)
-- Mutation: create the role and grant exactly `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` (`tests/support/postgresql-runtime-role-target.ts`).
-- Check: `has_table_privilege` matrix; the role must not be the owner.
-- Rollback: drop the role.
+| Field | Value |
+| --- | --- |
+| Project | `trialtab-neon-official`, `odd-cell-70703269`, Vercel-managed |
+| Region / PostgreSQL | `aws-us-east-1` / 18 |
+| Branch | `main`, `br-wispy-thunder-bbzu6f4e` (default; Vercel restricts its deletion) |
+| Endpoint | `ep-sweet-sun-bboxi6jj`, read-write |
+| Direct host | `ep-sweet-sun-bboxi6jj.c-15.us-east-1.aws.neon.tech` |
+| Pooled host | `ep-sweet-sun-bboxi6jj-pooler.c-15.us-east-1.aws.neon.tech` |
+| Database / owner | `neondb` / `neondb_owner` (the only role) |
+| Plan limits | 6 h history, 0.25 CU |
+
+**Never use Vercel Storage "Connect" for this database.** It would inject owner-credential variables (`DATABASE_URL`, `POSTGRES_*`) into a project.
+
+O3 and O4 were rehearsed end to end on a disposable PostgreSQL 18.6 cluster modelled on Neon, with the files in `docs/deployment/official-init/` (B.9.6B.1, 52 of 52 checks).
+
+**Operator session (O3–O4; zsh in Terminal.app at the reviewed commit; nothing secret is typed on a command line):**
+
+```zsh
+cd "/Users/wuyuxian/Desktop/Mock Trial/trialtab-website" && git status --short && git rev-parse HEAD
+PSQL=/opt/homebrew/opt/libpq/bin/psql                       # psql 18 (\getenv, sslrootcert=system)
+OFFICIAL_HOST=ep-sweet-sun-bboxi6jj.c-15.us-east-1.aws.neon.tech
+OWNER_CONN="host=$OFFICIAL_HOST dbname=neondb user=neondb_owner sslmode=verify-full sslrootcert=system"
+read -rs "TT_OWNER_PW?neondb_owner password: "; echo          # hidden; from the Neon console
+[[ "$TT_OWNER_PW" =~ '^[A-Za-z0-9_]+$' ]] || echo "STOP: password needs URL encoding"
+cd docs/deployment/official-init && shasum -a 256 -c SHA256SUMS && cd -
+```
+
+**O3. Official identity marker + migrations 0001/0002** (one authorization covers O3.1–O3.4)
+- O3.0 rollback point: record `T0=$(date -u +%Y-%m-%dT%H:%M:%SZ)` immediately before O3.2.
+- O3.1 read-only preflight:
+  - `PGPASSWORD="$TT_OWNER_PW" $PSQL -X -q -At -F ' ' "$OWNER_CONN" -f docs/deployment/official-init/o3-preflight.sql`
+  - Expect exactly `18 neondb neondb_owner t 0 t f 0` (PostgreSQL 18, no comment, no tables, no history, PUBLIC has no TEMPORARY, no runtime role yet).
+  - Anything else: **stop**. If only `public_temporary` is `t`, a separately approved `REVOKE TEMPORARY ON DATABASE neondb FROM PUBLIC` is needed, because the runtime contract requires that the runtime role has no TEMPORARY privilege.
+- O3.2 identity marker. The marker **must** come before migrations, because `migrate-deploy` refuses a database without one (rehearsed).
+  - ``MARKER=$(node --import tsx -e "const m=await import('./lib/database/postgresql-database-identity.ts');process.stdout.write(m.createPostgresqlDatabaseIdentityComment({databaseName:'neondb',branchId:'br-wispy-thunder-bbzu6f4e',dataPartition:'official'}))")``
+  - `echo "$MARKER"` must print exactly the third line of `o3-verify.expected`.
+  - `PGPASSWORD="$TT_OWNER_PW" $PSQL -X -q -At "$OWNER_CONN" -v marker="$MARKER" -f docs/deployment/official-init/o3-marker.sql`
+  - Expect `1` and then `t`. The file refuses to run if a comment already exists.
+- O3.3 migrations, using the owner and the direct URL; `migrate-deploy` does not load `.env`:
+  ```zsh
+  export TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT=production TRIALTAB_POSTGRES_EXPECTED_DATABASE=neondb \
+    TRIALTAB_POSTGRES_EXPECTED_HOST=$OFFICIAL_HOST TRIALTAB_POSTGRES_EXPECTED_ROLE=neondb_owner \
+    TRIALTAB_POSTGRES_EXPECTED_BRANCH_ID=br-wispy-thunder-bbzu6f4e TRIALTAB_POSTGRES_EXPECTED_DATA_PARTITION=official \
+    TRIALTAB_POSTGRES_MIGRATION_CONFIRM="production:neondb@$OFFICIAL_HOST"
+  export TRIALTAB_POSTGRES_DIRECT_URL="postgresql://neondb_owner:${TT_OWNER_PW}@$OFFICIAL_HOST/neondb?sslmode=require"
+  npm run db:migrate:postgresql
+  ```
+  - Before connecting, the registry refuses any unapproved local migration.
+  - After connecting, the marker, role and history are verified both before and after Prisma runs.
+- O3.4 verify (read-only):
+  - `PGPASSWORD="$TT_OWNER_PW" $PSQL -X -q "$OWNER_CONN" -f docs/deployment/official-init/o3-verify.sql | diff - docs/deployment/official-init/o3-verify.expected && echo MATCH`
+  - This checks: history exactly 0001/0002 with their checksums; 24 tables / 54 indexes / 31 FKs / 17 enums / 38 CHECKs; no unvalidated constraints; every table owned by `neondb_owner`; 0 Tournaments; and the marker. PostgreSQL 18 also records NOT NULL constraints in `pg_constraint` (type `n`); every TrialTab count filters by type, so they are not counted.
+- Abort: any non-`MATCH`, registry error or marker mismatch. Do not retry with altered values.
+- Rollback (before any data exists):
+  - with separate authorization, `neon branches restore br-wispy-thunder-bbzu6f4e ^self@$T0 --project-id odd-cell-70703269 --preserve-under-name official-pre-init-backup`, within the 6-hour window;
+  - this is not in Vercel's restricted actions for this branch, but confirm in the console first;
+  - do not drop `neondb`, because the Vercel integration owns it.
+
+**O4. Official runtime role `trialtab_official_runtime_01`**
+- Create it **with SQL as `neondb_owner`, never in the Neon console or API**:
+  - Console- or API-created roles become members of `neon_superuser`.
+  - The SQL path reproduces the Persistent Beta runtime-role profile: NOINHERIT, no administrative attributes, no `neon_superuser` membership, and `neondb_owner` holding only ADMIN on it.
+  - Neon rejects pre-hashed passwords, so psql's `\password` cannot be used. The plain-text password goes only through `TT_RUNTIME_PW`, read by psql's `\getenv`.
+- O4.0 password:
+  - Generate a 40+ character password of letters and digits in the password manager, and store it there as the Official runtime credential.
+  - Then `read -rs "TT_RUNTIME_PW?runtime password: "; echo; export TT_RUNTIME_PW`.
+- O4.1 create and grant, in one transaction:
+  - `PGPASSWORD="$TT_OWNER_PW" $PSQL -X -q "$OWNER_CONN" -f docs/deployment/official-init/o4-runtime-role.sql`
+  - The grants are `o4-grants.sql`, generated from `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES`; `SHA256SUMS` pins the reviewed copy.
+- O4.2 verify (read-only), through both the direct and the pooled host:
+  ```zsh
+  for H in $OFFICIAL_HOST ep-sweet-sun-bboxi6jj-pooler.c-15.us-east-1.aws.neon.tech; do
+    PGPASSWORD="$TT_RUNTIME_PW" $PSQL -X -q "host=$H dbname=neondb user=trialtab_official_runtime_01 sslmode=verify-full sslrootcert=system" \
+      -f docs/deployment/official-init/o4-verify-runtime.sql | diff - docs/deployment/official-init/o4-verify-runtime.expected && echo "MATCH $H"
+  done
+  ```
+  - Expect two `MATCH` lines: the exact role attributes and the 24-table matrix, including no access to `_prisma_migrations`.
+  - The pooled check is the first live proof that the SQL-created role works through Neon's pooler. Beta's runtime role does, but that was never re-tested here.
+- O4.3 end the owner session: `unset TT_OWNER_PW TRIALTAB_POSTGRES_DIRECT_URL`. The owner credential is not needed again for O5–O9.
+- Rollback: `DROP ROLE trialtab_official_runtime_01` as the owner, after revoking its grants, or the O3 restore.
+
+**O4.4 Recovery checkpoint** (separate authorization; recommended before O8 and again before the §J import)
+- `neon branches create --project-id odd-cell-70703269 --parent br-wispy-thunder-bbzu6f4e --name official-post-init-<yyyymmdd> --no-compute`
+- With no compute, no application can connect to it.
+- It inherits the `br-wispy-thunder-bbzu6f4e` marker. Never attach a compute or credentials to it without replacing that marker first.
+- The free plan's 6-hour history is a short restore window for a live tournament. A longer window needs a plan change through Vercel, which is your decision.
 
 **O5. Official Upstash** resource (or namespace)
 - Mutation: create it without connecting it to any project.
@@ -144,7 +220,7 @@ Each step below is preconditions → read-only check → mutation → expected r
 **O8. Create the Official NUMT 2026 Fall tournament** (B.9.5 Official target)
 - Pre: the B.9.5 code is in the operator's checkout; O3 and O4 are done; **O8 runs before O9**, because the ADMIN bootstrap grant makes the database non-empty.
 - Choose the Official Tournament ID once, in lowercase letters, digits and `-`, 3–64 characters (for example `numt-2026-fall`). It is a new Official identifier, not the Beta database ID. Read the name, round count and format from the Beta NUMT 2026 Fall Tournament; do not assume them.
-- Target (operator terminal only; never in command arguments; the script loads `.env` only for unset values, so no staging values may be left unset):
+- Target (operator terminal only; never in command arguments). `first-tournament` and `admin-bootstrap` load `.env` for any variable that is unset, and this repository's `.env` defines `DATABASE_URL`, which the target guard refuses. So `export DATABASE_URL=` (empty) first; an empty value is not overridden (rehearsed in B.9.6B.1). Both URLs use the O4 runtime role and the `TT_RUNTIME_PW` value:
   - `TRIALTAB_DATABASE_BACKEND=postgresql`; `TRIALTAB_POSTGRES_DATABASE_URL` / `TRIALTAB_POSTGRES_DIRECT_URL` for the **O4 runtime role**, never `neondb_owner`;
   - `TRIALTAB_POSTGRES_MIGRATION_ENVIRONMENT=production` with its matching `TRIALTAB_POSTGRES_MIGRATION_CONFIRM`, and `TRIALTAB_POSTGRES_EXPECTED_{BRANCH_ID,DATABASE,HOST,ROLE}` plus `_DATA_PARTITION=official`, all copied from O2/O4;
   - `TRIALTAB_APPLICATION_MODE=official`, `TRIALTAB_DATA_PARTITION=official`, `NUMT_PUBLIC_APP_ORIGIN=https://trialtab.org`, `NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN=https://trialtab.org`, `NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN=https://beta.trialtab.org`;
