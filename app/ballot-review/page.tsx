@@ -179,6 +179,10 @@ export default function BallotReviewPage() {
       return;
     }
 
+    // Responses for a tournament that is no longer selected are ignored, so a
+    // late load can never show another tournament's Ballots under this one.
+    let current = true;
+
     async function loadData() {
       const pairingsRes = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
       const pairingsData = await pairingsRes.json();
@@ -187,6 +191,7 @@ export default function BallotReviewPage() {
         `/api/ballots?tournamentId=${selectedTournamentId}`
       );
       const ballotsData = await ballotsRes.json();
+      if (!current) return;
 
       setPairings(pairingsData);
       setBallots(ballotsData);
@@ -197,6 +202,9 @@ export default function BallotReviewPage() {
     }
 
     loadData();
+    return () => {
+      current = false;
+    };
   }, [selectedTournamentId]);
 
   function setBallotNotice(ballotId: string, notice: BallotNotice) {

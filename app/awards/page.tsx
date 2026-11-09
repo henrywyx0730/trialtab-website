@@ -199,14 +199,21 @@ export default function AwardsPage() {
   useEffect(() => {
     if (!selectedTournamentId) return;
 
+    // Ignore a late response for a tournament that is no longer selected.
+    let current = true;
+
     async function loadAwards() {
       const res = await fetch(`/api/awards?tournamentId=${selectedTournamentId}`);
       const data = await res.json();
+      if (!current) return;
 
       setStandings(data);
     }
 
     loadAwards();
+    return () => {
+      current = false;
+    };
   }, [selectedTournamentId]);
 
   function exportAwardImage(title: string, rows: AwardStanding[], slug: string) {

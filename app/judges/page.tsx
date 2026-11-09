@@ -12,6 +12,7 @@ import OperationNotice, {
   type OperationNoticeValue,
 } from "@/components/operation-notice";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import { OPERATIONS_HOME_LINK } from "@/lib/application-mode";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -54,8 +55,10 @@ type InvitationState = Readonly<{
   error: string | null;
 }>;
 
+// Mode-aware like Teams and Pairings: Official returns to the July workflow,
+// Beta to the admin dashboard.
 const navigation = [
-  { href: "/admin", label: "Dashboard" },
+  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
   { action: "SIGN_OUT", label: "Sign out" },
 ] as const;
 const emptyJudges: readonly AdminJudge[] = [];
@@ -110,10 +113,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : "/admin"}
+          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : "Return to dashboard"}
+          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
         </Link>
       </div>
     </section>

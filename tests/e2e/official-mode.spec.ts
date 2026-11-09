@@ -299,3 +299,33 @@ test("Official Teams, Pairings, and Ballot Entry return to the nine-step workflo
     }
   }
 });
+
+test("Official Judges management returns to the nine-step workflow, never the Beta dashboard", async ({
+  browser,
+}) => {
+  const tournament = state.sixBySix.tournament;
+  for (const viewport of [
+    { width: 1280, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    const context = await authenticatedContext(browser, state.users.admin.token);
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      await page.goto(`/judges?tournamentId=${encodeURIComponent(tournament.id)}`);
+      await expect(page.getByRole("heading", { name: "Judges", exact: true })).toBeVisible();
+      const navigationLink = page
+        .getByRole("navigation", { name: "Tournament operations" })
+        .getByRole("link", { name: "Official workflow", exact: true });
+      await expect(navigationLink).toBeVisible();
+      await expect(navigationLink).toHaveAttribute("href", "/");
+      await expect(page.locator('a[href="/admin"]')).toHaveCount(0);
+      await expect(page.getByText(/Admin dashboard|Dashboard/u)).toHaveCount(0);
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+      ).toBe(true);
+    } finally {
+      await context.close();
+    }
+  }
+});

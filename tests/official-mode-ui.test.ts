@@ -81,3 +81,29 @@ test("Official workflow pages retain the July operations identity", () => {
     assert.match(readFileSync(path, "utf8"), /OfficialOperationsHeader/u);
   }
 });
+
+test("Official Judges management uses the mode-aware workflow link", () => {
+  const judges = readFileSync("app/judges/page.tsx", "utf8");
+  assert.match(judges, /OPERATIONS_HOME_LINK\.href, label: OPERATIONS_HOME_LINK\.navigationLabel/u);
+  assert.match(judges, /OPERATIONS_HOME_LINK\.returnLabel/u);
+  assert.doesNotMatch(judges, /"\/admin"/u);
+  assert.doesNotMatch(judges, /Return to dashboard/u);
+});
+
+test("July workflow pages ignore responses for a tournament that is no longer selected", () => {
+  for (const path of [
+    "app/ballot-review/page.tsx",
+    "app/courtrooms/page.tsx",
+    "app/awards/page.tsx",
+  ]) {
+    const source = readFileSync(path, "utf8");
+    assert.match(source, /let current = true;/u, path);
+    assert.match(source, /if \(!current\) return;/u, path);
+    assert.match(source, /return \(\) => \{\n\s+current = false;\n\s+\};\n\s+\}, \[selectedTournamentId\]\);/u, path);
+  }
+  const championship = readFileSync("app/championship/page.tsx", "utf8");
+  assert.match(championship, /loadChampionship\(selectedTournamentId, \(\) => current\)/u);
+  assert.match(championship, /if \(!isCurrent\(\)\) return;/u);
+  const standings = readFileSync("app/standings/page.tsx", "utf8");
+  assert.match(standings, /if \(cancelled\) return;/u);
+});

@@ -326,14 +326,24 @@ export default function ChampionshipPage() {
       return;
     }
 
-    loadChampionship(selectedTournamentId);
+    // A late response for a tournament that is no longer selected is ignored,
+    // so finalists and Ballots always belong to the selected tournament.
+    let current = true;
+    loadChampionship(selectedTournamentId, () => current);
+    return () => {
+      current = false;
+    };
     // loadChampionship is scoped to this client component and reads current state.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedTournamentId]);
 
-  async function loadChampionship(tournamentId: string) {
+  async function loadChampionship(
+    tournamentId: string,
+    isCurrent: () => boolean = () => true
+  ) {
     const res = await fetch(`/api/championship?tournamentId=${tournamentId}`);
     const data = await res.json();
+    if (!isCurrent()) return;
 
     if (!res.ok) {
       setMessage(championshipErrorMessage(data.error, "LOAD", res.status));

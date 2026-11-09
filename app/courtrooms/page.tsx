@@ -165,17 +165,25 @@ export default function CourtroomsPage() {
   useEffect(() => {
     if (!selectedTournamentId) return;
 
+    // Ignore a late response for a tournament that is no longer selected; the
+    // schedule saves by pairing ID, so it must only show the selected one.
+    let current = true;
+
     async function loadPairings() {
       const res = await fetch(
         `/api/pairings?tournamentId=${selectedTournamentId}`
       );
       const data = await res.json();
+      if (!current) return;
 
       setPairings(data);
       setScheduleDrafts(buildScheduleDrafts(data));
     }
 
     loadPairings();
+    return () => {
+      current = false;
+    };
   }, [selectedTournamentId]);
 
   function updateScheduleDraft(
