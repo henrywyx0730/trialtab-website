@@ -12,7 +12,7 @@ import OperationNotice, {
   type OperationNoticeValue,
 } from "@/components/operation-notice";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import { OPERATIONS_HOME_LINK } from "@/lib/application-mode";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -57,10 +57,6 @@ type InvitationState = Readonly<{
 
 // Mode-aware like Teams and Pairings: Official returns to the July workflow,
 // Beta to the admin dashboard.
-const navigation = [
-  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
-  { action: "SIGN_OUT", label: "Sign out" },
-] as const;
 const emptyJudges: readonly AdminJudge[] = [];
 const closedInvitation: InvitationState = {
   open: false,
@@ -83,6 +79,7 @@ function replaceTournamentPreference(tournamentId: string) {
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
+  const { homeLink } = useOperationsNavigation();
   if (state.kind === "LOADING") {
     return (
       <section className="flex min-h-[65vh] items-center justify-center" role="status">
@@ -113,10 +110,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
+          href={anonymous ? "/login" : homeLink.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
+          {anonymous ? "Sign in" : homeLink.returnLabel}
         </Link>
       </div>
     </section>
@@ -124,6 +121,7 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 }
 
 export default function JudgesPage() {
+  const { navigation } = useOperationsNavigation();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [directoryState, setDirectoryState] = useState<DirectoryState>({
     kind: "IDLE",

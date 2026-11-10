@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import { OPERATIONS_HOME_LINK } from "@/lib/application-mode";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   correctAdminPaperBallot,
   createAdminPaperBallot,
@@ -57,10 +57,6 @@ type JudgeOption = Readonly<{
   label: string;
 }>;
 
-const navigation = [
-  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
-  { action: "SIGN_OUT", label: "Sign out" },
-] as const;
 const manualJudgeSelection = "__manual__";
 
 function rememberTournament(tournament: AdminTournament) {
@@ -135,6 +131,7 @@ function mutationMessage(
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
+  const { homeLink } = useOperationsNavigation();
   if (state.kind === "LOADING") {
     return (
       <section
@@ -174,10 +171,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
                 : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
+          href={anonymous ? "/login" : homeLink.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
+          {anonymous ? "Sign in" : homeLink.returnLabel}
         </Link>
       </div>
     </section>
@@ -640,6 +637,7 @@ function PaperSubmissionConfirmation(props: Readonly<{
 }
 
 export default function BallotsPage() {
+  const { homeLink, navigation } = useOperationsNavigation();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [workspaceState, setWorkspaceState] = useState<WorkspaceState>({
@@ -1186,10 +1184,10 @@ export default function BallotsPage() {
         <div className="py-8 sm:py-10">
           <section>
             <Link
-              href={OPERATIONS_HOME_LINK.href}
+              href={homeLink.href}
               className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
             >
-              ← {OPERATIONS_HOME_LINK.backLabel}
+              ← {homeLink.backLabel}
             </Link>
             <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
               Ballot Entry

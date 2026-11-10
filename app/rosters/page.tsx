@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import OfficialOperationsHeader from "@/components/official-operations-header";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -165,6 +167,7 @@ function buildRosterRoles(side: "P" | "D"): RosterRole[] {
 }
 
 export default function RostersPage() {
+  const { backHref } = useOperationsNavigation();
   const [access, setAccess] = useState<AccessState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [loadedPairings, setLoadedPairings] = useState<LoadedPairings>({
@@ -412,10 +415,12 @@ export default function RostersPage() {
   }
 
   return (
+    <>
+    <OfficialOperationsHeader />
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
         <div>
-          <Link href="/" className="text-sm text-black hover:underline">
+          <Link href={backHref} className="text-sm text-black hover:underline">
             ← Back
           </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
@@ -696,5 +701,6 @@ export default function RostersPage() {
         )}
       </div>
     </main>
+    </>
   );
 }

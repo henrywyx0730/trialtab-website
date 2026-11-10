@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 
-import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import OfficialHeaderBar, { ClassicTabulatorBrand } from "@/components/official-header-bar";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
   loadAdminDashboard,
@@ -263,15 +263,14 @@ function OfficialSetupPage() {
   const officialReady = tournament?.rankingFormulaVersion === "opponent_adjusted_v2";
 
   return (
-    <main className="min-h-screen bg-white p-6 text-black sm:p-10">
+    <div className="min-h-screen bg-white text-black">
+    <OfficialHeaderBar brand={<ClassicTabulatorBrand />} />
+    <main className="p-6 sm:p-10">
       <div className="mx-auto max-w-2xl">
-        <header className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-300 pb-5">
-          <Link href="/" className="text-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]">
-            ← Official workflow
-          </Link>
-          <ApplicationModeSwitcher />
-        </header>
-        <h1 className="mt-8 text-3xl font-semibold">Setup Tournament</h1>
+        <Link href="/" className="text-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]">
+          ← Official workflow
+        </Link>
+        <h1 className="mt-6 text-3xl font-semibold">Setup Tournament</h1>
         {state.kind === "LOADING" ? <p className="mt-6" role="status">Loading authorized tournament...</p> : null}
         {tournament ? (
           <section className="mt-8 rounded-2xl border border-neutral-300 bg-white p-6">
@@ -298,6 +297,7 @@ function OfficialSetupPage() {
         ) : null}
       </div>
     </main>
+    </div>
   );
 }
 

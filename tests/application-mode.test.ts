@@ -166,9 +166,11 @@ test("operations pages return to the home of their own mode", () => {
     const source = readFileSync(path, "utf8");
     assert.doesNotMatch(source, /"\/admin"/u, `${path} hard-codes the ADMIN dashboard`);
     assert.doesNotMatch(source, /Admin dashboard|Return to dashboard/u, path);
-    assert.match(source, /OPERATIONS_HOME_LINK\.href/u, path);
-    assert.match(source, /OPERATIONS_HOME_LINK\.backLabel/u, path);
-    assert.doesNotMatch(source, /OPERATIONS_HOME_LINK\.href\}?\?tournamentId/u, path);
+    // The home link follows the selected interface (Beta: dashboard; Official: Classic or Modern).
+    assert.match(source, /useOperationsNavigation\(\)/u, path);
+    assert.match(source, /homeLink\.href/u, path);
+    assert.match(source, /homeLink\.backLabel/u, path);
+    assert.doesNotMatch(source, /homeLink\.href\}?\?tournamentId/u, path);
   }
 });
 

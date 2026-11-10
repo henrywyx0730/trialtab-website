@@ -1,5 +1,6 @@
 import { restoreAuthenticationContext } from "./authentication-entry-client";
 import type { BrowserFetch } from "./authenticated-fetch";
+import { rememberHomepageResult } from "./recent-access-results";
 
 export type HomepageTournament = Readonly<{
   id: string;
@@ -94,6 +95,16 @@ async function readJson(response: Response) {
 
 export async function loadHomepage(
   fetchImplementation: BrowserFetch = fetch
+): Promise<HomepageLoadResult> {
+  const result = await requestHomepage(fetchImplementation);
+  if (typeof window !== "undefined" && fetchImplementation === globalThis.fetch) {
+    rememberHomepageResult(result);
+  }
+  return result;
+}
+
+async function requestHomepage(
+  fetchImplementation: BrowserFetch
 ): Promise<HomepageLoadResult> {
   const authentication = await restoreAuthenticationContext(fetchImplementation);
   if (authentication.kind === "ANONYMOUS") return { kind: "ANONYMOUS" };

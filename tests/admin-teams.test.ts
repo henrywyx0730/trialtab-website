@@ -140,7 +140,8 @@ test("Teams page uses the shared operations shell and no legacy authority", () =
   assert.match(teamsPage, /aria-expanded/);
   assert.match(teamsPage, /No teams yet/);
   assert.match(teamsPage, /pageState\.tournaments\.length > 1/);
-  assert.match(teamsPage, /!createOpen \? \(/);
+  assert.match(teamsPage, /const formOpen = classicLayout \|\| createOpen;/);
+  assert.match(teamsPage, /!formOpen \? \(/);
   assert.match(shell, /Tournament operations/);
   assert.doesNotMatch(
     teamsPage,

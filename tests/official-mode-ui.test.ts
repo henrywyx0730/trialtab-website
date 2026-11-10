@@ -12,6 +12,7 @@ const officialOperationsHeader = readFileSync(
   "components/official-operations-header.tsx",
   "utf8"
 );
+const officialHeaderBar = readFileSync("components/official-header-bar.tsx", "utf8");
 
 test("Official Scoring recovers the authentic July 7 tab-room workflow order", () => {
   const labels = [
@@ -31,7 +32,9 @@ test("Official Scoring recovers the authentic July 7 tab-room workflow order", (
     assert.ok(index > previous, `${label} is missing or out of order`);
     previous = index;
   }
-  assert.match(officialHome, /NUMT Tabulator v0\.1/);
+  // The Classic brand lives in the shared Official header; the July workflow page is unchanged.
+  assert.match(officialHome, /<ClassicTabulatorBrand \/>/);
+  assert.match(officialHeaderBar, /NUMT Tabulator v0\.1/);
   assert.match(officialHome, /Paper Ballot Tabulation System/);
 });
 
@@ -50,11 +53,16 @@ test("the root selects the Official home without replacing the Beta implementati
 });
 
 test("Official workflow pages retain the July operations identity", () => {
-  assert.match(operationsShell, /NUMT Tabulator v0\.1/u);
-  assert.match(operationsShell, /Official Scoring · July operations interface/u);
+  assert.match(operationsShell, /<ClassicTabulatorBrand onNavigate=\{onNavigate\} \/>/u);
+  assert.match(operationsShell, /Official Scoring · Current opponent-adjusted scoring engine/u);
   assert.match(operationsShell, /PUBLIC_TRIALTAB_APPLICATION_MODE/u);
-  assert.match(officialOperationsHeader, /NUMT Tabulator v0\.1/u);
-  assert.match(officialOperationsHeader, /ApplicationModeSwitcher/u);
+  assert.match(officialOperationsHeader, /<ClassicTabulatorBrand \/>/u);
+  assert.match(officialHeaderBar, /NUMT Tabulator v0\.1/u);
+  assert.match(officialHeaderBar, /<ApplicationModeSwitcher \/>/u);
+  // The obsolete July date copy is gone from the shared navigation.
+  for (const source of [officialHeaderBar, operationsShell, officialOperationsHeader, officialHome]) {
+    assert.doesNotMatch(source, /July 7 operations interface|July operations interface/u);
+  }
 
   const setup = readFileSync("app/setup/page.tsx", "utf8");
   assert.match(setup, /operator-controlled provisioning action/u);
@@ -84,8 +92,8 @@ test("Official workflow pages retain the July operations identity", () => {
 
 test("Official Judges management uses the mode-aware workflow link", () => {
   const judges = readFileSync("app/judges/page.tsx", "utf8");
-  assert.match(judges, /OPERATIONS_HOME_LINK\.href, label: OPERATIONS_HOME_LINK\.navigationLabel/u);
-  assert.match(judges, /OPERATIONS_HOME_LINK\.returnLabel/u);
+  assert.match(judges, /const \{ navigation \} = useOperationsNavigation\(\);/u);
+  assert.match(judges, /homeLink\.returnLabel/u);
   assert.doesNotMatch(judges, /"\/admin"/u);
   assert.doesNotMatch(judges, /Return to dashboard/u);
 });

@@ -3,13 +3,18 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import OfficialHeaderBar, {
+  ClassicTabulatorBrand,
+  OFFICIAL_HEADER_ACTION_CLASS,
+} from "@/components/official-header-bar";
+import { useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
   loadHomepage,
   type HomepageLoadResult,
   type HomepageTournament,
 } from "@/lib/identity/homepage-client";
 import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-client";
+import { recentHomepageResult } from "@/lib/identity/recent-access-results";
 
 type PageState = HomepageLoadResult | Readonly<{ kind: "LOADING" }>;
 
@@ -31,14 +36,28 @@ function tournamentHref(path: string, tournamentId: string) {
 
 function chooseInitialTournament(tournaments: readonly HomepageTournament[]) {
   const admins = tournaments.filter(({ roles }) => roles.includes("ADMIN"));
+  // A tournament carried by the interface switch is honored only if this account administers it.
+  const requested = new URLSearchParams(window.location.search).get("tournamentId");
   const remembered = window.localStorage.getItem("activeTournamentId");
-  return admins.find(({ id }) => id === remembered)?.id ?? admins[0]?.id ?? "";
+  return (
+    admins.find(({ id }) => id === requested) ??
+    admins.find(({ id }) => id === remembered) ??
+    admins[0]
+  );
 }
 
 export default function OfficialScoringHome() {
-  const [state, setState] = useState<PageState>({ kind: "LOADING" });
-  const [activeTournamentId, setActiveTournamentId] = useState("");
+  // After a client-side switch, start from the result this tab verified moments ago; the mount
+  // effect below always replaces it with a fresh server answer.
+  const [state, setState] = useState<PageState>(
+    () => recentHomepageResult() ?? { kind: "LOADING" }
+  );
+  const [activeTournamentId, setActiveTournamentId] = useState(() => {
+    const recent = recentHomepageResult();
+    return recent ? (chooseInitialTournament(recent.tournaments)?.id ?? "") : "";
+  });
   const [signingOut, setSigningOut] = useState(false);
+  const { forgetAdminAccess } = useTrialTabInterface();
 
   useEffect(() => {
     let active = true;
@@ -46,7 +65,12 @@ export default function OfficialScoringHome() {
       if (!active) return;
       setState(result);
       if (result.kind === "AUTHENTICATED") {
-        setActiveTournamentId(chooseInitialTournament(result.tournaments));
+        const initial = chooseInitialTournament(result.tournaments);
+        setActiveTournamentId(initial?.id ?? "");
+        if (initial) {
+          window.localStorage.setItem("activeTournamentId", initial.id);
+          window.localStorage.setItem("activeTournamentName", initial.name);
+        }
       }
     });
     return () => {
@@ -81,39 +105,35 @@ export default function OfficialScoringHome() {
     const result = await logoutAuthenticatedUser();
     setSigningOut(false);
     if (result.kind !== "SIGNED_OUT") return;
+    forgetAdminAccess();
     window.localStorage.removeItem("activeTournamentId");
     window.localStorage.removeItem("activeTournamentName");
     setState({ kind: "ANONYMOUS" });
   }
 
   return (
-    <main className="min-h-screen bg-white px-6 py-8 text-black md:px-10">
+    <div className="min-h-screen bg-white text-black">
+    <OfficialHeaderBar
+      brand={<ClassicTabulatorBrand />}
+      signOut={
+        state.kind === "AUTHENTICATED" ? (
+          <button
+            type="button"
+            disabled={signingOut}
+            onClick={() => void signOut()}
+            className={OFFICIAL_HEADER_ACTION_CLASS}
+          >
+            {signingOut ? "Signing out..." : "Sign out"}
+          </button>
+        ) : (
+          <Link href="/login" className={OFFICIAL_HEADER_ACTION_CLASS}>
+            Sign in
+          </Link>
+        )
+      }
+    />
+    <main className="px-6 py-8 md:px-10">
       <div className="mx-auto max-w-4xl space-y-8">
-        <header className="flex flex-col gap-4 border-b border-neutral-300 pb-5 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <p className="text-sm font-semibold">NUMT Tabulator v0.1</p>
-            <p className="mt-1 text-xs text-neutral-600">
-              July 7 operations interface · Current TrialTab scoring engine
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-4">
-            <ApplicationModeSwitcher />
-            {state.kind === "AUTHENTICATED" ? (
-              <button
-                type="button"
-                disabled={signingOut}
-                onClick={() => void signOut()}
-                className="text-sm font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd] disabled:text-neutral-400"
-              >
-                {signingOut ? "Signing out..." : "Sign out"}
-              </button>
-            ) : (
-              <Link href="/login" className="text-sm font-semibold underline">
-                Sign in
-              </Link>
-            )}
-          </div>
-        </header>
 
         <section className="border-b border-neutral-300 pb-8">
           <h1 className="text-4xl font-semibold tracking-tight md:text-5xl">
@@ -221,5 +241,6 @@ export default function OfficialScoringHome() {
         ) : null}
       </div>
     </main>
+    </div>
   );
 }

@@ -3,17 +3,19 @@ import Link from "next/link";
 import type { ComponentProps } from "react";
 
 export default function TrialTabBrand({
+  href = "/",
   context,
   className = "",
   onNavigate,
 }: Readonly<{
+  href?: string;
   context?: string;
   className?: string;
   onNavigate?: ComponentProps<typeof Link>["onNavigate"];
 }>) {
   return (
     <Link
-      href="/"
+      href={href}
       onNavigate={onNavigate}
       aria-label={context ? `TrialTab ${context}` : "TrialTab home"}
       className={`inline-flex items-center gap-3 text-black ${className}`}

@@ -3,6 +3,7 @@ import {
   fetchAuthenticationContext,
   type BrowserFetch,
 } from "./authenticated-fetch";
+import { forgetRecentAccessResults } from "./recent-access-results";
 
 const SELECTOR_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 
@@ -163,6 +164,7 @@ export async function logoutAuthenticatedUser(
       fetchImplementation
     );
     if (response.ok || response.status === 401) {
+      forgetRecentAccessResults();
       return { kind: "SIGNED_OUT" };
     }
     return { kind: "UNAVAILABLE" };

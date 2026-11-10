@@ -4,8 +4,8 @@ import Link from "next/link";
 import { useEffect, useId, useMemo, useState, type FormEvent } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
-  OPERATIONS_HOME_LINK,
   PUBLIC_TRIALTAB_APPLICATION_MODE,
 } from "@/lib/application-mode";
 import {
@@ -36,10 +36,6 @@ import {
 } from "@/lib/reconciliation/reconciliation-client";
 import type { ReconciliationSnapshot } from "@/lib/reconciliation/snapshot-format";
 
-const navigation = [
-  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
-  { action: "SIGN_OUT", label: "Sign out" },
-] as const;
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 type Datasets = Readonly<{ official: ReconciliationSnapshot; beta: ReconciliationSnapshot }>;
@@ -147,6 +143,7 @@ function valueLabel(field: FieldComparison, value: string | null) {
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
+  const { homeLink } = useOperationsNavigation();
   if (state.kind === "LOADING") {
     return (
       <section className="flex min-h-[65vh] items-center justify-center" role="status">
@@ -173,10 +170,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
+          href={anonymous ? "/login" : homeLink.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
+          {anonymous ? "Sign in" : homeLink.returnLabel}
         </Link>
       </div>
     </section>
@@ -758,6 +755,7 @@ function ComparisonResults({
 }
 
 function ReconciliationWorkspace() {
+  const { homeLink } = useOperationsNavigation();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [tournamentId, setTournamentId] = useState("");
   const [officialFile, setOfficialFile] = useState<File | null>(null);
@@ -881,10 +879,10 @@ function ReconciliationWorkspace() {
     <div className="py-8 sm:py-10">
       <section>
         <Link
-          href={OPERATIONS_HOME_LINK.href}
+          href={homeLink.href}
           className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          ← {OPERATIONS_HOME_LINK.backLabel}
+          ← {homeLink.backLabel}
         </Link>
         <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">Scoring Reconciliation</h1>
         <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
@@ -1014,6 +1012,7 @@ function ReconciliationWorkspace() {
 }
 
 export default function ReconciliationPage() {
+  const { navigation } = useOperationsNavigation();
   return (
     <TournamentOperationsShell navigation={navigation}>
       {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" ? <OfficialModeNotice /> : <ReconciliationWorkspace />}

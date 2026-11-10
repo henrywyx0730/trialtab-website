@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import ReconciliationSnapshotExport from "@/components/reconciliation-snapshot-export";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import type {
@@ -112,6 +113,7 @@ function wrapCanvasText(
 }
 
 export default function StandingsPage() {
+  const { backHref } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [activeTournamentId, setActiveTournamentId] = useState("");
@@ -321,11 +323,12 @@ export default function StandingsPage() {
   }
 
   return (
+    <>
+    <OfficialOperationsHeader />
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-7xl space-y-8">
-        <OfficialOperationsHeader />
         <div>
-          <Link href="/" className="text-sm text-black hover:underline">
+          <Link href={backHref} className="text-sm text-black hover:underline">
             ← Back
           </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">Standings</h1>
@@ -474,5 +477,6 @@ export default function StandingsPage() {
         ) : null}
       </div>
     </main>
+    </>
   );
 }

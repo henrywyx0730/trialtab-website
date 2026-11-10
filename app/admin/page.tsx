@@ -11,6 +11,7 @@ import {
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
+import { recentAdminDashboardResult } from "@/lib/identity/recent-access-results";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 
@@ -141,9 +142,28 @@ function DashboardLink({
   );
 }
 
+// After a client-side switch, start from the result this tab verified moments ago instead of a
+// blank loading screen. Only an AUTHORIZED result for a tournament this account administers is
+// reused, and the mount effect below always replaces it with a fresh server answer.
+function recentAuthorizedSelection() {
+  const recent = recentAdminDashboardResult();
+  if (!recent) return null;
+  const selected = selectAuthorizedAdminTournament(
+    recent.tournaments,
+    new URLSearchParams(window.location.search).get("tournamentId"),
+    window.localStorage.getItem("activeTournamentId")
+  );
+  return selected ? { state: recent, selectedId: selected.id } : null;
+}
+
 export default function AdminPage() {
-  const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
-  const [selectedTournamentId, setSelectedTournamentId] = useState("");
+  const [initial] = useState(recentAuthorizedSelection);
+  const [pageState, setPageState] = useState<PageState>(
+    initial?.state ?? { kind: "LOADING" }
+  );
+  const [selectedTournamentId, setSelectedTournamentId] = useState(
+    initial?.selectedId ?? ""
+  );
 
   const refresh = useCallback(async () => {
     setPageState({ kind: "LOADING" });
@@ -213,8 +233,12 @@ export default function AdminPage() {
 
   return (
     <TournamentOperationsShell
+      presentation="modern"
       navigation={[
-        { href: "/", label: "Home" },
+        // In Official, "/" is the Classic Tabulator, reached through the interface switch.
+        ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
+          ? ([{ href: "/", label: "Home" }] as const)
+          : []),
         { action: "SIGN_OUT", label: "Sign out" },
       ]}
     >

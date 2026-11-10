@@ -10,10 +10,7 @@ import {
 } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import {
-  OPERATIONS_HOME_LINK,
-  PUBLIC_TRIALTAB_APPLICATION_MODE,
-} from "@/lib/application-mode";
+import { useOperationsNavigation, useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -33,12 +30,7 @@ type TeamListState =
   | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
   | Readonly<{ kind: "READY"; teams: readonly AdminTeam[] }>;
 type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
-const officialMode = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
-const navigation = [
-  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
-  { action: "SIGN_OUT", label: "Sign out" },
-] as const;
 
 function compareTeamNumbers(a: string, b: string) {
   const numericA = Number(a);
@@ -72,6 +64,7 @@ function mutationError(
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
+  const { homeLink } = useOperationsNavigation();
   if (state.kind === "LOADING") {
     return (
       <section
@@ -106,10 +99,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
+          href={anonymous ? "/login" : homeLink.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
+          {anonymous ? "Sign in" : homeLink.returnLabel}
         </Link>
       </div>
     </section>
@@ -117,6 +110,8 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 }
 
 export default function TeamsPage() {
+  const { homeLink, navigation } = useOperationsNavigation();
+  const { classic: classicLayout } = useTrialTabInterface();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [teamListState, setTeamListState] = useState<TeamListState>({
@@ -125,7 +120,10 @@ export default function TeamsPage() {
   const [teamNameDrafts, setTeamNameDrafts] = useState<Record<string, string>>(
     {}
   );
-  const [createOpen, setCreateOpen] = useState(officialMode);
+  const [createOpen, setCreateOpen] = useState(classicLayout);
+  // Classic always shows the create form; Modern opens it on demand. Derived on every render so
+  // switching interfaces in place never hides the form behind a toggle that Classic lacks.
+  const formOpen = classicLayout || createOpen;
   const [teamNumber, setTeamNumber] = useState("");
   const [teamName, setTeamName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -208,7 +206,7 @@ export default function TeamsPage() {
     setSelectedTournamentId(tournament.id);
     void loadTeams(tournament.id);
     rememberTournament(tournament);
-    setCreateOpen(officialMode);
+    setCreateOpen(classicLayout);
     setTeamNumber("");
     setTeamName("");
   }
@@ -256,7 +254,7 @@ export default function TeamsPage() {
     }));
     setTeamNumber("");
     setTeamName("");
-    setCreateOpen(officialMode);
+    setCreateOpen(classicLayout);
     setNotice({
       kind: "SUCCESS",
       text: `Team ${result.team.teamNumber} created.`,
@@ -305,10 +303,10 @@ export default function TeamsPage() {
           <section className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <div>
               <Link
-                href={OPERATIONS_HOME_LINK.href}
+                href={homeLink.href}
                 className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
               >
-                ← {OPERATIONS_HOME_LINK.backLabel}
+                ← {homeLink.backLabel}
               </Link>
               <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
                 Teams
@@ -318,7 +316,7 @@ export default function TeamsPage() {
                 {` ${selectedTournament.name}`}.
               </p>
             </div>
-            {!officialMode ? <button
+            {!classicLayout ? <button
               type="button"
               aria-expanded={createOpen}
               aria-controls="create-team-form"
@@ -364,7 +362,7 @@ export default function TeamsPage() {
             </div>
           </section>
 
-          {createOpen ? (
+          {formOpen ? (
             <section
               id="create-team-form"
               aria-labelledby="create-team-heading"
@@ -484,7 +482,7 @@ export default function TeamsPage() {
                   Add the first team for {selectedTournament.name} to begin
                   building the tournament field.
                 </p>
-                {!createOpen ? (
+                {!formOpen ? (
                   <button
                     type="button"
                     onClick={() => setCreateOpen(true)}

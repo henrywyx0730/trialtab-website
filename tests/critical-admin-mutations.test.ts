@@ -1037,6 +1037,67 @@ test("public tournament provisioning is disabled even for authenticated tourname
     assert.equal(await database.tournament.count(), 2);
   }));
 
+test("an authenticated Official ADMIN cannot create a tournament by calling the API directly", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const names = [
+      "TRIALTAB_APPLICATION_MODE",
+      "TRIALTAB_DATA_PARTITION",
+      "NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE",
+      "NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN",
+      "NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN",
+      "NUMT_PUBLIC_APP_ORIGIN",
+    ] as const;
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    Object.assign(process.env, {
+      TRIALTAB_APPLICATION_MODE: "official",
+      TRIALTAB_DATA_PARTITION: "official",
+      NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE: "official",
+      NEXT_PUBLIC_TRIALTAB_OFFICIAL_ORIGIN: origin,
+      NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN: "https://beta.numt.example",
+      NUMT_PUBLIC_APP_ORIGIN: origin,
+    });
+    try {
+      const { resolveApplicationModeConfiguration } = await import("../lib/application-mode");
+      assert.equal(resolveApplicationModeConfiguration().mode, "official");
+      const before = await database.tournament.findMany({ orderBy: { id: "asc" } });
+
+      // Control: the same Session, CSRF token and origin are accepted for a permitted mutation,
+      // so the refusals below are the provisioning policy, not an authentication failure.
+      const control = await handlers.createTeam(
+        request({ method: "POST", path: "/api/teams", userId: "admin-a", body: { tournamentId: "tournament-a", teamNumber: "998" } })
+      );
+      assert.equal(control.status, 200);
+
+      // A real Session with a valid CSRF token, exact origin and an ADMIN membership.
+      for (const payload of [
+        { name: "Bypass", rounds: 4, format: "4v4" },
+        { name: "Bypass", rounds: 4, format: "6v6", rankingFormulaVersion: "legacy_v1" },
+        { id: "numt-2026-fall", name: "NUMT 2026 Fall", rounds: 4, format: "4v4" },
+      ]) {
+        const denied = await handlers.createTournament(
+          request({ method: "POST", path: "/api/tournaments", userId: "admin-a", body: payload })
+        );
+        assert.equal(denied.status, 403);
+        assert.deepEqual(await body(denied), { error: "FORBIDDEN" });
+      }
+      assert.deepEqual(await database.tournament.findMany({ orderBy: { id: "asc" } }), before);
+    } finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+
+    // The route delegates to this handler, and the handler never reaches the database.
+    const route = readFileSync("app/api/tournaments/route.ts", "utf8");
+    assert.match(route, /export async function POST[\s\S]*handleTournamentCreation\(request\)/u);
+    const source = readFileSync("lib/authorization/critical-admin-mutations.ts", "utf8");
+    const start = source.indexOf("async function createTournament(");
+    const handler = source.slice(start, source.indexOf("async function createTeam(", start));
+    assert.match(handler, /await authenticated\(request\);\s*return response\(\{ error: "FORBIDDEN" \}, 403\);/u);
+    assert.doesNotMatch(handler, /database|mode/u);
+  }));
+
 test("authentication infrastructure failure returns bounded 503 before transaction", async () => {
   let transactionStarted = false;
   const handlers = createCriticalAdminMutationHandlers({

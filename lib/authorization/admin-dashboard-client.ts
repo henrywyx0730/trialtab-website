@@ -1,5 +1,6 @@
 import { restoreAuthenticationContext } from "@/lib/identity/authentication-entry-client";
 import type { BrowserFetch } from "@/lib/identity/authenticated-fetch";
+import { rememberAdminDashboardResult } from "@/lib/identity/recent-access-results";
 
 export type AdminTournament = Readonly<{
   id: string;
@@ -79,8 +80,30 @@ async function readJson(response: Response) {
   }
 }
 
-export async function loadAdminDashboard(
+let inFlightAdminDashboard: Promise<AdminDashboardResult> | null = null;
+
+// One live check at a time per tab: the interface provider and the page that just mounted share
+// it instead of each sending their own. Every call still reaches the server; nothing is cached
+// as authority (see recent-access-results).
+export function loadAdminDashboard(
   fetchImplementation: BrowserFetch = fetch
+): Promise<AdminDashboardResult> {
+  if (typeof window === "undefined" || fetchImplementation !== globalThis.fetch) {
+    return requestAdminDashboard(fetchImplementation);
+  }
+  inFlightAdminDashboard ??= requestAdminDashboard(fetchImplementation)
+    .then((result) => {
+      rememberAdminDashboardResult(result);
+      return result;
+    })
+    .finally(() => {
+      inFlightAdminDashboard = null;
+    });
+  return inFlightAdminDashboard;
+}
+
+async function requestAdminDashboard(
+  fetchImplementation: BrowserFetch
 ): Promise<AdminDashboardResult> {
   const authentication = await restoreAuthenticationContext(fetchImplementation);
   if (authentication.kind === "ANONYMOUS") return { kind: "ANONYMOUS" };

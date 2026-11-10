@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 import {
   ballotReviewCanDelete,
@@ -76,6 +77,7 @@ async function readError(response: Response) {
 }
 
 export default function BallotReviewPage() {
+  const { backHref } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [activeTournamentId, setActiveTournamentId] = useState("");
@@ -340,11 +342,12 @@ export default function BallotReviewPage() {
   }
 
   return (
+    <>
+    <OfficialOperationsHeader />
     <main className="min-h-screen bg-white p-5 text-black sm:p-10">
       <div className="mx-auto max-w-6xl space-y-8">
-        <OfficialOperationsHeader />
         <div>
-          <Link href="/" className="text-sm text-black hover:underline">
+          <Link href={backHref} className="text-sm text-black hover:underline">
             ← Back
           </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
@@ -595,5 +598,6 @@ export default function BallotReviewPage() {
         </section>
       </div>
     </main>
+    </>
   );
 }

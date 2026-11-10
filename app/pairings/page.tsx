@@ -11,10 +11,7 @@ import {
 
 import PairingJudgeAssignments from "@/components/pairing-judge-assignments";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import {
-  OPERATIONS_HOME_LINK,
-  PUBLIC_TRIALTAB_APPLICATION_MODE,
-} from "@/lib/application-mode";
+import { useOperationsNavigation, useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -49,12 +46,7 @@ type JudgesState =
   | Readonly<{ kind: "LOADING" | "UNAVAILABLE" }>
   | Readonly<{ kind: "READY"; judges: readonly AdminJudge[] }>;
 type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
-const officialMode = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
-const navigation = [
-  { href: OPERATIONS_HOME_LINK.href, label: OPERATIONS_HOME_LINK.navigationLabel },
-  { action: "SIGN_OUT", label: "Sign out" },
-] as const;
 
 function rememberTournament(tournament: AdminTournament) {
   window.localStorage.setItem("activeTournamentId", tournament.id);
@@ -99,6 +91,7 @@ function mutationError(
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
+  const { homeLink } = useOperationsNavigation();
   if (state.kind === "LOADING") {
     return (
       <section
@@ -133,10 +126,10 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
               : "Your account does not currently have ADMIN membership in an available tournament."}
         </p>
         <Link
-          href={anonymous ? "/login" : OPERATIONS_HOME_LINK.href}
+          href={anonymous ? "/login" : homeLink.href}
           className="mt-6 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
         >
-          {anonymous ? "Sign in" : OPERATIONS_HOME_LINK.returnLabel}
+          {anonymous ? "Sign in" : homeLink.returnLabel}
         </Link>
       </div>
     </section>
@@ -144,6 +137,8 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 }
 
 export default function PairingsPage() {
+  const { homeLink, navigation } = useOperationsNavigation();
+  const { classic: classicLayout } = useTrialTabInterface();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [workspaceState, setWorkspaceState] = useState<WorkspaceState>({
@@ -153,7 +148,10 @@ export default function PairingsPage() {
   const [formRoundNumber, setFormRoundNumber] = useState(1);
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
-  const [createOpen, setCreateOpen] = useState(officialMode);
+  const [createOpen, setCreateOpen] = useState(classicLayout);
+  // Classic always shows the create form; Modern opens it on demand. Derived on every render so
+  // switching interfaces in place never hides the form behind a toggle that Classic lacks.
+  const formOpen = classicLayout || createOpen;
   const [creating, setCreating] = useState(false);
   const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -293,7 +291,7 @@ export default function PairingsPage() {
     setSelectedTournamentId(tournament.id);
     setSelectedRound(1);
     setFormRoundNumber(1);
-    setCreateOpen(officialMode);
+    setCreateOpen(classicLayout);
     rememberTournament(tournament);
     void loadWorkspace(tournament.id);
   }
@@ -302,7 +300,7 @@ export default function PairingsPage() {
     navigationVersion.current += 1;
     setSelectedRound(round);
     setFormRoundNumber(round);
-    setCreateOpen(officialMode);
+    setCreateOpen(classicLayout);
     setNotice(null);
   }
 
@@ -382,7 +380,7 @@ export default function PairingsPage() {
     }
 
     setSelectedRound(formRoundNumber);
-    setCreateOpen(officialMode);
+    setCreateOpen(classicLayout);
     await loadWorkspace(selectedTournament.id);
     setNotice({ kind: "SUCCESS", text: "Pairing created." });
   }
@@ -432,10 +430,10 @@ export default function PairingsPage() {
           <section className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
             <div>
               <Link
-                href={OPERATIONS_HOME_LINK.href}
+                href={homeLink.href}
                 className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
               >
-                ← {OPERATIONS_HOME_LINK.backLabel}
+                ← {homeLink.backLabel}
               </Link>
               <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
                 Pairings
@@ -445,7 +443,7 @@ export default function PairingsPage() {
                 Presiding and Scoring Judges.
               </p>
             </div>
-            {!officialMode && workspaceState.kind === "READY" && canCreatePairing ? (
+            {!classicLayout && workspaceState.kind === "READY" && canCreatePairing ? (
               <button
                 type="button"
                 aria-expanded={createOpen}
@@ -527,7 +525,7 @@ export default function PairingsPage() {
             </div>
           </nav>
 
-          {createOpen && canCreatePairing ? (
+          {formOpen && canCreatePairing ? (
             <section
               id="create-pairing-form"
               aria-labelledby="create-pairing-heading"

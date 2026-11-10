@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 
 type Tournament = {
   id: string;
@@ -134,6 +135,7 @@ function AwardList({
 }
 
 export default function AwardsPage() {
+  const { backHref } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [activeTournamentId, setActiveTournamentId] = useState("");
@@ -337,11 +339,12 @@ export default function AwardsPage() {
   }
 
   return (
+    <>
+    <OfficialOperationsHeader />
     <main className="min-h-screen bg-white p-10 text-black">
       <div className="mx-auto max-w-6xl space-y-8">
-        <OfficialOperationsHeader />
         <div>
-          <Link href="/" className="text-sm text-black hover:underline">
+          <Link href={backHref} className="text-sm text-black hover:underline">
             ← Back
           </Link>
           <h1 className="mt-6 text-3xl font-semibold text-black">
@@ -405,5 +408,6 @@ export default function AwardsPage() {
         </div>
       </div>
     </main>
+    </>
   );
 }
