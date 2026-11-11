@@ -57,7 +57,7 @@ test("Official Scoring presents the recovered July entry workflow", async ({
   await expect(
     page.getByRole("heading", { name: "Paper Ballot Tabulation System" })
   ).toBeVisible();
-  await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/");
   // Signed-out visitors are offered no ADMIN interface choice and no cross-environment link.
   await responses.atLeast("/api/auth/me", 2);
   await expect(page.getByRole("navigation", { name: "TrialTab interface" })).toHaveCount(0);
@@ -401,7 +401,6 @@ test("an Official ADMIN switches between Classic Tabulator and Modern TrialTab o
       "href",
       "/admin"
     );
-    await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toHaveCount(0);
     await expect(page.getByRole("link", { name: "Scoring reconciliation" })).toHaveCount(0);
     await expect(page.locator('a[href^="http://127.0.0.1:3418"]')).toHaveCount(0);
 
@@ -417,7 +416,7 @@ test("an Official ADMIN switches between Classic Tabulator and Modern TrialTab o
 
     // The Classic brand returns to the Classic home from a workflow page.
     await page.goto(`/teams?tournamentId=${encodeURIComponent(tournament.id)}`);
-    await page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true }).click();
+    await page.getByRole("link", { name: "TrialTab home" }).click();
     await expect(page).toHaveURL(`${origin}/`);
     await expect(page.getByLabel("Active Tournament")).toHaveValue(tournament.id);
 
@@ -466,7 +465,6 @@ test("Modern TrialTab stays Modern through every shared workflow page and switch
 
     async function expectModern() {
       await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/admin");
-      await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toHaveCount(0);
       await expect(interfaces.getByText("Modern TrialTab", { exact: true })).toHaveAttribute(
         "aria-current",
         "page"
@@ -520,7 +518,7 @@ test("Modern TrialTab stays Modern through every shared workflow page and switch
     await page.goto(`/teams${query}`);
     await interfaces.getByRole("link", { name: "Classic Tabulator", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/teams${query}`);
-    await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/");
     await expect(interfaces.getByText("Classic Tabulator", { exact: true })).toHaveAttribute(
       "aria-current",
       "page"
@@ -531,7 +529,7 @@ test("Modern TrialTab stays Modern through every shared workflow page and switch
         .getByRole("link", { name: "Official workflow", exact: true })
     ).toHaveAttribute("href", "/");
     await page.goto(`/standings${query}`);
-    await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/");
     await expect(page.getByRole("link", { name: "← Back", exact: true })).toHaveAttribute("href", "/");
 
     // And back to Modern in place.
@@ -599,7 +597,7 @@ test("switching stays inside one loaded application: no reload, no blank loading
       .getByRole("link", { name: "Manage Teams" })
       .click();
     await expect(page).toHaveURL(`${origin}/teams${query}`);
-    await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toBeVisible();
+    await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/");
     const teamNumber = page.getByLabel("Team number", { exact: true });
     await expect(teamNumber).toBeVisible();
     for (let round = 0; round < 2; round += 1) {
@@ -607,7 +605,7 @@ test("switching stays inside one loaded application: no reload, no blank loading
       await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/admin");
       await expect(page).toHaveURL(`${origin}/teams${query}`);
       await interfaces.getByRole("link", { name: "Classic Tabulator", exact: true }).click();
-      await expect(page.getByRole("link", { name: "TrialTab Classic Tabulator", exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "TrialTab home" })).toHaveAttribute("href", "/");
       // Classic always shows its create form, even after visiting Modern.
       await expect(teamNumber).toBeVisible();
     }

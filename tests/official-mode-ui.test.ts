@@ -35,7 +35,7 @@ test("Official Scoring recovers the authentic July 7 tab-room workflow order", (
   }
   // The Classic brand lives in the shared Official header; the July workflow page is unchanged.
   assert.match(officialHome, /<ClassicTabulatorBrand \/>/);
-  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" context="Classic Tabulator"/);
+  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" onNavigate=\{onNavigate\} \/>/);
   assert.match(officialHome, /Paper Ballot Tabulation System/);
 });
 
@@ -58,7 +58,7 @@ test("Official workflow pages retain the July operations identity", () => {
   assert.match(operationsShell, /Official Scoring · Current opponent-adjusted scoring engine/u);
   assert.match(operationsShell, /PUBLIC_TRIALTAB_APPLICATION_MODE/u);
   assert.match(officialOperationsHeader, /<ClassicTabulatorBrand \/>/u);
-  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" context="Classic Tabulator"/u);
+  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" onNavigate=\{onNavigate\} \/>/u);
   assert.match(officialHeaderBar, /<ApplicationModeSwitcher \/>/u);
   // The obsolete July date copy is gone from the shared navigation.
   for (const source of [officialHeaderBar, operationsShell, officialOperationsHeader, officialHome]) {

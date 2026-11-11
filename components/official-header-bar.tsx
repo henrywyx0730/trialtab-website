@@ -18,11 +18,11 @@ export const OFFICIAL_HEADER_LINKS_CLASS =
 export const OFFICIAL_HEADER_ACTION_CLASS =
   "whitespace-nowrap text-sm font-semibold hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd] disabled:text-neutral-400";
 
-// Classic is an interface of TrialTab, not a separate product: same logo, with a secondary label.
+// Classic is an interface of TrialTab, not a separate product: the same logo, linking to "/".
 export function ClassicTabulatorBrand({
   onNavigate,
 }: Readonly<{ onNavigate?: ComponentProps<typeof Link>["onNavigate"] }>) {
-  return <TrialTabBrand href="/" context="Classic Tabulator" onNavigate={onNavigate} />;
+  return <TrialTabBrand href="/" onNavigate={onNavigate} />;
 }
 
 export default function OfficialHeaderBar({
@@ -33,9 +33,7 @@ export default function OfficialHeaderBar({
   return (
     <header data-official-header="" className="border-b border-neutral-300 bg-white text-black">
       <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-6 gap-y-3 px-5 py-3 sm:px-8 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
-        {/* On narrow screens the brand's secondary label is hidden (the switch row names the
-            interface) and the logo scales down instead of being clipped. */}
-        <div className="col-start-1 row-start-1 flex h-11 min-w-0 items-center overflow-hidden [&_a]:min-w-0 [&_a]:max-w-full [&_a>span]:hidden sm:[&_a>span]:block [&_img]:min-w-0 [&_img]:max-w-full [&_img]:object-contain [&_img]:object-left">
+        <div className="col-start-1 row-start-1 flex h-11 min-w-0 items-center overflow-hidden">
           {brand}
         </div>
         <div className="col-start-2 row-start-1 flex min-h-11 items-center justify-end">
