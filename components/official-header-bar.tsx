@@ -4,6 +4,7 @@ import Link from "next/link";
 import type { ComponentProps, ReactNode } from "react";
 
 import ApplicationModeSwitcher from "@/components/application-mode-switcher";
+import TrialTabBrand from "@/components/trialtab-brand";
 
 // One header for every Official page, in both interfaces. It sits outside each page's content
 // container, so its geometry never depends on a page's own width or padding:
@@ -17,18 +18,11 @@ export const OFFICIAL_HEADER_LINKS_CLASS =
 export const OFFICIAL_HEADER_ACTION_CLASS =
   "whitespace-nowrap text-sm font-semibold hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd] disabled:text-neutral-400";
 
+// Classic is an interface of TrialTab, not a separate product: same logo, with a secondary label.
 export function ClassicTabulatorBrand({
   onNavigate,
 }: Readonly<{ onNavigate?: ComponentProps<typeof Link>["onNavigate"] }>) {
-  return (
-    <Link
-      href="/"
-      onNavigate={onNavigate}
-      className="text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
-    >
-      NUMT Tabulator v0.1
-    </Link>
-  );
+  return <TrialTabBrand href="/" context="Classic Tabulator" onNavigate={onNavigate} />;
 }
 
 export default function OfficialHeaderBar({
@@ -39,7 +33,9 @@ export default function OfficialHeaderBar({
   return (
     <header data-official-header="" className="border-b border-neutral-300 bg-white text-black">
       <div className="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-x-6 gap-y-3 px-5 py-3 sm:px-8 md:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
-        <div className="col-start-1 row-start-1 flex h-11 min-w-0 items-center overflow-hidden">
+        {/* On narrow screens the brand's secondary label is hidden (the switch row names the
+            interface) and the logo scales down instead of being clipped. */}
+        <div className="col-start-1 row-start-1 flex h-11 min-w-0 items-center overflow-hidden [&_a]:min-w-0 [&_a]:max-w-full [&_a>span]:hidden sm:[&_a>span]:block [&_img]:min-w-0 [&_img]:max-w-full [&_img]:object-contain [&_img]:object-left">
           {brand}
         </div>
         <div className="col-start-2 row-start-1 flex min-h-11 items-center justify-end">

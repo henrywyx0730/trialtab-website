@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
 
 const officialHome = readFileSync("components/official-scoring-home.tsx", "utf8");
@@ -34,7 +35,7 @@ test("Official Scoring recovers the authentic July 7 tab-room workflow order", (
   }
   // The Classic brand lives in the shared Official header; the July workflow page is unchanged.
   assert.match(officialHome, /<ClassicTabulatorBrand \/>/);
-  assert.match(officialHeaderBar, /NUMT Tabulator v0\.1/);
+  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" context="Classic Tabulator"/);
   assert.match(officialHome, /Paper Ballot Tabulation System/);
 });
 
@@ -57,11 +58,11 @@ test("Official workflow pages retain the July operations identity", () => {
   assert.match(operationsShell, /Official Scoring · Current opponent-adjusted scoring engine/u);
   assert.match(operationsShell, /PUBLIC_TRIALTAB_APPLICATION_MODE/u);
   assert.match(officialOperationsHeader, /<ClassicTabulatorBrand \/>/u);
-  assert.match(officialHeaderBar, /NUMT Tabulator v0\.1/u);
+  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" context="Classic Tabulator"/u);
   assert.match(officialHeaderBar, /<ApplicationModeSwitcher \/>/u);
   // The obsolete July date copy is gone from the shared navigation.
   for (const source of [officialHeaderBar, operationsShell, officialOperationsHeader, officialHome]) {
-    assert.doesNotMatch(source, /July 7 operations interface|July operations interface/u);
+    assert.doesNotMatch(source, /NUMT Tabulator|July 7 operations interface|July operations interface/u);
   }
 
   const setup = readFileSync("app/setup/page.tsx", "utf8");
@@ -114,4 +115,28 @@ test("July workflow pages ignore responses for a tournament that is no longer se
   assert.match(championship, /if \(!isCurrent\(\)\) return;/u);
   const standings = readFileSync("app/standings/page.tsx", "utf8");
   assert.match(standings, /if \(cancelled\) return;/u);
+});
+
+test("the active UI carries only the TrialTab brand: no legacy product name or July copy", () => {
+  const files: string[] = [];
+  const walk = (directory: string) => {
+    for (const entry of readdirSync(directory, { withFileTypes: true })) {
+      const path = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        if (path !== join("app", "generated")) walk(path);
+      } else if (/\.(tsx|ts)$/u.test(entry.name)) {
+        files.push(path);
+      }
+    }
+  };
+  walk("app");
+  walk("components");
+  assert.ok(files.length > 20);
+  for (const path of files) {
+    assert.doesNotMatch(
+      readFileSync(path, "utf8"),
+      /NUMT Tabulator|July 7 operations interface|July operations interface/u,
+      path
+    );
+  }
 });
