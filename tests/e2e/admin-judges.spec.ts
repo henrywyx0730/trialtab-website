@@ -346,6 +346,49 @@ test("Judges and Pairings present loading, empty, and unavailable states", async
   }
 });
 
+for (const viewport of [
+  { name: "desktop", width: 1440, height: 1000 },
+  { name: "mobile", width: 390, height: 844 },
+] as const) {
+  test(`Judges returns to the tournament's Dashboard from a left-aligned back link on ${viewport.name}`, async ({
+    browser,
+  }) => {
+    const context = await authenticatedContext(browser, state.users.admin.token);
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      const tournamentId = state.tournament.id;
+      const dashboardHref = `/admin?tournamentId=${encodeURIComponent(tournamentId)}`;
+      await page.goto(`/judges?tournamentId=${encodeURIComponent(tournamentId)}`);
+      const heading = page.getByRole("heading", { name: "Judges", exact: true });
+      await expect(heading).toBeVisible();
+
+      const backLink = page.getByRole("link", { name: "← Back to Dashboard", exact: true });
+      await expect(backLink).toHaveCount(1);
+      await expect(backLink).toBeVisible();
+      await expect(backLink).toHaveAttribute("href", dashboardHref);
+      // Left-aligned with the page heading, not in the right-hand header actions.
+      const [linkBox, headingBox] = await Promise.all([backLink.boundingBox(), heading.boundingBox()]);
+      expect(linkBox && headingBox).toBeTruthy();
+      expect(Math.abs(linkBox!.x - headingBox!.x)).toBeLessThanOrEqual(2);
+      expect(linkBox!.x + linkBox!.width).toBeLessThan(viewport.width / 2);
+      // No redundant header Dashboard link; Sign out is unchanged.
+      await expect(page.getByRole("link", { name: "Dashboard", exact: true })).toHaveCount(0);
+      await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+      ).toBe(true);
+      await page.screenshot({ path: `/tmp/trialtab-judges-back-${viewport.name}.png` });
+
+      await backLink.click();
+      await expect(page).toHaveURL((url) => url.pathname === "/admin" && url.searchParams.get("tournamentId") === tournamentId);
+      await expect(page.getByRole("heading", { name: "Tournament workflow" })).toBeVisible();
+    } finally {
+      await context.close();
+    }
+  });
+}
+
 test("operations navigation signs out directly without an Account detour", async ({
   browser,
 }) => {

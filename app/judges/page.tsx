@@ -121,7 +121,9 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 }
 
 export default function JudgesPage() {
-  const { navigation } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
+  // The page's own "← Back to Dashboard" replaces the header Dashboard link; Sign out stays.
+  const headerNavigation = navigation.filter((item) => "action" in item);
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [directoryState, setDirectoryState] = useState<DirectoryState>({
     kind: "IDLE",
@@ -411,14 +413,20 @@ export default function JudgesPage() {
   const working = Boolean(busyJudgeId) || invitation.submitting;
 
   return (
-    <TournamentOperationsShell navigation={navigation}>
+    <TournamentOperationsShell navigation={headerNavigation}>
       {pageState.kind !== "AUTHORIZED" ? (
         <AccessState state={pageState} />
       ) : selectedTournament ? (
         <div className="py-8 sm:py-10">
           <header className="flex flex-col gap-6 border-b border-neutral-300 pb-7 lg:flex-row lg:items-end lg:justify-between">
             <div>
-              <p className="text-sm font-medium text-neutral-600">Tournament staff</p>
+              <Link
+                href={`${homeLink.href}?tournamentId=${encodeURIComponent(selectedTournament.id)}`}
+                className="inline-flex min-h-11 items-center text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+              >
+                ← Back to Dashboard
+              </Link>
+              <p className="mt-2 text-sm font-medium text-neutral-600">Tournament staff</p>
               <h1 className="mt-2 text-4xl font-semibold tracking-tight sm:text-5xl">
                 Judges
               </h1>

@@ -85,10 +85,22 @@ test("Official workflow pages use the shared Modern header and keep the current 
 
 test("Official Judges management uses the mode-aware workflow link", () => {
   const judges = readFileSync("app/judges/page.tsx", "utf8");
-  assert.match(judges, /const \{ navigation \} = useOperationsNavigation\(\);/u);
+  assert.match(judges, /const \{ homeLink, navigation \} = useOperationsNavigation\(\);/u);
   assert.match(judges, /homeLink\.returnLabel/u);
   assert.doesNotMatch(judges, /"\/admin"/u);
   assert.doesNotMatch(judges, /Return to dashboard/u);
+});
+
+test("Judges shows one left-aligned Back to Dashboard link that keeps the tournament", () => {
+  const judges = readFileSync("app/judges/page.tsx", "utf8");
+  assert.match(
+    judges,
+    /href=\{`\$\{homeLink\.href\}\?tournamentId=\$\{encodeURIComponent\(selectedTournament\.id\)\}`\}[^>]*>\s*← Back to Dashboard\s*<\/Link>/u
+  );
+  // The header keeps Sign out but not a second Dashboard link.
+  assert.match(judges, /const headerNavigation = navigation\.filter\(\(item\) => "action" in item\);/u);
+  assert.match(judges, /<TournamentOperationsShell navigation=\{headerNavigation\}>/u);
+  assert.doesNotMatch(judges, /<TournamentOperationsShell navigation=\{navigation\}>/u);
 });
 
 test("July workflow pages ignore responses for a tournament that is no longer selected", () => {
