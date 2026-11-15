@@ -16,23 +16,32 @@ import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import { loadAdminDashboard } from "@/lib/authorization/admin-dashboard-client";
 import { subscribeToAdminAccess } from "@/lib/identity/recent-access-results";
 import {
-  impliedInterfaceForPath,
+  expiredInterfacePreferenceCookie,
   interfaceHomeLink,
-  interfacePreferenceCookie,
   type TrialTabInterface,
 } from "@/lib/interface-navigation";
 
 const ADMIN_ACCESS_RECHECK_MS = 60_000;
 
+// Modern TrialTab is the only user-facing interface. The Classic Tabulator is retired from
+// production routing; `selected`, `recorded`, `classic` and `selectInterface` remain only as
+// constants so the retired Classic components still compile until their post-tournament cleanup.
 type InterfaceContextValue = Readonly<{
   selected: TrialTabInterface;
+  recorded: TrialTabInterface;
+  // True once a live check confirms this Session holds ADMIN in some tournament. It only decides
+  // where links point (for example the brand opens the dashboard); it grants nothing.
+  hasAdminAccess: boolean;
+  /** @deprecated Retired interface switch; equals `hasAdminAccess`. */
   canSwitch: boolean;
   selectInterface: (value: TrialTabInterface) => void;
   forgetAdminAccess: () => void;
 }>;
 
 const InterfaceContext = createContext<InterfaceContextValue>({
-  selected: "classic",
+  selected: "modern",
+  recorded: "modern",
+  hasAdminAccess: false,
   canSwitch: false,
   selectInterface: () => undefined,
   forgetAdminAccess: () => undefined,
@@ -40,39 +49,27 @@ const InterfaceContext = createContext<InterfaceContextValue>({
 
 const official = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
 
-// Official only: remembers the chosen presentation and whether the current Session may see the
-// Classic/Modern ADMIN switch. Neither value grants anything; every page and API still
-// authorizes the Session and tournament on the server.
-export function TrialTabInterfaceProvider({
-  initial,
-  children,
-}: Readonly<{ initial: TrialTabInterface; children: ReactNode }>) {
+// Official only: tracks whether the current Session has live ADMIN access, so Modern links can
+// point ADMINs at the dashboard and everyone else at "/". Every page and API still authorizes
+// the Session and tournament on the server.
+export function TrialTabInterfaceProvider({ children }: Readonly<{ children: ReactNode }>) {
   const pathname = usePathname();
-  const [preference, setPreference] = useState<TrialTabInterface>(initial);
-  const [canSwitch, setCanSwitch] = useState(false);
+  const [hasAdminAccess, setHasAdminAccess] = useState(false);
   const authorizedAt = useRef(0);
-  const writtenPreference = useRef(initial);
 
-  // Opening a home ("/" Classic, "/admin" Modern) selects its interface, so shared workflow pages
-  // reached from it keep that presentation across client-side navigation and reloads.
-  const implied = official ? impliedInterfaceForPath(pathname) : null;
-  if (implied && implied !== preference) setPreference(implied);
-
+  // A preference cookie written by the retired interface switch is ignored everywhere; remove it
+  // so it can never influence routing again.
   useEffect(() => {
-    if (!official || writtenPreference.current === preference) return;
-    writtenPreference.current = preference;
-    document.cookie = interfacePreferenceCookie(
-      preference,
-      window.location.protocol === "https:"
-    );
-  }, [preference]);
+    if (!official || !document.cookie.includes("trialtab_interface=")) return;
+    document.cookie = expiredInterfacePreferenceCookie(window.location.protocol === "https:");
+  }, []);
 
   // Every live access check in this tab (the pages' own and the one below) updates visibility.
   useEffect(() => {
     if (!official) return;
-    return subscribeToAdminAccess((hasAdminAccess) => {
-      authorizedAt.current = hasAdminAccess ? Date.now() : 0;
-      setCanSwitch(hasAdminAccess);
+    return subscribeToAdminAccess((access) => {
+      authorizedAt.current = access ? Date.now() : 0;
+      setHasAdminAccess(access);
     });
   }, []);
 
@@ -84,37 +81,28 @@ export function TrialTabInterfaceProvider({
       if (!active) return;
       const authorized = result.kind === "AUTHORIZED";
       authorizedAt.current = authorized ? Date.now() : 0;
-      setCanSwitch(authorized);
+      setHasAdminAccess(authorized);
     });
     return () => {
       active = false;
     };
   }, [pathname]);
 
-  // Written synchronously so a reload or new tab opened right after switching keeps the choice.
-  const selectInterface = useCallback((value: TrialTabInterface) => {
-    if (!official) return;
-    writtenPreference.current = value;
-    document.cookie = interfacePreferenceCookie(
-      value,
-      window.location.protocol === "https:"
-    );
-    setPreference(value);
-  }, []);
-
   const forgetAdminAccess = useCallback(() => {
     authorizedAt.current = 0;
-    setCanSwitch(false);
+    setHasAdminAccess(false);
   }, []);
 
   const value = useMemo<InterfaceContextValue>(
     () => ({
-      selected: official ? (implied ?? preference) : "modern",
-      canSwitch: official && canSwitch,
-      selectInterface,
+      selected: "modern",
+      recorded: "modern",
+      hasAdminAccess: official && hasAdminAccess,
+      canSwitch: official && hasAdminAccess,
+      selectInterface: () => undefined,
       forgetAdminAccess,
     }),
-    [implied, preference, canSwitch, selectInterface, forgetAdminAccess]
+    [hasAdminAccess, forgetAdminAccess]
   );
 
   return <InterfaceContext.Provider value={value}>{children}</InterfaceContext.Provider>;
@@ -122,14 +110,12 @@ export function TrialTabInterfaceProvider({
 
 export function useTrialTabInterface() {
   const value = useContext(InterfaceContext);
-  return { ...value, classic: official && value.selected === "classic" };
+  return { ...value, classic: false };
 }
 
-// Beta keeps its established links: "/admin" home and "← Back" to "/". In Official, both follow
-// the selected interface so a Modern workflow never drops back into Classic.
+// Both modes return to the Modern dashboard; Beta keeps its established "← Back" to "/".
 export function useOperationsNavigation() {
-  const { selected } = useTrialTabInterface();
-  const homeLink = interfaceHomeLink(official ? selected : "modern");
+  const homeLink = interfaceHomeLink("modern");
   return {
     homeLink,
     backHref: official ? homeLink.href : "/",

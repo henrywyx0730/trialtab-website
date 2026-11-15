@@ -54,9 +54,13 @@ for (const viewport of [
           page.getByRole("link", { name: new RegExp(`^${name}`) })
         ).toBeVisible();
       }
+      // Official retired its read-only setup page (it redirects to this dashboard), so only Beta
+      // links to /setup from here.
       await expect(
         page.getByRole("link", { name: /Review tournament setup/ })
-      ).toBeVisible();
+      ).toHaveCount(
+        process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official" ? 0 : 1
+      );
 
       const hasHorizontalOverflow = await page.evaluate(
         () => document.documentElement.scrollWidth > window.innerWidth

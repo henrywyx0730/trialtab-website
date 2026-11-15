@@ -1,15 +1,11 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import OfficialHeaderBar, { ClassicTabulatorBrand } from "@/components/official-header-bar";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
-import {
-  loadAdminDashboard,
-  selectAuthorizedAdminTournament,
-  type AdminDashboardResult,
-} from "@/lib/authorization/admin-dashboard-client";
+import { interfaceHref, readActiveTournamentId } from "@/lib/interface-navigation";
 import { getRankingFormulaMetadata } from "@/lib/standings/metadata";
 import type {
   RankingFormulaMetadata,
@@ -220,90 +216,32 @@ function BetaSetupPage() {
   );
 }
 
-function OfficialSetupPage() {
-  const [state, setState] = useState<AdminDashboardResult | { kind: "LOADING" }>({
-    kind: "LOADING",
-  });
-  const [tournamentId, setTournamentId] = useState("");
-
+// Official: the Classic "Setup Tournament" page is retired. It was read-only (tournament creation
+// is an operator-controlled provisioning action), and the Modern dashboard shows the same
+// details, so the legacy URL opens the dashboard with the same tournament. The dashboard
+// re-authorizes that tournament before showing anything.
+function RetiredOfficialSetupRedirect() {
+  const router = useRouter();
   useEffect(() => {
-    let active = true;
-    void loadAdminDashboard().then((result) => {
-      if (!active) return;
-      if (result.kind !== "AUTHORIZED") {
-        setState(result);
-        return;
-      }
-      const requestedId = new URLSearchParams(window.location.search).get(
-        "tournamentId"
-      );
-      const selected = selectAuthorizedAdminTournament(
-        result.tournaments,
-        requestedId,
-        window.localStorage.getItem("activeTournamentId")
-      );
-      if (!selected) {
-        setState({ kind: "FORBIDDEN" });
-        return;
-      }
-      window.localStorage.setItem("activeTournamentId", selected.id);
-      window.localStorage.setItem("activeTournamentName", selected.name);
-      setTournamentId(selected.id);
-      setState(result);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const tournament =
-    state.kind === "AUTHORIZED"
-      ? state.tournaments.find(({ id }) => id === tournamentId)
-      : null;
-  const officialReady = tournament?.rankingFormulaVersion === "opponent_adjusted_v2";
-
+    let remembered: string | null = null;
+    try {
+      remembered = window.localStorage.getItem("activeTournamentId");
+    } catch {
+      // Storage may be unavailable; the dashboard picks an authorized tournament itself.
+    }
+    const storage = { getItem: () => remembered };
+    router.replace(interfaceHref("/admin", readActiveTournamentId(window.location.search, storage)));
+  }, [router]);
   return (
-    <div className="min-h-screen bg-white text-black">
-    <OfficialHeaderBar brand={<ClassicTabulatorBrand />} />
-    <main className="p-6 sm:p-10">
-      <div className="mx-auto max-w-2xl">
-        <Link href="/" className="text-sm font-semibold hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]">
-          ← Official workflow
-        </Link>
-        <h1 className="mt-6 text-3xl font-semibold">Setup Tournament</h1>
-        {state.kind === "LOADING" ? <p className="mt-6" role="status">Loading authorized tournament...</p> : null}
-        {tournament ? (
-          <section className="mt-8 rounded-2xl border border-neutral-300 bg-white p-6">
-            <h2 className="text-xl font-semibold">{tournament.name}</h2>
-            <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-3">
-              <div><dt className="text-neutral-600">Format</dt><dd className="mt-1 font-semibold">{tournament.format}</dd></div>
-              <div><dt className="text-neutral-600">Rounds</dt><dd className="mt-1 font-semibold">{tournament.rounds}</dd></div>
-              <div><dt className="text-neutral-600">Ranking</dt><dd className="mt-1 font-semibold">{officialReady ? "Opponent-adjusted" : "Legacy (retired)"}</dd></div>
-            </dl>
-            {!officialReady ? (
-              <p className="mt-5 border-l-4 border-red-700 pl-3 text-sm font-semibold text-red-800" role="alert">
-                Current opponent-adjusted scoring is required. This tournament is
-                blocked from Official Scoring.
-              </p>
-            ) : null}
-            <p className="mt-6 border-t border-neutral-300 pt-5 text-sm leading-6">
-              Creating the first tournament is an operator-controlled provisioning action. It is intentionally unavailable in the browser and cannot be performed by an ordinary tournament ADMIN.
-            </p>
-          </section>
-        ) : state.kind !== "LOADING" ? (
-          <p className="mt-8 border-l-4 border-black pl-4" role="alert">
-            This tournament is unavailable or your ADMIN access has changed.
-          </p>
-        ) : null}
-      </div>
+    <main className="flex min-h-screen items-center justify-center bg-white p-6 text-black" role="status">
+      <p className="text-sm font-medium">Opening the dashboard...</p>
     </main>
-    </div>
   );
 }
 
 export default function SetupPage() {
   return PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" ? (
-    <OfficialSetupPage />
+    <RetiredOfficialSetupRedirect />
   ) : (
     <BetaSetupPage />
   );

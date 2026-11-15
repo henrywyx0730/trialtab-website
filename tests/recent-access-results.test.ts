@@ -25,6 +25,7 @@ const authorized = {
       rounds: 4,
       format: "4v4",
       rankingFormulaVersion: "opponent_adjusted_v2",
+      judge: false,
     },
   ],
 } as const;
@@ -154,8 +155,11 @@ test("sign-out forgets reusable results, and pages always revalidate on mount", 
   assert.match(admin, /useEffect\(\(\) => \{\s*let active = true;\s*void loadAdminDashboard\(\)\.then\(\(result\) => \{\s*if \(!active\) return;\s*setPageState\(result\);/u);
 
   const classic = read("components/official-scoring-home.tsx");
-  assert.match(classic, /recentHomepageResult\(\) \?\? \{ kind: "LOADING" \}/u);
-  assert.match(classic, /void loadHomepage\(\)\.then\(\(result\) => \{\s*if \(!active\) return;\s*setState\(result\);/u);
+  // Classic starts from the recent result unless "/" is about to open Modern for an ADMIN.
+  assert.match(classic, /const recent = recentHomepageResult\(\);\s*return recent && !\(opensModern && chooseInitialTournament\(recent\.tournaments\)\)\s*\? recent\s*: \{ kind: "LOADING" \};/u);
+  // It still always revalidates on mount before rendering or redirecting.
+  assert.match(classic, /void loadHomepage\(\)\.then\(\(result\) => \{\s*if \(!active\) return;/u);
+  assert.match(classic, /\n\s*setState\(result\);\n\s*if \(result\.kind === "AUTHENTICATED"\) \{/u);
 
   const store = read("lib/identity/recent-access-results.ts");
   assert.doesNotMatch(store, /localStorage|sessionStorage|document\.cookie|indexedDB/u);
@@ -176,7 +180,7 @@ test("switching changes presentation in place on shared pages and navigates clie
   }
 });
 
-test("every live check updates switch visibility; expiry, revocation and sign-out hide it", () =>
+test("every live check updates ADMIN link visibility; expiry, revocation and sign-out hide it", () =>
   inBrowser(() => {
     const seen: boolean[] = [];
     const unsubscribe = subscribeToAdminAccess((value) => seen.push(value));
@@ -196,5 +200,5 @@ test("every live check updates switch visibility; expiry, revocation and sign-ou
     assert.deepEqual(seen, [true, false, true, false, false, false, false]);
 
     const context = read("components/trialtab-interface-context.tsx");
-    assert.match(context, /return subscribeToAdminAccess\(\(hasAdminAccess\) => \{\s*authorizedAt\.current = hasAdminAccess \? Date\.now\(\) : 0;\s*setCanSwitch\(hasAdminAccess\);/u);
+    assert.match(context, /return subscribeToAdminAccess\(\(access\) => \{\s*authorizedAt\.current = access \? Date\.now\(\) : 0;\s*setHasAdminAccess\(access\);/u);
   }));

@@ -419,6 +419,7 @@ test("ADMIN directory minimizes exact-tournament Judge identity and assignment d
       identityStatus: "CLAIMED",
       invitationStatus: "CLAIMED",
       accessStatus: "ACTIVE",
+      availability: { kind: "UNRESTRICTED" },
       assignments: [
         {
           id: "assignment-active",

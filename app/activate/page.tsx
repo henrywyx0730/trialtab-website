@@ -425,11 +425,23 @@ export default function ActivatePage() {
   return (
     <main className="min-h-screen bg-white px-5 py-6 text-black sm:px-8">
       <div className="mx-auto flex min-h-[calc(100vh-3rem)] max-w-xl flex-col">
-        <header className="flex items-center justify-between border-b-2 border-black py-4">
-          <TrialTabBrand context="Invitation" />
-          <Link href="/" className="text-sm font-semibold hover:underline">
-            Home
+        <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b-2 border-black py-4">
+          {/* "/" is the authorized home router: the Modern dashboard or Classic home for an
+              ADMIN, the Judge Portal links for a Judge, and sign-in when signed out. */}
+          <Link
+            href="/"
+            className="-ml-2 inline-flex min-h-11 shrink-0 items-center gap-2 rounded-md px-2 text-sm font-semibold text-black hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+          >
+            <span aria-hidden="true" className="text-base leading-none">
+              ←
+            </span>
+            Back to Home
           </Link>
+          {/* The "Invitation" context label needs more room than a phone header has. */}
+          <TrialTabBrand
+            context="Invitation"
+            className="min-w-0 [&>span]:hidden sm:[&>span]:inline"
+          />
         </header>
 
         <section className="flex-1 py-10 sm:py-16">

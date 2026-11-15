@@ -351,7 +351,7 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
       .getByRole("button", { name: "Submit Ballot" })
       .click();
     await expect(
-      judgePage.getByText("Ballot submitted. It is now locked.")
+      judgePage.getByText("Ballot Submitted Successfully")
     ).toBeVisible();
 
     await openPairingsRound(pairingsPage, 2);

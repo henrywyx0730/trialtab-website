@@ -1,6 +1,10 @@
 import type { PrismaClient } from "@/app/generated/prisma/client";
 import { runSerializableTransactionWithRetry } from "@/lib/database/serializable-transaction";
 import {
+  judgeAvailableFor,
+  parseJudgeAvailability,
+} from "@/lib/judges/judge-availability";
+import {
   AuthenticationHttpError,
   readBoundedJsonObject,
 } from "@/lib/identity/authentication-http-security";
@@ -30,7 +34,8 @@ type Dependencies = {
 type AssignmentManagementErrorCode =
   | "INVALID_REQUEST"
   | "RESOURCE_NOT_FOUND"
-  | "ASSIGNMENT_CONFLICT";
+  | "ASSIGNMENT_CONFLICT"
+  | "JUDGE_UNAVAILABLE";
 
 class AssignmentManagementError extends Error {
   constructor(readonly code: AssignmentManagementErrorCode) {
@@ -108,6 +113,7 @@ function errorResponse(error: unknown) {
       INVALID_REQUEST: 400,
       RESOURCE_NOT_FOUND: 404,
       ASSIGNMENT_CONFLICT: 409,
+      JUDGE_UNAVAILABLE: 409,
     };
     return jsonResponse({ error: error.code }, statuses[error.code]);
   }
@@ -202,6 +208,7 @@ export function createJudgeAssignmentManagementHandlers(
             select: {
               id: true,
               tournamentId: true,
+              preferences: true,
               tournamentIdentity: {
                 select: {
                   tournamentId: true,
@@ -247,6 +254,17 @@ export function createJudgeAssignmentManagementHandlers(
           )
         ) {
           reject("ASSIGNMENT_CONFLICT");
+        }
+        // Tournament-scoped availability (round and position) is enforced
+        // here, not only in the Pairings selector.
+        if (
+          !judgeAvailableFor(
+            parseJudgeAvailability(judge.preferences),
+            pairing,
+            position
+          )
+        ) {
+          reject("JUDGE_UNAVAILABLE");
         }
         const existing = await tx.judgeAssignment.findFirst({
           where: {
@@ -365,6 +383,7 @@ export function createJudgeAssignmentManagementHandlers(
             judge: {
               select: {
                 tournamentId: true,
+                preferences: true,
                 tournamentIdentity: {
                   select: {
                     tournamentId: true,
@@ -409,6 +428,15 @@ export function createJudgeAssignmentManagementHandlers(
           assignment.ballot?.lifecycleStatus === "SUBMITTED"
         ) {
           reject("ASSIGNMENT_CONFLICT");
+        }
+        if (
+          !judgeAvailableFor(
+            parseJudgeAvailability(assignment.judge.preferences),
+            assignment.pairing,
+            assignment.position
+          )
+        ) {
+          reject("JUDGE_UNAVAILABLE");
         }
         const supersedingAssignment = await tx.judgeAssignment.findFirst({
           where: {

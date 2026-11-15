@@ -1,11 +1,10 @@
-import InterfaceSwitcher from "@/components/interface-switcher";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 
 export default function ApplicationModeSwitcher() {
   const configuration = PUBLIC_TRIALTAB_APPLICATION_MODE;
-  // Official offers Classic and Modern interfaces on its own origin and Session. It never links
-  // to the separately deployed Beta, which has its own database, Session and sign-in.
-  if (configuration.mode === "official") return <InterfaceSwitcher />;
+  // Official has a single interface (Modern TrialTab): nothing to switch, and it never links to
+  // the separately deployed Beta, which has its own database, Session and sign-in.
+  if (configuration.mode === "official") return null;
 
   // Beta is a separate deployment, not an interface version. Say so, and never imply that a
   // Beta Session carries over to the Official site.

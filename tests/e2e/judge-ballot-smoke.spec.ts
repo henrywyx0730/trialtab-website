@@ -179,7 +179,11 @@ async function submitVisibleBallot(page: Page) {
   const dialog = page.getByRole("dialog", { name: "Submit this Ballot?" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Submit Ballot" }).click();
-  await expect(page.getByText("Ballot submitted. It is now locked.")).toBeVisible();
+  const confirmation = page.locator("[data-ballot-submitted]");
+  await expect(confirmation).toHaveCount(1);
+  await expect(confirmation).toContainText("Ballot Submitted Successfully");
+  await expect(confirmation).toContainText("Your Ballot was saved and is now locked.");
+  await expect(confirmation).toBeFocused();
   await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
   await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
 }
@@ -644,6 +648,8 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await expect(page.locator('[data-notice-kind="ERROR"]')).toContainText(
       "TrialTab could not complete the request"
     );
+    // A rejected submission never shows the success state.
+    await expect(page.locator("[data-ballot-submitted]")).toHaveCount(0);
     await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
     await expect(reviewButton).toBeFocused();
     await page.unroute("**/api/judge/ballots*", failSubmitHandler);
@@ -681,8 +687,28 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
     delayedSubmit.release();
     await submitRequest;
-    await expect(page.getByText("Ballot submitted. It is now locked.")).toBeVisible();
+    await expect(page.getByText("Ballot Submitted Successfully")).toBeVisible();
     await expect(page.locator('[data-notice-kind="SUCCESS"]')).toBeFocused();
+    // One confirmation, animated once; reduced motion shows the same final state without motion.
+    const confirmation = page.locator("[data-ballot-submitted]");
+    await expect(confirmation).toHaveCount(1);
+    await expect(confirmation).toHaveAttribute("data-animate", "true");
+    const motion = () =>
+      confirmation.evaluate((element) => ({
+        badge: getComputedStyle(element.querySelector(".trialtab-ballot-success-badge")!).animationName,
+        burst: getComputedStyle(element.querySelector(".trialtab-ballot-success-burst")!).display,
+        check: getComputedStyle(element.querySelector(".trialtab-ballot-success-check")!).strokeDashoffset,
+      }));
+    expect((await motion()).badge).toBe("trialtab-success-badge");
+    await page.screenshot({ path: "test-results/ux/ballot-submitted-desktop.png" });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    expect(await motion()).toEqual({ badge: "none", burst: "none", check: "0px" });
+    await expect(confirmation).toContainText("Your Ballot was saved and is now locked.");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await confirmation.scrollIntoViewIfNeeded();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: "test-results/ux/ballot-submitted-mobile-reduced-motion.png" });
+    await page.emulateMedia({ reducedMotion: null });
     await delayedSubmit.stop();
   } finally {
     await context.close();

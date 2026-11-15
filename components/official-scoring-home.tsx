@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
 
 import OfficialHeaderBar, {
@@ -15,8 +16,12 @@ import {
 } from "@/lib/identity/homepage-client";
 import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-client";
 import { recentHomepageResult } from "@/lib/identity/recent-access-results";
+import { adminHomeOpensModern, interfaceHref } from "@/lib/interface-navigation";
 
-type PageState = HomepageLoadResult | Readonly<{ kind: "LOADING" }>;
+type PageState =
+  | HomepageLoadResult
+  | Readonly<{ kind: "LOADING" }>
+  | Readonly<{ kind: "OPENING_MODERN" }>;
 
 const workflow = [
   ["1", "Setup Tournament", "Create or select the tournament.", "/setup", "Open Setup"],
@@ -47,22 +52,38 @@ function chooseInitialTournament(tournaments: readonly HomepageTournament[]) {
 }
 
 export default function OfficialScoringHome() {
+  const router = useRouter();
+  const { forgetAdminAccess, recorded } = useTrialTabInterface();
+  // Unless this browser recorded Classic, "/" is only a router for ADMINs: it shows a neutral
+  // loading state (never the Classic page) until the server answers, then opens Modern.
+  const [opensModern] = useState(() => adminHomeOpensModern(recorded));
   // After a client-side switch, start from the result this tab verified moments ago; the mount
   // effect below always replaces it with a fresh server answer.
-  const [state, setState] = useState<PageState>(
-    () => recentHomepageResult() ?? { kind: "LOADING" }
-  );
+  const [state, setState] = useState<PageState>(() => {
+    const recent = recentHomepageResult();
+    return recent && !(opensModern && chooseInitialTournament(recent.tournaments))
+      ? recent
+      : { kind: "LOADING" };
+  });
   const [activeTournamentId, setActiveTournamentId] = useState(() => {
     const recent = recentHomepageResult();
     return recent ? (chooseInitialTournament(recent.tournaments)?.id ?? "") : "";
   });
   const [signingOut, setSigningOut] = useState(false);
-  const { forgetAdminAccess } = useTrialTabInterface();
 
   useEffect(() => {
     let active = true;
     void loadHomepage().then((result) => {
       if (!active) return;
+      if (result.kind === "AUTHENTICATED" && opensModern) {
+        const initial = chooseInitialTournament(result.tournaments);
+        if (initial) {
+          // The dashboard authorizes the carried tournament again before showing anything.
+          setState({ kind: "OPENING_MODERN" });
+          router.replace(interfaceHref("/admin", initial.id));
+          return;
+        }
+      }
       setState(result);
       if (result.kind === "AUTHENTICATED") {
         const initial = chooseInitialTournament(result.tournaments);
@@ -76,7 +97,7 @@ export default function OfficialScoringHome() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [opensModern, router]);
 
   const adminTournaments = useMemo(
     () =>
@@ -109,6 +130,22 @@ export default function OfficialScoringHome() {
     window.localStorage.removeItem("activeTournamentId");
     window.localStorage.removeItem("activeTournamentName");
     setState({ kind: "ANONYMOUS" });
+  }
+
+  if (opensModern && (state.kind === "LOADING" || state.kind === "OPENING_MODERN")) {
+    return (
+      <div className="min-h-screen bg-white text-black">
+        <OfficialHeaderBar brand={<ClassicTabulatorBrand />} />
+        <main className="flex min-h-[65vh] items-center justify-center px-6" role="status">
+          <div className="text-center">
+            <div className="mx-auto h-6 w-6 animate-spin rounded-full border-2 border-neutral-300 border-t-black motion-reduce:animate-none" />
+            <p className="mt-4 text-sm font-medium">
+              {state.kind === "OPENING_MODERN" ? "Opening your dashboard..." : "Checking your session..."}
+            </p>
+          </div>
+        </main>
+      </div>
+    );
   }
 
   return (

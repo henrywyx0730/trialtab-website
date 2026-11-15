@@ -10,7 +10,7 @@ import {
   JUDGE_ASSIGNMENT_POSITIONS,
   judgeAssignmentMutationMessage,
   judgeAssignmentPositionLabel,
-  judgeEligibleForPairing,
+  judgeEligibleForPairingPosition,
   pairingJudgeAssignments,
   type JudgeAssignmentOperation,
   type JudgeAssignmentPosition,
@@ -229,9 +229,19 @@ export default function PairingJudgeAssignments({
   const titleId = `${useId()}-assignment-confirmation`;
 
   const assignments = pairingJudgeAssignments(judges, pairing.id);
-  const eligibleJudges = judges.filter((judge) =>
-    judgeEligibleForPairing(judge, pairing)
-  );
+  // Each position has its own list: availability restricts both the round
+  // and the position (for example, a Presiding-only Judge).
+  const eligibleJudgesByPosition: Record<
+    JudgeAssignmentPosition,
+    readonly AdminJudge[]
+  > = {
+    PRESIDING: judges.filter((judge) =>
+      judgeEligibleForPairingPosition(judge, pairing, "PRESIDING")
+    ),
+    SCORING: judges.filter((judge) =>
+      judgeEligibleForPairingPosition(judge, pairing, "SCORING")
+    ),
+  };
   const invalidAssignments = assignments.filter(
     ({ assignment }) => assignment.position === null
   );
@@ -276,7 +286,9 @@ export default function PairingJudgeAssignments({
 
   async function assign(position: JudgeAssignmentPosition) {
     if (busyRef.current) return;
-    const judgeId = eligibleJudges.some((judge) => judge.id === choices[position])
+    const judgeId = eligibleJudgesByPosition[position].some(
+      (judge) => judge.id === choices[position]
+    )
       ? choices[position]
       : "";
     if (!judgeId) {
@@ -376,9 +388,11 @@ export default function PairingJudgeAssignments({
             assignments={assignments.filter(
               ({ assignment }) => assignment.position === position
             )}
-            eligibleJudges={eligibleJudges}
+            eligibleJudges={eligibleJudgesByPosition[position]}
             value={
-              eligibleJudges.some((judge) => judge.id === choices[position])
+              eligibleJudgesByPosition[position].some(
+                (judge) => judge.id === choices[position]
+              )
                 ? choices[position]
                 : ""
             }

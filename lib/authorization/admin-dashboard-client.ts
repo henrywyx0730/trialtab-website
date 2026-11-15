@@ -8,6 +8,9 @@ export type AdminTournament = Readonly<{
   rounds: number;
   format: string;
   rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
+  // True only when the server reports a live JUDGE grant in this tournament as well. It only
+  // decides whether to offer a Judge Portal link; the Judge Portal authorizes on the server.
+  judge: boolean;
 }>;
 
 export type AdminDashboardResult =
@@ -69,6 +72,7 @@ function parseAdminTournament(value: unknown): AdminTournament | null {
     rounds: value.rounds as number,
     format: value.format,
     rankingFormulaVersion: value.rankingFormulaVersion,
+    judge: value.roles.includes("JUDGE"),
   };
 }
 

@@ -96,6 +96,10 @@ function rememberTournament(tournament: AdminTournament) {
   window.localStorage.setItem("activeTournamentName", tournament.name);
 }
 
+function judgePortalHref(tournamentId: string) {
+  return `/judge?tournamentId=${encodeURIComponent(tournamentId)}`;
+}
+
 function replaceTournamentPreference(tournamentId: string) {
   const url = new URL(window.location.href);
   url.searchParams.set("tournamentId", tournamentId);
@@ -235,9 +239,13 @@ export default function AdminPage() {
     <TournamentOperationsShell
       presentation="modern"
       navigation={[
-        // In Official, "/" is the Classic Tabulator, reached through the interface switch.
+        // In Official, "/" routes an ADMIN straight back here, so no Home link is needed.
         ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
           ? ([{ href: "/", label: "Home" }] as const)
+          : []),
+        // ADMIN + JUDGE: the same account also judges this tournament (live server role grant).
+        ...(pageState.kind === "AUTHORIZED" && selectedTournament?.judge
+          ? [{ href: judgePortalHref(selectedTournament.id), label: "Judge Portal" }]
           : []),
         { action: "SIGN_OUT", label: "Sign out" },
       ]}
@@ -386,6 +394,19 @@ export default function AdminPage() {
               </div>
             </dl>
 
+            {/* Carried over from the retired Classic home: Official scoring requires the current
+                formula (the server enforces it; this keeps the warning visible). */}
+            {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" &&
+            selectedTournament.rankingFormulaVersion !== "opponent_adjusted_v2" ? (
+              <p
+                role="alert"
+                className="mt-6 border-l-4 border-red-700 pl-3 text-sm font-semibold text-red-800"
+              >
+                Current opponent-adjusted scoring is required. This tournament is blocked from
+                Official Scoring.
+              </p>
+            ) : null}
+
             <div className="mt-10 grid gap-10 lg:grid-cols-[minmax(0,1.55fr)_minmax(17rem,0.75fr)] lg:gap-14">
               <section aria-labelledby="workflow-heading">
                 <div className="max-w-2xl">
@@ -474,6 +495,8 @@ export default function AdminPage() {
                     Tournament creation remains a separate operator-controlled
                     action.
                   </p>
+                  {/* Official's legacy setup page is retired (it redirects here). */}
+                  {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta" ? (
                   <Link
                     href="/setup"
                     onClick={() => rememberTournament(selectedTournament)}
@@ -481,6 +504,7 @@ export default function AdminPage() {
                   >
                     Review tournament setup
                   </Link>
+                  ) : null}
                 </section>
               </div>
             </div>

@@ -2,6 +2,10 @@ import {
   authenticatedMutationFetch,
   type BrowserFetch,
 } from "@/lib/identity/authenticated-fetch";
+import {
+  judgeAvailabilityFromWire,
+  type JudgeAvailability,
+} from "@/lib/judges/judge-availability";
 
 export type AdminJudgeAssignment = Readonly<{
   id: string;
@@ -33,6 +37,9 @@ export type AdminJudge = Readonly<{
     | "CONFLICT"
     | "CLAIMED";
   accessStatus: "PENDING" | "ACTIVE" | "REVOKED" | "DISABLED" | "CONFLICT";
+  // Tournament-scoped round/position availability. Absent means the server
+  // sent no restriction (unrestricted); the server remains the authority.
+  availability?: JudgeAvailability;
   assignments: readonly AdminJudgeAssignment[];
 }>;
 
@@ -291,6 +298,9 @@ function parseJudge(value: unknown): AdminJudge | null {
     invitationStatus:
       value.invitationStatus as AdminJudge["invitationStatus"],
     accessStatus: value.accessStatus as AdminJudge["accessStatus"],
+    ...(value.availability === undefined
+      ? {}
+      : { availability: judgeAvailabilityFromWire(value.availability) }),
     assignments: assignments as AdminJudgeAssignment[],
   };
 }

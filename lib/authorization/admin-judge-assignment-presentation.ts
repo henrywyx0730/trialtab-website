@@ -1,6 +1,11 @@
 // Pure presentation rules for per-pairing Judge assignment on the Pairings
 // page. The server (judge-assignment-management.ts) remains the authority for
 // every eligibility, conflict, and Ballot-preservation rule.
+import {
+  judgeAvailableFor,
+  UNRESTRICTED_JUDGE_AVAILABILITY,
+} from "@/lib/judges/judge-availability";
+
 import type {
   AdminJudge,
   AdminJudgeAssignment,
@@ -45,6 +50,24 @@ export function judgeEligibleForPairing(judge: AdminJudge, pairing: AdminPairing
   );
 }
 
+// Adds tournament-scoped availability for this Pairing's round and the
+// specific position. The Pairings page lists preliminary Pairings only, so
+// the championship flag is false here; the server re-checks every request.
+export function judgeEligibleForPairingPosition(
+  judge: AdminJudge,
+  pairing: AdminPairing,
+  position: JudgeAssignmentPosition
+) {
+  return (
+    judgeEligibleForPairing(judge, pairing) &&
+    judgeAvailableFor(
+      judge.availability ?? UNRESTRICTED_JUDGE_AVAILABILITY,
+      { roundNumber: pairing.roundNumber, isChampionship: false },
+      position
+    )
+  );
+}
+
 export function pairingJudgeAssignments(
   judges: readonly AdminJudge[],
   pairingId: string
@@ -67,6 +90,9 @@ export function judgeAssignmentMutationMessage(
         : operation === "REMOVE_ASSIGNMENT"
           ? "This assignment changed or now has Ballot activity, so it was not removed. The latest assignment is shown."
           : "This position or Judge now conflicts with another assignment. The latest assignments are shown.";
+    }
+    if (result.error === "JUDGE_UNAVAILABLE") {
+      return "This Judge is not available for this round or position. The latest Judge availability is shown.";
     }
     if (
       result.error === "JUDGE_CONFLICT" ||

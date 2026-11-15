@@ -11,8 +11,10 @@ import {
   type FormEvent,
 } from "react";
 
+import BallotSubmittedConfirmation from "@/components/ballot-submitted-confirmation";
 import TrialTabBrand from "@/components/trialtab-brand";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
+import { useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
   buildAwardFields,
   buildScoreFields,
@@ -36,7 +38,12 @@ type PageState = "CHECKING" | "SIGNED_OUT" | "READY" | "UNAVAILABLE";
 type RequestState = "IDLE" | "LOADING" | "SAVING" | "SUBMITTING";
 type AssignmentState = "IDLE" | "LOADING" | "READY" | "EMPTY" | "ERROR";
 type AssignmentError = "FORBIDDEN" | "UNAVAILABLE";
-type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
+type Notice = Readonly<{
+  kind: "SUCCESS" | "ERROR";
+  text: string;
+  // Set only from a server response that confirmed the Ballot as SUBMITTED.
+  submission?: Readonly<{ key: string; animate: boolean }>;
+}>;
 type BrowserNavigateEvent = Event & Readonly<{ navigationType?: string }>;
 
 type PairingEntry = Readonly<{
@@ -92,6 +99,7 @@ function browserNavigationTarget() {
 }
 
 export default function JudgePortal() {
+  const { hasAdminAccess } = useTrialTabInterface();
   const [pageState, setPageState] = useState<PageState>("CHECKING");
   const [requestState, setRequestState] = useState<RequestState>("IDLE");
   const [tournaments, setTournaments] = useState<readonly TournamentOption[]>([]);
@@ -112,6 +120,10 @@ export default function JudgePortal() {
   const editorRequestGeneration = useRef(0);
   const selectedPairingIdRef = useRef("");
   const noticeRef = useRef<HTMLParagraphElement>(null);
+  const submissionNoticeRef = useRef<HTMLDivElement>(null);
+  // Each confirmed submission (Ballot and revision) celebrates once in this tab, so a repeated or
+  // duplicate confirmation shows the same static success state without replaying the burst.
+  const celebratedSubmissions = useRef(new Set<string>());
   const reviewButtonRef = useRef<HTMLButtonElement>(null);
   const focusNextNotice = useRef(false);
   const allowUnloadRef = useRef(false);
@@ -386,7 +398,7 @@ export default function JudgePortal() {
   useEffect(() => {
     if (!notice || !focusNextNotice.current) return;
     focusNextNotice.current = false;
-    noticeRef.current?.focus();
+    (submissionNoticeRef.current ?? noticeRef.current)?.focus();
   }, [notice]);
 
   const guardUnsavedNavigation = useCallback<
@@ -628,9 +640,17 @@ export default function JudgePortal() {
       })
     );
     focusNextNotice.current = true;
+    if (result.ballot.lifecycleStatus !== "SUBMITTED") {
+      setNotice({ kind: "SUCCESS", text: "Ballot submitted. It is now locked." });
+      return;
+    }
+    const submissionKey = `${result.ballot.id}:${result.revisionNumber}`;
+    const animate = !celebratedSubmissions.current.has(submissionKey);
+    celebratedSubmissions.current.add(submissionKey);
     setNotice({
       kind: "SUCCESS",
-      text: "Ballot submitted. It is now locked.",
+      text: "Ballot Submitted Successfully. Your Ballot was saved and is now locked.",
+      submission: { key: submissionKey, animate },
     });
   }
 
@@ -736,7 +756,11 @@ export default function JudgePortal() {
   return (
     <TournamentOperationsShell
       navigation={[
-        { href: "/", label: "Home" },
+        // ADMIN + JUDGE: return to administration without signing out. The dashboard picks a
+        // tournament this account administers and authorizes it on the server.
+        hasAdminAccess
+          ? { href: "/admin", label: "Admin dashboard" }
+          : { href: "/", label: "Home" },
         { action: "SIGN_OUT", label: "Sign out" },
       ]}
       onNavigate={guardUnsavedNavigation}
@@ -973,7 +997,13 @@ export default function JudgePortal() {
                             aria-atomic="true"
                             className="mt-2 min-h-5"
                           >
-                            {notice ? (
+                            {notice?.submission ? (
+                              <BallotSubmittedConfirmation
+                                key={notice.submission.key}
+                                animate={notice.submission.animate}
+                                focusRef={submissionNoticeRef}
+                              />
+                            ) : notice ? (
                               <p
                                 ref={noticeRef}
                                 tabIndex={-1}

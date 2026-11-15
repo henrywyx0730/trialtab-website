@@ -8,11 +8,14 @@ import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 // Shared Official header for pages that own their <main> container. Render it before that
 // container so its position never depends on the page's own padding or width. Beta: nothing.
 export default function OfficialOperationsHeader() {
-  const { classic } = useTrialTabInterface();
+  const { classic, hasAdminAccess } = useTrialTabInterface();
   if (PUBLIC_TRIALTAB_APPLICATION_MODE.mode !== "official") return null;
   return (
     <OfficialHeaderBar
-      brand={classic ? <ClassicTabulatorBrand /> : <TrialTabBrand href="/admin" />}
+      // The dashboard is home only for a confirmed ADMIN; everyone else uses "/".
+      brand={
+        classic ? <ClassicTabulatorBrand /> : <TrialTabBrand href={hasAdminAccess ? "/admin" : "/"} />
+      }
     />
   );
 }

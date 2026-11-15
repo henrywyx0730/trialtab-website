@@ -85,6 +85,24 @@ export function homepageTournamentDestinations(
   return destinations;
 }
 
+// Official: "/" is the authorized home router. An ADMIN opens the Modern dashboard (carrying the
+// URL's tournament only if this account administers it; otherwise the dashboard chooses an
+// authorized one itself). A Judge with exactly one Judge tournament and no ADMIN role opens that
+// Judge Portal. Everyone else sees the home list. Every destination authorizes again.
+export function officialHomeDestination(
+  tournaments: readonly HomepageTournament[],
+  requestedTournamentId: string | null
+) {
+  const admins = tournaments.filter(({ roles }) => roles.includes("ADMIN"));
+  if (admins.length > 0) {
+    const requested = admins.find(({ id }) => id === requestedTournamentId);
+    return requested ? `/admin?tournamentId=${encodeURIComponent(requested.id)}` : "/admin";
+  }
+  const judges = tournaments.filter(({ roles }) => roles.includes("JUDGE"));
+  if (judges.length === 1) return `/judge?tournamentId=${encodeURIComponent(judges[0]!.id)}`;
+  return null;
+}
+
 async function readJson(response: Response) {
   try {
     return (await response.json()) as unknown;

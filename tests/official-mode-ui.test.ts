@@ -47,39 +47,31 @@ test("Official mode uses current authenticated tournament data and refuses legac
   assert.doesNotMatch(officialHome, /accessCode/);
 });
 
-test("the root selects the Official home without replacing the Beta implementation", () => {
-  assert.match(applicationHome, /OfficialScoringHome/);
+test("the root serves the Modern home in both modes; the Classic home is no longer routed", () => {
+  assert.doesNotMatch(applicationHome, /OfficialScoringHome/);
   assert.match(applicationHome, /PUBLIC_TRIALTAB_APPLICATION_MODE/);
-  assert.match(applicationHome, /function BetaHome/);
+  assert.match(applicationHome, /function ModernHome/);
+  assert.match(applicationHome, /officialHomeDestination/);
 });
 
-test("Official workflow pages retain the July operations identity", () => {
-  assert.match(operationsShell, /<ClassicTabulatorBrand onNavigate=\{onNavigate\} \/>/u);
-  assert.match(operationsShell, /Official Scoring · Current opponent-adjusted scoring engine/u);
+test("Official workflow pages use the shared Modern header and keep the current scoring identity", () => {
   assert.match(operationsShell, /PUBLIC_TRIALTAB_APPLICATION_MODE/u);
-  assert.match(officialOperationsHeader, /<ClassicTabulatorBrand \/>/u);
-  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" onNavigate=\{onNavigate\} \/>/u);
+  assert.match(operationsShell, /<OfficialHeaderBar/u);
+  assert.match(officialOperationsHeader, /<OfficialHeaderBar/u);
   assert.match(officialHeaderBar, /<ApplicationModeSwitcher \/>/u);
-  // The obsolete July date copy is gone from the shared navigation.
-  for (const source of [officialHeaderBar, operationsShell, officialOperationsHeader, officialHome]) {
+  for (const source of [officialHeaderBar, operationsShell, officialOperationsHeader]) {
     assert.doesNotMatch(source, /NUMT Tabulator|July 7 operations interface|July operations interface/u);
   }
 
+  // The retired Official setup page only redirects; tournament creation stays operator-controlled.
   const setup = readFileSync("app/setup/page.tsx", "utf8");
-  assert.match(setup, /operator-controlled provisioning action/u);
-  const officialSetup = setup.slice(setup.indexOf("function OfficialSetupPage"));
-  assert.doesNotMatch(officialSetup, /createTournament\(/u);
-  assert.match(officialSetup, /rankingFormulaVersion === "opponent_adjusted_v2"/u);
-  assert.match(officialSetup, /This tournament is\s+blocked from Official Scoring/u);
+  const officialSetup = setup.slice(setup.indexOf("function RetiredOfficialSetupRedirect"), setup.indexOf("export default function SetupPage"));
+  assert.doesNotMatch(officialSetup, /createTournament\(|fetch\(/u);
+  assert.match(officialSetup, /router\.replace\(/u);
 
-  for (const path of [
-    "app/teams/page.tsx",
-    "app/pairings/page.tsx",
-    "app/ballots/page.tsx",
-  ]) {
+  for (const path of ["app/teams/page.tsx", "app/pairings/page.tsx", "app/ballots/page.tsx"]) {
     assert.match(readFileSync(path, "utf8"), /TournamentOperationsShell/u);
   }
-
   for (const path of [
     "app/courtrooms/page.tsx",
     "app/ballot-review/page.tsx",

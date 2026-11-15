@@ -15,3 +15,68 @@ body {
 body {
   font-family: Arial, Helvetica, sans-serif;
 }
+
+/* Ballot submission confirmation (components/ballot-submitted-confirmation.tsx). Plays once per
+   mount; the final state is identical with or without motion. */
+@keyframes trialtab-success-badge {
+  0% { opacity: 0; transform: scale(0.6); }
+  60% { opacity: 1; transform: scale(1.06); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes trialtab-success-check {
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes trialtab-success-piece {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.6); }
+  12% { opacity: 1; }
+  65% { opacity: 1; transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty))) rotate(var(--r)); }
+  100% { opacity: 0; transform: translate(calc(-50% + var(--tx)), calc(-50% + var(--ty) + 10px)) rotate(var(--r)); }
+}
+
+.trialtab-ballot-success-badge {
+  animation: trialtab-success-badge 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.trialtab-ballot-success-check {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: trialtab-success-check 380ms 200ms ease-out forwards;
+}
+
+.trialtab-ballot-success-piece {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  opacity: 0;
+  animation: trialtab-success-piece 1100ms cubic-bezier(0.15, 0.7, 0.3, 1) var(--d, 0ms) both;
+}
+
+.trialtab-ballot-success[data-animate="false"] .trialtab-ballot-success-badge {
+  animation: none;
+}
+
+.trialtab-ballot-success[data-animate="false"] .trialtab-ballot-success-check {
+  animation: none;
+  stroke-dashoffset: 0;
+}
+
+.trialtab-ballot-success[data-animate="false"] .trialtab-ballot-success-burst {
+  display: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trialtab-ballot-success-badge {
+    animation: none;
+  }
+
+  .trialtab-ballot-success-check {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+
+  .trialtab-ballot-success-burst {
+    display: none;
+  }
+}

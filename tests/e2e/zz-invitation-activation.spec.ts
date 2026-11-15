@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { expect, test, type Browser } from "@playwright/test";
+import { expect, test, type Browser, type Page } from "@playwright/test";
 
 import { e2eEmailMessageCount, waitForActivationUrl } from "./support/email-sink";
 import type { BrowserTestState } from "./support/seed";
@@ -27,6 +27,24 @@ async function authenticatedContext(browser: Browser, token: string) {
     },
   ]);
   return context;
+}
+
+// The header's only exit is a "Back to Home" control in the upper left, returning to "/" (which
+// routes each visitor to their own authorized home) and never naming a dashboard.
+async function expectBackToHome(page: Page) {
+  const header = page.locator("header").first();
+  const back = header.getByRole("link", { name: "Back to Home" });
+  await expect(back).toBeVisible();
+  await expect(back).toHaveAttribute("href", "/");
+  await expect(header.getByRole("link", { name: /Dashboard/u })).toHaveCount(0);
+  const backBox = (await back.boundingBox())!;
+  const brandBox = (await header.getByRole("link", { name: /^TrialTab/u }).boundingBox())!;
+  const headerBox = (await header.boundingBox())!;
+  expect(backBox.x - headerBox.x).toBeLessThan(16);
+  expect(backBox.y - headerBox.y).toBeLessThan(40);
+  expect(backBox.x).toBeLessThan(brandBox.x);
+  expect(backBox.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 }
 
 test("a different signed-in account is never given the invitation", async ({ browser }) => {
@@ -58,6 +76,7 @@ test("a different signed-in account is never given the invitation", async ({ bro
     });
     await page.goto("/activate#id=N1-2345-6789-ABCD-EFGH-JKMN-PQRS-TVWX");
     await expect(page).toHaveURL(/\/activate$/u);
+    await expectBackToHome(page);
     await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
     await expect(
       page
@@ -173,6 +192,7 @@ test("a Judge accepts an invitation with one click and lands in the Judge Portal
     ).toBe(true);
     await expect(page.getByLabel(/email/i)).toHaveCount(0);
 
+    await expectBackToHome(page);
     await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
     await expect(page).toHaveURL(
       new RegExp(`/judge\\?tournamentId=${encodeURIComponent(state.tournament.id)}$`, "u")

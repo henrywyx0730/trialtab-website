@@ -103,7 +103,11 @@ export default function TournamentOperationsShell({
             classic ? (
               <ClassicTabulatorBrand onNavigate={onNavigate} />
             ) : (
-              <TrialTabBrand href="/admin" onNavigate={onNavigate} />
+              // The dashboard is home only for a confirmed ADMIN; everyone else (Judges) uses "/".
+              <TrialTabBrand
+                href={selectedInterface.hasAdminAccess ? "/admin" : "/"}
+                onNavigate={onNavigate}
+              />
             )
           }
           links={

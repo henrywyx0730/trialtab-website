@@ -44,9 +44,8 @@ test("Pairings workspace organizes populated and empty rounds", async ({
     await expect(tournamentSelect).toBeVisible();
     await tournamentSelect.selectOption(state.tournament.id);
     await expect(page.getByRole("heading", { name: "Pairings" })).toBeVisible();
-    const officialMode =
-      process.env.NEXT_PUBLIC_TRIALTAB_APPLICATION_MODE === "official";
-    await expect(page.getByLabel("P Team")).toHaveCount(officialMode ? 1 : 0);
+    // Official and Beta share the Modern layout: the create form starts closed.
+    await expect(page.getByLabel("P Team")).toHaveCount(0);
 
     const rounds = page.getByRole("navigation", { name: "Tournament rounds" });
     for (const round of [1, 2, 3, 4]) {
@@ -74,12 +73,8 @@ test("Pairings workspace organizes populated and empty rounds", async ({
       name: "Round",
       exact: true,
     });
-    if (!officialMode) {
-      await page.getByRole("button", { name: "Add pairing" }).click();
-      await expect(prosecution).toBeFocused();
-    } else {
-      await expect(prosecution).toBeVisible();
-    }
+    await page.getByRole("button", { name: "Add pairing" }).click();
+    await expect(prosecution).toBeFocused();
     await expect(roundSelect).toHaveValue("3");
     await prosecution.selectOption(state.teams.defense.id);
     await defense.selectOption(state.teams.defense.id);
@@ -89,13 +84,11 @@ test("Pairings workspace organizes populated and empty rounds", async ({
     ).toBeVisible();
 
     await roundSelect.selectOption("4");
-    if (!officialMode) {
-      await page.getByRole("button", { name: "Close form" }).click();
-      const reopen = page.getByRole("button", { name: "Add pairing" });
-      await expect(reopen).toBeFocused();
-      await reopen.click();
-      await expect(prosecution).toBeFocused();
-    }
+    await page.getByRole("button", { name: "Close form" }).click();
+    const reopen = page.getByRole("button", { name: "Add pairing" });
+    await expect(reopen).toBeFocused();
+    await reopen.click();
+    await expect(prosecution).toBeFocused();
     await expect(roundSelect).toHaveValue("4");
     await expect(prosecution).toHaveValue(state.teams.defense.id);
 

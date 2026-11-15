@@ -44,6 +44,7 @@ const tournament = {
   format: "4v4",
   rankingFormulaVersion: "opponent_adjusted_v2",
   roles: ["ADMIN"],
+  judge: false,
 } as const;
 
 test("Admin navigation prefers an authorized requested tournament over remembered state", () => {
@@ -89,6 +90,7 @@ test("Admin dashboard loads only live ADMIN tournaments", async () => {
         rounds: tournament.rounds,
         format: tournament.format,
         rankingFormulaVersion: tournament.rankingFormulaVersion,
+        judge: false,
       },
     ],
   });
@@ -190,4 +192,36 @@ test("Admin dashboard presents the operational workflow without legacy authority
     page,
     /<h[1-6][^>]*className="[^"]*(?:uppercase|tracking-\[)/i
   );
+});
+
+test("the Judge Portal link follows live server JUDGE grants only", async () => {
+  const { judge: _unused, ...server } = tournament;
+  void _unused;
+  const fetcher = queuedFetch(
+    json(authenticated),
+    json([
+      { ...server, id: "admin-only", roles: ["ADMIN"] },
+      { ...server, id: "admin-judge", roles: ["ADMIN", "JUDGE"] },
+      { ...server, id: "judge-only", roles: ["JUDGE"] },
+    ])
+  );
+  const result = await loadAdminDashboard(fetcher.implementation);
+  assert.equal(result.kind, "AUTHORIZED");
+  if (result.kind !== "AUTHORIZED") return;
+  // ADMIN-only gets no Judge Portal; ADMIN + JUDGE keeps the dashboard and gets the link;
+  // a JUDGE-only tournament never appears on the ADMIN dashboard at all.
+  assert.deepEqual(
+    result.tournaments.map(({ id, judge }) => ({ id, judge })),
+    [
+      { id: "admin-only", judge: false },
+      { id: "admin-judge", judge: true },
+    ]
+  );
+
+  const source = readFileSync("app/admin/page.tsx", "utf8");
+  assert.match(
+    source,
+    /\.\.\.\(pageState\.kind === "AUTHORIZED" && selectedTournament\?\.judge\s*\? \[\{ href: judgePortalHref\(selectedTournament\.id\), label: "Judge Portal" \}\]\s*: \[\]\)/u
+  );
+  assert.match(source, /return `\/judge\?tournamentId=\$\{encodeURIComponent\(tournamentId\)\}`;/u);
 });

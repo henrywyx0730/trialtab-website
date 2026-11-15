@@ -260,7 +260,7 @@ async function submitBallot(page: Page) {
   const dialog = page.getByRole("dialog", { name: "Submit this Ballot?" });
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Submit Ballot" }).click();
-  await expect(page.getByText("Ballot submitted. It is now locked.")).toBeVisible();
+  await expect(page.getByText("Ballot Submitted Successfully")).toBeVisible();
   await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
 }
 

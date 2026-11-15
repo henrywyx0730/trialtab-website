@@ -14,6 +14,10 @@ import {
   type InvitationSendOutcome,
 } from "@/lib/identity/invitation-sending";
 import { InvalidAuthenticationEmailError, normalizeAuthenticationEmail } from "@/lib/identity/user-email";
+import {
+  judgeAvailabilityToWire,
+  parseJudgeAvailability,
+} from "@/lib/judges/judge-availability";
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
@@ -234,6 +238,7 @@ async function loadDirectory(
       tournamentId: true,
       name: true,
       email: true,
+      preferences: true,
       tournamentIdentity: {
         select: {
           id: true,
@@ -332,6 +337,10 @@ async function loadDirectory(
           : ("PENDING" as const),
       invitationStatus: invitationStatus(identity, now),
       accessStatus: accessStatus(identity),
+      // Parsed availability only; the raw column is never returned.
+      availability: judgeAvailabilityToWire(
+        parseJudgeAvailability(judge.preferences)
+      ),
       assignments: judge.assignments.map((assignment) => ({
         id: assignment.id,
         pairingId: assignment.pairingId,

@@ -2,15 +2,16 @@
 
 import Image from "next/image";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 
 import TrialTabBrand from "@/components/trialtab-brand";
 import ApplicationModeSwitcher from "@/components/application-mode-switcher";
-import OfficialScoringHome from "@/components/official-scoring-home";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
   homepageTournamentDestinations,
   loadHomepage,
+  officialHomeDestination,
   type HomepageTournament,
   type HomepageLoadResult,
 } from "@/lib/identity/homepage-client";
@@ -18,11 +19,14 @@ import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-cli
 
 type PageState = HomepageLoadResult | Readonly<{ kind: "LOADING" }>;
 
+const official = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
+
 function formatRankingFormula(value: HomepageTournament["rankingFormulaVersion"]) {
   return value === "legacy_v1" ? "Legacy" : "Opponent-adjusted";
 }
 
-function BetaHome() {
+function ModernHome() {
+  const router = useRouter();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [signingOut, setSigningOut] = useState(false);
   const [accountMessage, setAccountMessage] = useState("");
@@ -35,12 +39,24 @@ function BetaHome() {
   useEffect(() => {
     let active = true;
     void loadHomepage().then((result) => {
-      if (active) setPageState(result);
+      if (!active) return;
+      if (official && result.kind === "AUTHENTICATED") {
+        const destination = officialHomeDestination(
+          result.tournaments,
+          new URLSearchParams(window.location.search).get("tournamentId")
+        );
+        // Keep the neutral loading state while the destination opens.
+        if (destination) {
+          router.replace(destination);
+          return;
+        }
+      }
+      setPageState(result);
     });
     return () => {
       active = false;
     };
-  }, []);
+  }, [router]);
 
   async function signOut() {
     setSigningOut(true);
@@ -85,9 +101,12 @@ function BetaHome() {
             )}
           </nav>
         </header>
-        <div className="flex justify-end border-b border-neutral-200 py-3">
-          <ApplicationModeSwitcher />
-        </div>
+        {/* Beta labels itself as a separate environment; Official has nothing to show here. */}
+        {official ? null : (
+          <div className="flex justify-end border-b border-neutral-200 py-3">
+            <ApplicationModeSwitcher />
+          </div>
+        )}
 
         {pageState.kind === "LOADING" ? (
           <section className="flex flex-1 items-center justify-center py-16" role="status">
@@ -305,10 +324,8 @@ function BetaHome() {
   );
 }
 
+// Modern TrialTab is the only interface in both modes. The retired Classic home
+// (components/official-scoring-home.tsx) is no longer routed.
 export default function Home() {
-  return PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" ? (
-    <OfficialScoringHome />
-  ) : (
-    <BetaHome />
-  );
+  return <ModernHome />;
 }

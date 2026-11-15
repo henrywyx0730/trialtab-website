@@ -11,14 +11,28 @@ export type TrialTabInterface = "classic" | "modern";
 export const INTERFACE_COOKIE_NAME = "trialtab_interface";
 const INTERFACE_COOKIE_MAX_AGE_SECONDS = 365 * 24 * 60 * 60;
 
+// Modern is the default for every visitor who has not chosen an interface.
+export const DEFAULT_INTERFACE: TrialTabInterface = "modern";
+
+// The interface this browser has recorded, or null when it has never recorded one.
+export function readInterfacePreference(value: string | undefined): TrialTabInterface | null {
+  return value === "modern" || value === "classic" ? value : null;
+}
+
 export function parseInterfacePreference(value: string | undefined): TrialTabInterface {
-  return value === "modern" ? "modern" : "classic";
+  return readInterfacePreference(value) ?? DEFAULT_INTERFACE;
 }
 
 export function interfacePreferenceCookie(value: TrialTabInterface, secure: boolean) {
   return `${INTERFACE_COOKIE_NAME}=${value}; Path=/; Max-Age=${INTERFACE_COOKIE_MAX_AGE_SECONDS}; SameSite=Lax${
     secure ? "; Secure" : ""
   }`;
+}
+
+// The retired interface switch stored its choice here. It is now ignored and removed (expired)
+// whenever an Official page loads; this builds the matching expiry.
+export function expiredInterfacePreferenceCookie(secure: boolean) {
+  return `${INTERFACE_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax${secure ? "; Secure" : ""}`;
 }
 
 // Classic returns to the July nine-step home; Modern returns to the ADMIN dashboard.
@@ -57,6 +71,19 @@ export function impliedInterfaceForPath(pathname: string | null): TrialTabInterf
   if (pathname === "/" || pathname === "/setup") return "classic";
   if (pathname === "/admin") return "modern";
   return null;
+}
+
+// "/" is the Classic home but also every visitor's entry route (sign-in, sign-out, invitations and
+// Judge links all return there), so opening it never records a preference. "/admin" and "/setup"
+// are reached only from their own interface, so opening them keeps that interface on reload.
+export function recordsImpliedInterface(pathname: string | null) {
+  return pathname === "/admin" || pathname === "/setup";
+}
+
+// An ADMIN opening "/" sees the Classic home only when Classic is the recorded interface;
+// otherwise "/" opens the Modern dashboard.
+export function adminHomeOpensModern(recorded: TrialTabInterface) {
+  return recorded === "modern";
 }
 
 export function interfaceForPath(
