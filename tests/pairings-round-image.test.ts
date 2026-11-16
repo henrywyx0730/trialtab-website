@@ -144,7 +144,46 @@ test("the PNG filename names the tournament and round", () => {
 
 test("Pairings offers one image export per selected round and no other formats", () => {
   const page = readFileSync("app/pairings/page.tsx", "utf8");
-  assert.match(page, /Export Round \{selectedRound\} Image/u);
-  assert.match(page, /pairingsRoundImageRows\(roundPairings, judgesState\.judges, selectedRound\)/u);
+  assert.match(page, /\{exportingImage \? "Exporting\.\.\." : "Export Image"\}/u);
+  assert.match(page, /pairingsRoundImageRows\(roundPairings, judgesState\.judges, roundNumber\)/u);
   assert.doesNotMatch(page, /text\/csv|\.csv|\.xlsx|application\/pdf/u);
+});
+
+test("Export Image is always rendered and disabled only for empty, loading, or exporting rounds", () => {
+  const page = readFileSync("app/pairings/page.tsx", "utf8");
+  const enabled = page.match(/const canExportRoundImage =([\s\S]*?);\n/u)?.[1] ?? "";
+  assert.deepEqual(
+    enabled.split("&&").map((part) => part.trim()),
+    [
+      "!exportingImage",
+      'workspaceState.kind === "READY"',
+      'judgesState.kind === "READY"',
+      "roundPairings.length > 0",
+    ]
+  );
+  // Assignment completeness never gates the export.
+  assert.doesNotMatch(enabled, /assignment|PRESIDING|SCORING/u);
+  assert.match(page, /disabled=\{!canExportRoundImage\}/u);
+  // The button is not inside the pairing-count conditional.
+  const header = page.slice(page.indexOf('id="round-pairings-heading"'), page.indexOf("Loading pairings..."));
+  const buttonAt = header.indexOf("onClick={exportRoundImage}");
+  const countConditional = header.indexOf("{roundPairings.length > 0 ? (");
+  const countEnd = header.indexOf(") : null}", countConditional);
+  assert.ok(buttonAt > countEnd && countEnd > countConditional);
+});
+
+test("a Pairing with only a Presiding Judge exports TBD for Scoring, and vice versa", () => {
+  const partial = [pairing("q1", 1, "Room 1", 21, 22), pairing("q2", 1, "Room 2", 23, 24)];
+  const partialJudges = [
+    judge("Pat Presiding", [{ pairingId: "q1", position: "PRESIDING", roundNumber: 1 }]),
+    judge("Sam Scoring", [{ pairingId: "q2", position: "SCORING", roundNumber: 1 }]),
+  ];
+  assert.deepEqual(
+    pairingsRoundImageRows(partial, partialJudges, 1).map((row) => [row[3], row[4]]),
+    [
+      [["Pat Presiding"], ["TBD"]],
+      [["TBD"], ["Sam Scoring"]],
+    ]
+  );
+  assert.deepEqual(pairingsRoundImageRows(partial, partialJudges, 2), []);
 });

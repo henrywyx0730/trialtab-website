@@ -159,6 +159,7 @@ export default function PairingsPage() {
   const [creating, setCreating] = useState(false);
   const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
+  const [exportingImage, setExportingImage] = useState(false);
   const [judgesState, setJudgesState] = useState<JudgesState>({
     kind: "LOADING",
   });
@@ -417,25 +418,30 @@ export default function PairingsPage() {
     setNotice({ kind: "SUCCESS", text: "Pairing removed." });
   }
 
+  // Assignment completeness is not required: an empty position exports as TBD.
+  // Export waits only for loaded data (pairings and the Judge list).
+  const canExportRoundImage =
+    !exportingImage &&
+    workspaceState.kind === "READY" &&
+    judgesState.kind === "READY" &&
+    roundPairings.length > 0;
+
   function exportRoundImage() {
-    if (
-      !selectedTournament ||
-      workspaceState.kind !== "READY" ||
-      judgesState.kind !== "READY" ||
-      roundPairings.length === 0
-    ) {
-      return;
-    }
-    const exported = downloadPairingsRoundImage({
-      tournamentName: selectedTournament.name,
-      roundNumber: selectedRound,
-      rows: pairingsRoundImageRows(roundPairings, judgesState.judges, selectedRound),
-    });
-    setNotice(
-      exported
-        ? { kind: "SUCCESS", text: `Exported Round ${selectedRound} pairings image.` }
-        : { kind: "ERROR", text: "Could not prepare image export." }
-    );
+    if (!selectedTournament || !canExportRoundImage || judgesState.kind !== "READY") return;
+    const tournamentName = selectedTournament.name;
+    const roundNumber = selectedRound;
+    const rows = pairingsRoundImageRows(roundPairings, judgesState.judges, roundNumber);
+    setExportingImage(true);
+    // Let the disabled "Exporting..." state render before the canvas work runs.
+    window.setTimeout(() => {
+      const exported = downloadPairingsRoundImage({ tournamentName, roundNumber, rows });
+      setExportingImage(false);
+      setNotice(
+        exported
+          ? { kind: "SUCCESS", text: `Exported Round ${roundNumber} pairings image.` }
+          : { kind: "ERROR", text: "Could not prepare image export." }
+      );
+    }, 0);
   }
 
   const teams = workspaceState.kind === "READY" ? workspaceState.teams : [];
@@ -658,22 +664,22 @@ export default function PairingsPage() {
                   Matchups and Judge assignments for this round.
                 </p>
               </div>
-              {roundPairings.length > 0 ? (
-                <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row sm:items-center sm:gap-4">
+              <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row sm:items-center sm:gap-4">
+                {roundPairings.length > 0 ? (
                   <p className="text-sm text-neutral-600">
                     {roundPairings.length}{" "}
                     {roundPairings.length === 1 ? "pairing" : "pairings"}
                   </p>
-                  <button
-                    type="button"
-                    onClick={exportRoundImage}
-                    disabled={judgesState.kind !== "READY"}
-                    className="min-h-11 rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400"
-                  >
-                    Export Round {selectedRound} Image
-                  </button>
-                </div>
-              ) : null}
+                ) : null}
+                <button
+                  type="button"
+                  onClick={exportRoundImage}
+                  disabled={!canExportRoundImage}
+                  className="min-h-11 rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400"
+                >
+                  {exportingImage ? "Exporting..." : "Export Image"}
+                </button>
+              </div>
             </div>
 
             {workspaceState.kind === "LOADING" ||

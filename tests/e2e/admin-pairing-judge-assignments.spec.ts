@@ -91,22 +91,81 @@ test("Pairings shows existing Judge assignments beside each matchup", async ({
   }
 });
 
-test("Pairings exports one complete round as a PNG image", async ({ browser }) => {
+// Seeded rounds: 1 is fully assigned, 3 has no pairings, 4 has a Presiding
+// Judge but no Scoring Judge (its PNG shows TBD for Scoring).
+async function selectRound(page: Page, round: number) {
+  await page
+    .getByRole("navigation", { name: "Tournament rounds" })
+    .getByRole("button", { name: new RegExp(`^Round ${round}\\b`) })
+    .click();
+  await expect(page.getByRole("heading", { name: `Round ${round}`, level: 2 })).toBeVisible();
+}
+
+async function exportedRound(page: Page, round: number) {
+  const exportButton = page.getByRole("button", { name: "Export Image", exact: true });
+  await expect(exportButton).toBeEnabled();
+  const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+  expect(download.suggestedFilename()).toMatch(new RegExp(`-round-${round}-pairings\\.png$`, "u"));
+  const path = `/tmp/trialtab-pairings-round-${round}-export.png`;
+  await download.saveAs(path);
+  const png = readFileSync(path);
+  expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+  // Same 2x canvas as the Standings/Courtroom exports: 1600 CSS px wide.
+  expect(png.readUInt32BE(16)).toBe(3200);
+  await expect(page.getByText(`Exported Round ${round} pairings image.`)).toBeVisible();
+}
+
+test("Pairings keeps Export Image on every round and exports only rounds with pairings", async ({
+  browser,
+}) => {
   const context = await authenticatedContext(browser, state.users.admin.token);
   try {
     const page = await context.newPage();
     await openPairingsRound(page, 1);
-    const exportButton = page.getByRole("button", { name: "Export Round 1 Image", exact: true });
-    await expect(exportButton).toBeEnabled();
-    const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
-    expect(download.suggestedFilename()).toMatch(/-round-1-pairings\.png$/u);
-    const path = "/tmp/trialtab-pairings-round-1-export.png";
-    await download.saveAs(path);
-    const png = readFileSync(path);
-    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
-    // Same 2x canvas as the Standings/Courtroom exports: 1600 CSS px wide.
-    expect(png.readUInt32BE(16)).toBe(3200);
-    await expect(page.getByText("Exported Round 1 pairings image.")).toBeVisible();
+    const exportButton = page.getByRole("button", { name: "Export Image", exact: true });
+
+    // Populated, fully assigned round.
+    await exportedRound(page, 1);
+
+    // Zero pairings: the button stays visible, disabled.
+    await selectRound(page, 3);
+    await expect(page.getByRole("heading", { name: "No Round 3 pairings yet" })).toBeVisible();
+    await expect(exportButton).toBeVisible();
+    await expect(exportButton).toBeDisabled();
+
+    // Incomplete assignments (no Scoring Judge) still export; the round switch
+    // exports the newly selected round and keeps the tournament.
+    await selectRound(page, 4);
+    await exportedRound(page, 4);
+    await expect(page.getByRole("heading", { name: "Round 4", level: 2 })).toBeVisible();
+    expect(new URL(page.url()).searchParams.get("tournamentId")).toBe(state.tournament.id);
+
+    // Right of the round heading on desktop and mobile, without overflow.
+    for (const viewport of [
+      { name: "desktop", width: 1440, height: 1000 },
+      { name: "mobile", width: 390, height: 844 },
+    ]) {
+      await page.setViewportSize(viewport);
+      for (const round of [3, 4]) {
+        await selectRound(page, round);
+        await expect(exportButton).toBeVisible();
+        const heading = page.getByRole("heading", { name: `Round ${round}`, level: 2 });
+        const [buttonBox, headingBox] = await Promise.all([
+          exportButton.boundingBox(),
+          heading.boundingBox(),
+        ]);
+        expect(buttonBox && headingBox).toBeTruthy();
+        expect(buttonBox!.x).toBeGreaterThan(headingBox!.x + headingBox!.width);
+        expect(buttonBox!.x + buttonBox!.width).toBeLessThanOrEqual(viewport.width);
+        expect(buttonBox!.x + buttonBox!.width).toBeGreaterThan(viewport.width * 0.75);
+        expect(
+          await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+        ).toBe(true);
+        await page.screenshot({
+          path: `/tmp/trialtab-pairings-export-round-${round}-${viewport.name}.png`,
+        });
+      }
+    }
   } finally {
     await context.close();
   }
