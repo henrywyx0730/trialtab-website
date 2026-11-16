@@ -33,6 +33,10 @@ import {
   loadAdminTeams,
   type AdminTeam,
 } from "@/lib/authorization/admin-teams-client";
+import {
+  downloadPairingsRoundImage,
+  pairingsRoundImageRows,
+} from "@/lib/pairings/pairings-round-image";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 type WorkspaceState =
@@ -413,6 +417,27 @@ export default function PairingsPage() {
     setNotice({ kind: "SUCCESS", text: "Pairing removed." });
   }
 
+  function exportRoundImage() {
+    if (
+      !selectedTournament ||
+      workspaceState.kind !== "READY" ||
+      judgesState.kind !== "READY" ||
+      roundPairings.length === 0
+    ) {
+      return;
+    }
+    const exported = downloadPairingsRoundImage({
+      tournamentName: selectedTournament.name,
+      roundNumber: selectedRound,
+      rows: pairingsRoundImageRows(roundPairings, judgesState.judges, selectedRound),
+    });
+    setNotice(
+      exported
+        ? { kind: "SUCCESS", text: `Exported Round ${selectedRound} pairings image.` }
+        : { kind: "ERROR", text: "Could not prepare image export." }
+    );
+  }
+
   const teams = workspaceState.kind === "READY" ? workspaceState.teams : [];
   const pairings = workspaceState.kind === "READY" ? workspaceState.pairings : [];
   const canCreatePairing = teams.length >= 2;
@@ -634,10 +659,20 @@ export default function PairingsPage() {
                 </p>
               </div>
               {roundPairings.length > 0 ? (
-                <p className="shrink-0 text-sm text-neutral-600">
-                  {roundPairings.length}{" "}
-                  {roundPairings.length === 1 ? "pairing" : "pairings"}
-                </p>
+                <div className="flex shrink-0 flex-col items-end gap-2 sm:flex-row sm:items-center sm:gap-4">
+                  <p className="text-sm text-neutral-600">
+                    {roundPairings.length}{" "}
+                    {roundPairings.length === 1 ? "pairing" : "pairings"}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={exportRoundImage}
+                    disabled={judgesState.kind !== "READY"}
+                    className="min-h-11 rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400"
+                  >
+                    Export Round {selectedRound} Image
+                  </button>
+                </div>
               ) : null}
             </div>
 

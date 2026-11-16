@@ -91,6 +91,27 @@ test("Pairings shows existing Judge assignments beside each matchup", async ({
   }
 });
 
+test("Pairings exports one complete round as a PNG image", async ({ browser }) => {
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    await openPairingsRound(page, 1);
+    const exportButton = page.getByRole("button", { name: "Export Round 1 Image", exact: true });
+    await expect(exportButton).toBeEnabled();
+    const [download] = await Promise.all([page.waitForEvent("download"), exportButton.click()]);
+    expect(download.suggestedFilename()).toMatch(/-round-1-pairings\.png$/u);
+    const path = "/tmp/trialtab-pairings-round-1-export.png";
+    await download.saveAs(path);
+    const png = readFileSync(path);
+    expect(png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    // Same 2x canvas as the Standings/Courtroom exports: 1600 CSS px wide.
+    expect(png.readUInt32BE(16)).toBe(3200);
+    await expect(page.getByText("Exported Round 1 pairings image.")).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 test("Judges cannot reach Pairings assignment controls", async ({ browser }) => {
   const context = await authenticatedContext(browser, state.users.judgeA.token);
   try {
