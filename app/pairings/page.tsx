@@ -26,6 +26,7 @@ import {
   createAdminPairing,
   deleteAdminPairing,
   loadAdminPairings,
+  updateAdminPairingCourtroom,
   type AdminPairing,
   type AdminPairingMutationResult,
 } from "@/lib/authorization/admin-pairings-client";
@@ -33,6 +34,12 @@ import {
   loadAdminTeams,
   type AdminTeam,
 } from "@/lib/authorization/admin-teams-client";
+import {
+  COURTROOM_MAX_LENGTH,
+  COURTROOM_UNASSIGNED_LABEL,
+  courtroomConflict,
+  normalizeCourtroom,
+} from "@/lib/pairings/courtroom";
 import {
   downloadPairingsRoundImage,
   pairingsRoundImageRows,
@@ -79,6 +86,9 @@ function mutationError(
   operation: "CREATE" | "DELETE"
 ) {
   if (result.kind === "INVALID") {
+    if (result.error === "COURTROOM_IN_USE") {
+      return "That courtroom is already used by another pairing in this round.";
+    }
     if (result.error === "CONCURRENT_MODIFICATION") {
       return "Pairings changed while this was saving. Reload the page, then try again.";
     }
@@ -92,6 +102,137 @@ function mutationError(
     return `TrialTab could not ${operation === "CREATE" ? "create" : "remove"} this pairing. Try again.`;
   }
   return "Your tournament access changed. Refresh the page to continue.";
+}
+
+// Courtroom | P Team | D Team | Presiding Judge | Scoring Judge | Actions on one line from the
+// lg breakpoint; below it each pairing is a two-column stack with visible labels.
+const PAIRING_ROW_COLUMNS =
+  "lg:grid-cols-[minmax(7rem,0.7fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(10.5rem,1.1fr)_minmax(10.5rem,1.1fr)_3.5rem]";
+
+// Shows a pairing's courtroom (TBD when unassigned) with an inline editor. Only the courtroom
+// changes; the pairing, its teams and its Judge assignments are untouched.
+function CourtroomCell({
+  pairing,
+  onSave,
+}: Readonly<{
+  pairing: AdminPairing;
+  onSave: (value: string) => Promise<string | null>;
+}>) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const editButton = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const errorId = `courtroom-error-${pairing.id}`;
+  const room = normalizeCourtroom(pairing.room);
+  const description = `Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} vs ${teamDisplay(pairing.defenseTeam)}`;
+
+  useEffect(() => {
+    if (editing) input.current?.focus();
+  }, [editing]);
+
+  function startEditing() {
+    setDraft(room ?? "");
+    setError("");
+    setEditing(true);
+  }
+
+  function stopEditing() {
+    setEditing(false);
+    setError("");
+    requestAnimationFrame(() => editButton.current?.focus());
+  }
+
+  async function submit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) return;
+    setSaving(true);
+    setError("");
+    const failure = await onSave(draft);
+    setSaving(false);
+    if (failure) {
+      setError(failure);
+      requestAnimationFrame(() => input.current?.focus());
+      return;
+    }
+    stopEditing();
+  }
+
+  return (
+    <div>
+      <p className="text-xs text-neutral-600 lg:sr-only">Courtroom</p>
+      {editing ? (
+        <form onSubmit={submit} className="space-y-1.5">
+          <input
+            ref={input}
+            type="text"
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.preventDefault();
+                stopEditing();
+              }
+            }}
+            maxLength={COURTROOM_MAX_LENGTH}
+            placeholder={COURTROOM_UNASSIGNED_LABEL}
+            autoComplete="off"
+            disabled={saving}
+            aria-label={`Courtroom for ${description}`}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorId : undefined}
+            className="min-h-11 w-full rounded-md border border-neutral-400 bg-white px-2 py-1 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100 lg:min-h-9"
+          />
+          <div className="flex gap-1.5">
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-11 rounded-md bg-[#0727bd] px-2.5 text-xs font-semibold text-white hover:bg-[#061f92] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-8"
+            >
+              {saving ? "Saving..." : "Save"}
+            </button>
+            <button
+              type="button"
+              onClick={stopEditing}
+              disabled={saving}
+              className="min-h-11 rounded-md border border-neutral-400 px-2.5 text-xs font-semibold hover:bg-neutral-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:text-neutral-400 lg:min-h-8"
+            >
+              Cancel
+            </button>
+          </div>
+          {error ? (
+            <p id={errorId} role="alert" className="text-xs font-medium text-red-700">
+              {error}
+            </p>
+          ) : null}
+        </form>
+      ) : (
+        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 lg:pt-1.5">
+          <span
+            className={`break-words text-sm ${room ? "font-semibold" : "text-neutral-500"}`}
+          >
+            {room ?? COURTROOM_UNASSIGNED_LABEL}
+          </span>
+          <button
+            ref={editButton}
+            type="button"
+            onClick={startEditing}
+            aria-label={`Edit courtroom for ${description}`}
+            className="inline-flex min-h-11 items-center text-xs font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] lg:min-h-0"
+          >
+            Edit
+          </button>
+        </div>
+      )}
+      {pairing.presidingJudgeName || pairing.scoringJudgeNames ? (
+        <p className="mt-1 text-xs text-neutral-500">
+          Schedule display:{" "}
+          {[pairing.presidingJudgeName, pairing.scoringJudgeNames].filter(Boolean).join(" · ")}
+        </p>
+      ) : null}
+    </div>
+  );
 }
 
 function AccessState({ state }: Readonly<{ state: PageState }>) {
@@ -152,6 +293,7 @@ export default function PairingsPage() {
   const [formRoundNumber, setFormRoundNumber] = useState(1);
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
+  const [formRoom, setFormRoom] = useState("");
   const [createOpen, setCreateOpen] = useState(classicLayout);
   // Classic always shows the create form; Modern opens it on demand. Derived on every render so
   // switching interfaces in place never hides the form behind a toggle that Classic lacks.
@@ -369,6 +511,19 @@ export default function PairingsPage() {
       return;
     }
 
+    const room = normalizeCourtroom(formRoom);
+    const roomConflict = courtroomConflict(workspaceState.pairings, {
+      roundNumber: formRoundNumber,
+      room,
+    });
+    if (roomConflict) {
+      setNotice({
+        kind: "ERROR",
+        text: `${normalizeCourtroom(roomConflict.room)} is already used by another pairing in Round ${formRoundNumber}.`,
+      });
+      return;
+    }
+
     setCreating(true);
     const expectedNavigationVersion = navigationVersion.current;
     const result = await createAdminPairing({
@@ -376,6 +531,7 @@ export default function PairingsPage() {
       roundNumber: formRoundNumber,
       prosecutionId,
       defenseId,
+      room: room ?? "",
     });
     setCreating(false);
     if (navigationVersion.current !== expectedNavigationVersion) return;
@@ -385,6 +541,7 @@ export default function PairingsPage() {
     }
 
     setSelectedRound(formRoundNumber);
+    setFormRoom("");
     setCreateOpen(classicLayout);
     await loadWorkspace(selectedTournament.id);
     setNotice({ kind: "SUCCESS", text: "Pairing created." });
@@ -416,6 +573,54 @@ export default function PairingsPage() {
         : current
     );
     setNotice({ kind: "SUCCESS", text: "Pairing removed." });
+  }
+
+  // Changes only this pairing's courtroom. Returns an error message for the inline editor, or
+  // null on success (the saved value then feeds the list and the PNG export immediately).
+  async function saveCourtroom(pairing: AdminPairing, value: string): Promise<string | null> {
+    if (workspaceState.kind !== "READY") return "Pairings are still loading. Try again.";
+    const room = normalizeCourtroom(value);
+    if (room === normalizeCourtroom(pairing.room)) return null;
+    const conflict = courtroomConflict(workspaceState.pairings, {
+      roundNumber: pairing.roundNumber,
+      room,
+      excludePairingId: pairing.id,
+    });
+    if (conflict) {
+      return `${normalizeCourtroom(conflict.room)} is already used by ${teamDisplay(conflict.prosecutionTeam)} vs ${teamDisplay(conflict.defenseTeam)}.`;
+    }
+    setNotice(null);
+    const result = await updateAdminPairingCourtroom({ id: pairing.id, room: room ?? "" });
+    if (result.kind === "ANONYMOUS" || result.kind === "FORBIDDEN") {
+      setPageState({ kind: result.kind });
+      return "Your tournament access changed.";
+    }
+    if (result.kind !== "SUCCESS") {
+      return result.kind === "INVALID" && result.error === "COURTROOM_IN_USE"
+        ? "That courtroom is already used by another pairing in this round."
+        : result.kind === "INVALID" && result.error === "INVALID_REQUEST"
+          ? `Use ${COURTROOM_MAX_LENGTH} characters or fewer.`
+          : result.kind === "INVALID" && result.error === "CONCURRENT_MODIFICATION"
+            ? "Pairings changed while this was saving. Try again."
+            : "TrialTab could not save the courtroom. Try again.";
+    }
+    setWorkspaceState((current) =>
+      current.kind === "READY"
+        ? {
+            ...current,
+            pairings: current.pairings.map((item) =>
+              item.id === pairing.id ? { ...item, room } : item
+            ),
+          }
+        : current
+    );
+    setNotice({
+      kind: "SUCCESS",
+      text: room
+        ? `Courtroom set to ${room}.`
+        : "Courtroom cleared. It now shows as TBD.",
+    });
+    return null;
   }
 
   // Assignment completeness is not required: an empty position exports as TBD.
@@ -566,11 +771,12 @@ export default function PairingsPage() {
                 Add a pairing
               </h2>
               <p className="mt-1 text-sm text-neutral-600">
-                Assign one P Team and one D Team to a preliminary round.
+                Assign one P Team and one D Team to a preliminary round. The courtroom is
+                optional and can be changed later.
               </p>
               <form
                 onSubmit={createPairing}
-                className="mt-5 grid gap-4 md:grid-cols-[9rem_minmax(12rem,1fr)_minmax(12rem,1fr)_auto] md:items-end"
+                className="mt-5 grid gap-4 sm:grid-cols-2 lg:grid-cols-[8rem_minmax(9rem,0.8fr)_minmax(12rem,1fr)_minmax(12rem,1fr)_auto] lg:items-end"
               >
                 <label className="block text-sm font-medium">
                   Round
@@ -590,6 +796,18 @@ export default function PairingsPage() {
                       </option>
                     ))}
                   </select>
+                </label>
+                <label className="block text-sm font-medium">
+                  Courtroom
+                  <input
+                    type="text"
+                    value={formRoom}
+                    onChange={(event) => setFormRoom(event.target.value)}
+                    maxLength={COURTROOM_MAX_LENGTH}
+                    placeholder={`Optional · ${COURTROOM_UNASSIGNED_LABEL}`}
+                    autoComplete="off"
+                    className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-black placeholder:text-neutral-500 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                  />
                 </label>
                 <label className="block text-sm font-medium">
                   P Team
@@ -782,78 +1000,78 @@ export default function PairingsPage() {
             ) : null}
 
             {workspaceState.kind === "READY" && roundPairings.length > 0 ? (
-              <ul className="mt-5 divide-y divide-neutral-300 border-y border-neutral-300">
-                {roundPairings.map((pairing) => (
-                  <li
-                    key={pairing.id}
-                    className="grid gap-5 py-5 sm:py-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(12rem,0.8fr)_auto] lg:items-start"
-                  >
-                    <div>
-                      <p className="text-xs text-neutral-600">P Team</p>
-                      <p className="mt-1 font-semibold">
-                        {teamDisplay(pairing.prosecutionTeam)}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="text-xs text-neutral-600">D Team</p>
-                      <p className="mt-1 font-semibold">
-                        {teamDisplay(pairing.defenseTeam)}
-                      </p>
-                    </div>
-                    <div className="space-y-2 text-sm">
-                      <p>
-                        <span className="text-neutral-600">Room:</span>{" "}
-                        {pairing.room || "Not assigned"}
-                      </p>
-                      {pairing.presidingJudgeName || pairing.scoringJudgeNames ? (
-                        <div className="text-xs text-neutral-600">
-                          <p className="font-medium">Courtroom schedule display</p>
-                          {pairing.presidingJudgeName ? (
-                            <p className="mt-0.5">
-                              Presiding: {pairing.presidingJudgeName}
-                            </p>
-                          ) : null}
-                          {pairing.scoringJudgeNames ? (
-                            <p className="mt-0.5">
-                              Scoring: {pairing.scoringJudgeNames}
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : null}
-                    </div>
-                    <button
-                      type="button"
-                      disabled={deletingPairingId !== null}
-                      onClick={() => void removePairing(pairing)}
-                      className="justify-self-start text-sm font-semibold text-red-700 underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:text-neutral-400 lg:justify-self-end"
+              <div className="mt-5 border-y border-neutral-300">
+                {/* Column headings for the single-row desktop layout. Each cell also carries its
+                    own label for assistive technology and small screens. */}
+                <div
+                  aria-hidden="true"
+                  className={`hidden border-b border-neutral-300 py-2 text-xs font-medium text-neutral-600 lg:grid lg:gap-x-4 ${PAIRING_ROW_COLUMNS}`}
+                >
+                  <span>Courtroom</span>
+                  <span>P Team</span>
+                  <span>D Team</span>
+                  <span>Presiding Judge</span>
+                  <span>Scoring Judge</span>
+                  <span className="text-right">Actions</span>
+                </div>
+                <ul className="divide-y divide-neutral-200">
+                  {roundPairings.map((pairing) => (
+                    <li
+                      key={pairing.id}
+                      data-pairing-row={pairing.id}
+                      className={`grid grid-cols-2 items-start gap-x-4 gap-y-3 py-4 lg:gap-y-2 lg:py-3 ${PAIRING_ROW_COLUMNS}`}
                     >
-                      {deletingPairingId === pairing.id ? "Removing..." : "Delete"}
-                    </button>
-                    <div className="border-t border-neutral-200 pt-4 lg:col-span-4">
-                      <h3 className="mb-3 text-xs font-medium text-neutral-600">
-                        Judge assignments
-                      </h3>
-                      {judgesState.kind === "READY" ? (
-                        <PairingJudgeAssignments
-                          tournamentId={selectedTournament.id}
+                      <div className="order-1 min-w-0 lg:order-none">
+                        <CourtroomCell
                           pairing={pairing}
-                          judges={judges}
-                          onReload={() => refreshJudges(selectedTournament.id)}
-                          onAccessLost={(kind) => setPageState({ kind })}
+                          onSave={(value) => saveCourtroom(pairing, value)}
                         />
-                      ) : judgesState.kind === "LOADING" ? (
-                        <p role="status" className="text-sm text-neutral-600">
-                          Loading Judge assignments...
+                      </div>
+                      <div className="order-3 min-w-0 lg:order-none">
+                        <p className="text-xs text-neutral-600 lg:sr-only">P Team</p>
+                        <p className="break-words text-sm font-semibold lg:pt-1.5">
+                          {teamDisplay(pairing.prosecutionTeam)}
                         </p>
-                      ) : (
-                        <p className="text-sm text-neutral-600">
-                          Judge assignments are unavailable.
+                      </div>
+                      <div className="order-4 min-w-0 lg:order-none">
+                        <p className="text-xs text-neutral-600 lg:sr-only">D Team</p>
+                        <p className="break-words text-sm font-semibold lg:pt-1.5">
+                          {teamDisplay(pairing.defenseTeam)}
                         </p>
-                      )}
-                    </div>
-                  </li>
-                ))}
-              </ul>
+                      </div>
+                      <div className="order-5 col-span-2 min-w-0 lg:order-none lg:col-span-2 lg:grid lg:grid-cols-subgrid">
+                        {judgesState.kind === "READY" ? (
+                          <PairingJudgeAssignments
+                            tournamentId={selectedTournament.id}
+                            pairing={pairing}
+                            judges={judges}
+                            onReload={() => refreshJudges(selectedTournament.id)}
+                            onAccessLost={(kind) => setPageState({ kind })}
+                          />
+                        ) : judgesState.kind === "LOADING" ? (
+                          <p role="status" className="text-sm text-neutral-600 lg:col-span-2 lg:pt-1.5">
+                            Loading Judge assignments...
+                          </p>
+                        ) : (
+                          <p className="text-sm text-neutral-600 lg:col-span-2 lg:pt-1.5">
+                            Judge assignments are unavailable.
+                          </p>
+                        )}
+                      </div>
+                      <div className="order-2 flex justify-end lg:order-none lg:pt-1.5">
+                        <button
+                          type="button"
+                          disabled={deletingPairingId !== null}
+                          onClick={() => void removePairing(pairing)}
+                          className="inline-flex min-h-11 items-center text-sm font-semibold text-red-700 underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:text-neutral-400 lg:min-h-0"
+                        >
+                          {deletingPairingId === pairing.id ? "Removing..." : "Delete"}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
             ) : null}
           </section>
         </div>

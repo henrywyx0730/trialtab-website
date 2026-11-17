@@ -6,6 +6,7 @@ import type { createCriticalAdminMutationHandlers } from "../lib/authorization/c
 import type { createJudgeAssignmentManagementHandlers } from "../lib/authorization/judge-assignment-management";
 import type { createProtectedTournamentReadHandlers } from "../lib/authorization/protected-tournament-reads";
 import type { createRosterMutationHandlers } from "../lib/authorization/roster-mutations";
+import type { createTeamRosterHandlers } from "../lib/authorization/team-roster-management";
 import type { createBallotLifecycleService } from "../lib/ballots/ballot-lifecycle";
 import type { createApplicationPrismaClient } from "../lib/database/application-prisma";
 import type { createActivationClaimService } from "../lib/identity/activation-claim";
@@ -52,6 +53,7 @@ const serviceContracts: Readonly<{
     AcceptsPostgresql<typeof createProtectedTournamentReadHandlers>
   >;
   rosters: Assert<AcceptsPostgresql<typeof createRosterMutationHandlers>>;
+  teamRoster: Assert<AcceptsPostgresql<typeof createTeamRosterHandlers>>;
   deliveryTracking: Assert<
     AcceptsPostgresql<typeof createInvitationDeliveryTrackingService>
   >;
@@ -73,6 +75,7 @@ const serviceContracts: Readonly<{
   assignments: true,
   protectedReads: true,
   rosters: true,
+  teamRoster: true,
   deliveryTracking: true,
   deliveryReconciliation: true,
   invitationSending: true,
@@ -91,6 +94,7 @@ test("critical transaction services accept the PostgreSQL Prisma client contract
     assignments: true,
     protectedReads: true,
     rosters: true,
+    teamRoster: true,
     deliveryTracking: true,
     deliveryReconciliation: true,
     invitationSending: true,

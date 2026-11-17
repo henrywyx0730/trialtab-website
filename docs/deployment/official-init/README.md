@@ -12,10 +12,10 @@ These are the reviewed psql files for initializing the Official Neon database `n
 
 These are not migrations, and `scripts/postgresql/migration-registry.ts` never reads them. Migrations still run only through `npm run db:migrate:postgresql`.
 
-`o4-grants.sql` is generated from `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` in `tests/support/postgresql-runtime-role-target.ts`. To confirm the copy still matches the privilege map:
+`o4-grants.sql` is generated from the frozen `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002` map in `tests/support/postgresql-runtime-role-target.ts`, the runtime privileges at O4 time. Later releases add grants outside these files, and the live `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` map includes them: `DELETE` on `Judge` (`../judge-deletion-0003-release.md`) and `UPDATE, DELETE` on `TeamMember` (`../team-roster-privileges/README.md`). To confirm the copy still matches the O4 privilege map:
 
 ```zsh
-node --import tsx -e 'const m=await import("./tests/support/postgresql-runtime-role-target.ts");for(const[t,p]of Object.entries(m.POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES))console.log(`GRANT ${p.join(", ")} ON TABLE "public"."${t}" TO trialtab_official_runtime_01;`)' | diff - docs/deployment/official-init/o4-grants.sql && echo MATCH
+node --import tsx -e 'const m=await import("./tests/support/postgresql-runtime-role-target.ts");for(const[t,p]of Object.entries(m.POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002))console.log(`GRANT ${p.join(", ")} ON TABLE "public"."${t}" TO trialtab_official_runtime_01;`)' | diff - docs/deployment/official-init/o4-grants.sql && echo MATCH
 ```
 
 Before use, run `shasum -a 256 -c SHA256SUMS` in this directory. No file contains or accepts a credential on its command line: the runtime password is read only from `TT_RUNTIME_PW` through psql's `\getenv`.

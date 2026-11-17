@@ -210,11 +210,17 @@ test("runtime-role identity verification requires the exact canonical Beta marke
 
 test("runtime-role table privileges match current application operations", () => {
   // Since 0003, Judge deletion removes only an unreferenced, never-claimed
-  // roster entry; the 0002 map stays frozen for the 0002-only tools.
+  // roster entry; Team Roster management edits participants and removes only
+  // an unreferenced one. The 0002 map stays frozen for the 0002-only tools.
   assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES, {
     ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
     Judge: ["SELECT", "INSERT", "DELETE"],
+    TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   });
+  // Only the two operations Team Roster needs were added; Team itself still
+  // cannot be deleted by the runtime role.
+  assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002.TeamMember, ["SELECT", "INSERT"]);
+  assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES.Team, ["SELECT", "INSERT", "UPDATE"]);
   assert.ok(Object.isFrozen(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002));
   assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002, {
     ActivationCredential: ["SELECT", "INSERT", "UPDATE"],

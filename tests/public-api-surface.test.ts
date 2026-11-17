@@ -66,7 +66,14 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
   "reconciliation/snapshot": { POST: ["ADMIN"] },
   rosters: { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN", "PARTICIPANT"] },
   standings: { GET: ["ADMIN"] },
-  "team-members": { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN"] },
+  "team-members": {
+    GET: ["ADMIN", "PARTICIPANT"],
+    POST: ["ADMIN"],
+    PATCH: ["ADMIN"],
+    DELETE: ["ADMIN"],
+  },
+  "team-roster": { GET: ["ADMIN"] },
+  "team-roster/import": { POST: ["ADMIN"] },
   teams: {
     GET: ["ADMIN", "PARTICIPANT"],
     POST: ["ADMIN"],

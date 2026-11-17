@@ -157,6 +157,8 @@ export async function createAdminPairing(
     roundNumber: number;
     prosecutionId: string;
     defenseId: string;
+    // Optional courtroom; empty or omitted leaves it unassigned (TBD).
+    room?: string;
   }>,
   fetchImplementation: BrowserFetch = fetch
 ): Promise<AdminPairingMutationResult> {
@@ -184,6 +186,28 @@ export async function deleteAdminPairing(
     const response = await authenticatedMutationFetch(
       `/api/pairings?id=${encodeURIComponent(pairingId)}`,
       { method: "DELETE", headers: { "Content-Type": "application/json" } },
+      fetchImplementation
+    );
+    return response.ok ? { kind: "SUCCESS" } : mapFailure(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+// Changes only the courtroom of an existing preliminary Pairing (empty unassigns it). The
+// server refuses a courtroom already used in the same round with 409 COURTROOM_IN_USE.
+export async function updateAdminPairingCourtroom(
+  input: Readonly<{ id: string; room: string }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<AdminPairingMutationResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/pairings",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: input.id, room: input.room }),
+      },
       fetchImplementation
     );
     return response.ok ? { kind: "SUCCESS" } : mapFailure(response);

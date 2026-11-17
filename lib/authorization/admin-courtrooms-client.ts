@@ -8,6 +8,7 @@ export type AdminCourtroomMutationResult =
   | Readonly<{ kind: "ANONYMOUS" }>
   | Readonly<{ kind: "FORBIDDEN" }>
   | Readonly<{ kind: "CONFLICT" }>
+  | Readonly<{ kind: "COURTROOM_IN_USE" }>
   | Readonly<{ kind: "INVALID" }>
   | Readonly<{ kind: "UNAVAILABLE" }>;
 
@@ -35,7 +36,15 @@ export async function updateAdminCourtroomSchedule(
     if (response.status === 403 || response.status === 404) {
       return { kind: "FORBIDDEN" };
     }
-    if (response.status === 409) return { kind: "CONFLICT" };
+    if (response.status === 409) {
+      let error: unknown = null;
+      try {
+        error = ((await response.json()) as { error?: unknown }).error;
+      } catch {
+        // A missing body is the generic conflict below.
+      }
+      return error === "COURTROOM_IN_USE" ? { kind: "COURTROOM_IN_USE" } : { kind: "CONFLICT" };
+    }
     if (response.status === 400) return { kind: "INVALID" };
     return { kind: "UNAVAILABLE" };
   } catch {

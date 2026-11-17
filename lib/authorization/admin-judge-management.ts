@@ -230,7 +230,7 @@ const restrictedDeleteSqlStates = ["23001", "23503", "23514"];
 
 // A delete the database refuses because a row still references the Judge
 // (foreign key RESTRICT) or because the identity CHECK would be violated.
-function isRestrictedDeleteError(error: unknown) {
+export function isRestrictedDeleteError(error: unknown) {
   const code =
     typeof error === "object" && error !== null && "code" in error
       ? String(error.code)

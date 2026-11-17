@@ -9,6 +9,8 @@ import {
   useState,
 } from "react";
 
+import TeamMemberImport from "@/components/team-member-import";
+import TeamRosterPanel from "@/components/team-roster-panel";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation, useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
@@ -24,12 +26,19 @@ import {
   type AdminTeam,
   type AdminTeamMutationResult,
 } from "@/lib/authorization/admin-teams-client";
+import {
+  loadTeamRoster,
+  type RosterTeam,
+} from "@/lib/authorization/admin-team-roster-client";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 type TeamListState =
   | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
   | Readonly<{ kind: "READY"; teams: readonly AdminTeam[] }>;
 type Notice = Readonly<{ kind: "SUCCESS" | "ERROR"; text: string }>;
+type RosterState =
+  | Readonly<{ kind: "LOADING" | "UNAVAILABLE" }>
+  | Readonly<{ kind: "READY"; teams: readonly RosterTeam[] }>;
 
 
 function compareTeamNumbers(a: string, b: string) {
@@ -131,6 +140,21 @@ export default function TeamsPage() {
   const [notice, setNotice] = useState<Notice | null>(null);
   const teamNumberInput = useRef<HTMLInputElement>(null);
   const teamRequestId = useRef(0);
+  const [rosterState, setRosterState] = useState<RosterState>({ kind: "LOADING" });
+  const [openRosterTeamId, setOpenRosterTeamId] = useState<string | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const rosterRequestId = useRef(0);
+
+  // Participant details (role, side, character, notes) for every team. ADMIN-only.
+  const loadRoster = useCallback(async (tournamentId: string) => {
+    const requestId = rosterRequestId.current + 1;
+    rosterRequestId.current = requestId;
+    const result = await loadTeamRoster(tournamentId);
+    if (rosterRequestId.current !== requestId) return;
+    if (result.kind === "SUCCESS") setRosterState({ kind: "READY", teams: result.teams });
+    else if (result.kind === "ANONYMOUS" || result.kind === "FORBIDDEN") setPageState({ kind: result.kind });
+    else setRosterState({ kind: "UNAVAILABLE" });
+  }, []);
 
   const loadTeams = useCallback(async (tournamentId: string) => {
     const requestId = teamRequestId.current + 1;
@@ -178,12 +202,14 @@ export default function TeamsPage() {
       setSelectedTournamentId(selected.id);
       rememberTournament(selected);
       void loadTeams(selected.id);
+      void loadRoster(selected.id);
     });
     return () => {
       active = false;
       teamRequestId.current += 1;
+      rosterRequestId.current += 1;
     };
-  }, [loadTeams]);
+  }, [loadTeams, loadRoster]);
 
   useEffect(() => {
     if (createOpen) teamNumberInput.current?.focus();
@@ -205,6 +231,10 @@ export default function TeamsPage() {
     setNotice(null);
     setSelectedTournamentId(tournament.id);
     void loadTeams(tournament.id);
+    setRosterState({ kind: "LOADING" });
+    setOpenRosterTeamId(null);
+    setImportOpen(false);
+    void loadRoster(tournament.id);
     rememberTournament(tournament);
     setCreateOpen(classicLayout);
     setTeamNumber("");
@@ -259,6 +289,12 @@ export default function TeamsPage() {
       kind: "SUCCESS",
       text: `Team ${result.team.teamNumber} created.`,
     });
+  }
+
+  // After a participant change, refresh both the team list (member names) and the roster.
+  async function refreshParticipants(tournamentId: string, message: string) {
+    await Promise.all([loadTeams(tournamentId), loadRoster(tournamentId)]);
+    setNotice({ kind: "SUCCESS", text: message });
   }
 
   async function saveTeamName(team: AdminTeam) {
@@ -316,18 +352,32 @@ export default function TeamsPage() {
                 {` ${selectedTournament.name}`}.
               </p>
             </div>
-            {!classicLayout ? <button
-              type="button"
-              aria-expanded={createOpen}
-              aria-controls="create-team-form"
-              onClick={() => {
-                setCreateOpen((current) => !current);
-                setNotice(null);
-              }}
-              className="inline-flex min-h-11 items-center justify-center rounded-md bg-black px-5 py-2.5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black sm:justify-self-end"
-            >
-              {createOpen ? "Close form" : "Add team"}
-            </button> : null}
+            <div className="flex flex-wrap gap-2 sm:justify-self-end">
+              <button
+                type="button"
+                aria-expanded={importOpen}
+                aria-controls="import-members-panel"
+                onClick={() => {
+                  setImportOpen((current) => !current);
+                  setNotice(null);
+                }}
+                className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-5 py-2.5 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+              >
+                {importOpen ? "Close import" : "Import participants"}
+              </button>
+              {!classicLayout ? <button
+                type="button"
+                aria-expanded={createOpen}
+                aria-controls="create-team-form"
+                onClick={() => {
+                  setCreateOpen((current) => !current);
+                  setNotice(null);
+                }}
+                className="inline-flex min-h-11 items-center justify-center rounded-md bg-black px-5 py-2.5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
+              >
+                {createOpen ? "Close form" : "Add team"}
+              </button> : null}
+            </div>
           </section>
 
           <section className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_8rem_8rem] sm:items-end">
@@ -409,6 +459,20 @@ export default function TeamsPage() {
                 </button>
               </form>
             </section>
+          ) : null}
+
+          {importOpen ? (
+            <TeamMemberImport
+              tournamentId={selectedTournament.id}
+              onClose={() => setImportOpen(false)}
+              onAccessLost={(kind) => setPageState({ kind })}
+              onImported={(summary) =>
+                refreshParticipants(
+                  selectedTournament.id,
+                  `Participants imported: ${summary.created} created, ${summary.updated} updated.`
+                )
+              }
+            />
           ) : null}
 
           <div
@@ -529,7 +593,24 @@ export default function TeamsPage() {
                           />
                         </label>
                         <div>
-                          <p className="text-sm font-medium">Members</p>
+                          <div className="flex items-center justify-between gap-3">
+                            <p className="text-sm font-medium">
+                              Members{" "}
+                              <span className="font-normal text-neutral-600">· {team.members.length}</span>
+                            </p>
+                            <button
+                              type="button"
+                              aria-expanded={openRosterTeamId === team.id}
+                              aria-controls={`team-roster-${team.id}`}
+                              aria-label={`${openRosterTeamId === team.id ? "Hide" : "Manage"} Team ${team.teamNumber} members`}
+                              onClick={() =>
+                                setOpenRosterTeamId((current) => (current === team.id ? null : team.id))
+                              }
+                              className="inline-flex min-h-11 items-center text-xs font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] md:min-h-0"
+                            >
+                              {openRosterTeamId === team.id ? "Hide" : "Manage"}
+                            </button>
+                          </div>
                           {team.members.length > 0 ? (
                             <p className="mt-2 text-sm leading-6 text-neutral-600">
                               {team.members.map((member) => member.name).join(", ")}
@@ -548,6 +629,36 @@ export default function TeamsPage() {
                           {savingTeamId === team.id ? "Saving..." : "Save name"}
                         </button>
                       </form>
+                      {openRosterTeamId === team.id ? (
+                        <div id={`team-roster-${team.id}`}>
+                          {rosterState.kind === "READY" &&
+                          rosterState.teams.some((item) => item.id === team.id) ? (
+                            <TeamRosterPanel
+                              team={rosterState.teams.find((item) => item.id === team.id)!}
+                              onChanged={(message) => refreshParticipants(selectedTournament.id, message)}
+                              onAccessLost={(kind) => setPageState({ kind })}
+                            />
+                          ) : rosterState.kind === "UNAVAILABLE" ? (
+                            <p role="alert" className="mt-4 text-sm text-red-700">
+                              Participant details could not be loaded.{" "}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRosterState({ kind: "LOADING" });
+                                  void loadRoster(selectedTournament.id);
+                                }}
+                                className="font-semibold underline underline-offset-4"
+                              >
+                                Try again
+                              </button>
+                            </p>
+                          ) : (
+                            <p role="status" className="mt-4 text-sm text-neutral-600">
+                              Loading participants...
+                            </p>
+                          )}
+                        </div>
+                      ) : null}
                     </li>
                   );
                 })}

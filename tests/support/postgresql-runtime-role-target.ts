@@ -63,9 +63,17 @@ export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 = Object.free
 // Judge row: ADMIN Judge deletion removes only a never-claimed roster entry
 // with no assignments or conflicts, and every child relation is ON DELETE
 // RESTRICT, so the database still refuses deleting any referenced Judge.
+//
+// Team Roster management (no migration) lets the runtime role UPDATE and DELETE
+// a TeamMember: ADMINs edit a participant's details, confirmed imports rename a
+// matched participant, and removal is limited to a participant with no Round
+// roster assignment and no claimed participant identity. Both relations into
+// TeamMember are ON DELETE RESTRICT, so the database still refuses deleting a
+// referenced participant. Team stays SELECT, INSERT, UPDATE (no DELETE).
 export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
   ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
   Judge: ["SELECT", "INSERT", "DELETE"],
+  TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
 } satisfies Readonly<Record<string, readonly TablePrivilege[]>>);
 
 export const POSTGRESQL_RUNTIME_ROLE_PRIVILEGE_QUERY = `

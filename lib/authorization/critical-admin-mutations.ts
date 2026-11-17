@@ -17,6 +17,9 @@ import {
   runSerializableTransactionWithRetry,
 } from "@/lib/database/serializable-transaction";
 
+import { COURTROOM_MAX_LENGTH, courtroomKey, normalizeCourtroom } from "@/lib/pairings/courtroom";
+import { memberNameKeys, readTeamMemberFields } from "@/lib/teams/team-roster";
+import { isRestrictedDeleteError } from "./admin-judge-management";
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
 
@@ -39,7 +42,10 @@ type MutationErrorCode =
   | "RESOURCE_NOT_FOUND"
   | "MUTATION_CONFLICT"
   | "CONCURRENT_MODIFICATION"
-  | "CHAMPIONSHIP_CONFLICT";
+  | "CHAMPIONSHIP_CONFLICT"
+  | "COURTROOM_IN_USE"
+  | "MEMBER_DUPLICATE"
+  | "MEMBER_IN_USE";
 
 class CriticalAdminMutationError extends Error {
   constructor(readonly code: MutationErrorCode) {
@@ -84,6 +90,9 @@ function errorResponse(error: unknown) {
       MUTATION_CONFLICT: 409,
       CONCURRENT_MODIFICATION: 409,
       CHAMPIONSHIP_CONFLICT: 409,
+      COURTROOM_IN_USE: 409,
+      MEMBER_DUPLICATE: 409,
+      MEMBER_IN_USE: 409,
     };
     return response({ error: error.code }, statuses[error.code]);
   }
@@ -130,6 +139,45 @@ function requiredTeamNumber(value: unknown) {
 
 function readUntrimmedOptionalString(value: unknown) {
   return typeof value === "string" && value.length > 0 ? value : null;
+}
+
+// Courtroom text is stored normalized (trimmed, single spaces); empty is unassigned.
+function readCourtroom(value: unknown) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "string" || value.length > COURTROOM_MAX_LENGTH * 4) {
+    reject("INVALID_REQUEST");
+  }
+  const room = normalizeCourtroom(value);
+  if (room && room.length > COURTROOM_MAX_LENGTH) reject("INVALID_REQUEST");
+  return room;
+}
+
+// A nonempty courtroom may be used by only one preliminary pairing per round. Championship
+// pairings are managed by their own workflow and are not part of preliminary rounds.
+async function requireCourtroomAvailable(
+  tx: Prisma.TransactionClient,
+  input: Readonly<{
+    tournamentId: string;
+    roundNumber: number;
+    room: string | null;
+    excludePairingId?: string;
+  }>
+) {
+  const key = courtroomKey(input.room);
+  if (!key) return;
+  const sameRound = await tx.pairing.findMany({
+    where: {
+      tournamentId: input.tournamentId,
+      roundNumber: input.roundNumber,
+      isChampionship: false,
+      room: { not: null },
+      ...(input.excludePairingId ? { id: { not: input.excludePairingId } } : {}),
+    },
+    select: { room: true },
+  });
+  if (sameRound.some((pairing) => courtroomKey(pairing.room) === key)) {
+    reject("COURTROOM_IN_USE");
+  }
 }
 
 function readCourtroomAllLossPenalty(body: Record<string, unknown>) {
@@ -335,29 +383,97 @@ export function createCriticalAdminMutationHandlers(
     });
   }
 
+  // A participant (TeamMember) on one team. Names are compared without case or extra spaces,
+  // and "English (中文)" also matches either part, so the same student cannot be added twice.
+  async function requireUniqueMemberName(
+    tx: Prisma.TransactionClient,
+    teamId: string,
+    name: string,
+    excludeMemberId?: string
+  ) {
+    const keys = memberNameKeys(name);
+    const others = await tx.teamMember.findMany({
+      where: { teamId, ...(excludeMemberId ? { id: { not: excludeMemberId } } : {}) },
+      select: { name: true },
+    });
+    if (others.some((other) => [...memberNameKeys(other.name)].some((key) => keys.has(key)))) {
+      reject("MEMBER_DUPLICATE");
+    }
+  }
+
+  function readMemberFields(input: Record<string, unknown>) {
+    const result = readTeamMemberFields(input);
+    if (!result.ok) reject("INVALID_REQUEST");
+    return result.fields;
+  }
+
   async function createTeamMember(request: Request) {
     return run(async () => {
       const actor = await authenticated(request);
       const input = await body(request);
       const teamId = requiredString(input.teamId);
-      const name = requiredString(input.name);
-      const member = await dependencies.database.$transaction(async (tx) => {
+      const fields = readMemberFields(input);
+      const member = await serializableMutation(dependencies.database, async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
           userId: actor.userId,
           resource: { type: "TEAM", id: teamId },
         });
-        return tx.teamMember.create({
-          data: {
-            teamId,
-            name,
-            preferredRole: readUntrimmedOptionalString(input.preferredRole),
-            sidePreference: readUntrimmedOptionalString(input.sidePreference),
-            characterName: readUntrimmedOptionalString(input.characterName),
-            notes: readUntrimmedOptionalString(input.notes),
-          },
-        });
+        await requireUniqueMemberName(tx, teamId, fields.name);
+        return tx.teamMember.create({ data: { teamId, ...fields } });
       });
       return response(member, 200);
+    });
+  }
+
+  // Edits one participant's details in place. The member stays on its team, so its id, Round
+  // roster assignments and any claimed participant identity are unchanged.
+  async function updateTeamMember(request: Request) {
+    return run(async () => {
+      const actor = await authenticated(request);
+      const input = await body(request);
+      const id = requiredString(input.id);
+      const fields = readMemberFields(input);
+      const member = await serializableMutation(dependencies.database, async (tx) => {
+        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
+          userId: actor.userId,
+          resource: { type: "TEAM_MEMBER", id },
+        });
+        const existing = await tx.teamMember.findUnique({ where: { id }, select: { teamId: true } });
+        if (!existing) reject("RESOURCE_NOT_FOUND");
+        await requireUniqueMemberName(tx, existing.teamId, fields.name, id);
+        return tx.teamMember.update({ where: { id }, data: fields });
+      });
+      return response(member, 200);
+    });
+  }
+
+  // Removes a participant who has no Round roster assignment and no claimed participant
+  // identity; otherwise refuses, so no tournament record loses its participant.
+  async function deleteTeamMember(request: Request) {
+    return run(async () => {
+      const actor = await authenticated(request);
+      const id = requiredString(new URL(request.url).searchParams.get("id"));
+      await serializableMutation(dependencies.database, async (tx) => {
+        await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
+          userId: actor.userId,
+          resource: { type: "TEAM_MEMBER", id },
+        });
+        const member = await tx.teamMember.findUnique({
+          where: { id },
+          select: { _count: { select: { roleAssignments: true } }, tournamentIdentity: { select: { id: true } } },
+        });
+        if (!member) reject("RESOURCE_NOT_FOUND");
+        if (member._count.roleAssignments > 0 || member.tournamentIdentity) reject("MEMBER_IN_USE");
+        try {
+          await tx.teamMember.delete({ where: { id } });
+        } catch (error) {
+          // A reference committed concurrently is refused by ON DELETE RESTRICT; report it as
+          // in use rather than as an outage. A missing DELETE privilege still fails closed (503).
+          if (isRestrictedDeleteError(error)) reject("MEMBER_IN_USE");
+          throw error;
+        }
+      });
+      return response({ ok: true }, 200);
     });
   }
 
@@ -382,6 +498,7 @@ export function createCriticalAdminMutationHandlers(
         reject("INVALID_REQUEST");
       }
       const allLossPenalty = readCourtroomAllLossPenalty(input);
+      const room = readCourtroom(input.room);
       const pairing = await serializableMutation(dependencies.database, async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireTournamentAdmin({
           userId: actor.userId,
@@ -422,6 +539,7 @@ export function createCriticalAdminMutationHandlers(
         ) {
           reject("MUTATION_CONFLICT");
         }
+        await requireCourtroomAvailable(tx, { tournamentId, roundNumber, room });
 
         return tx.pairing.create({
           data: {
@@ -429,7 +547,7 @@ export function createCriticalAdminMutationHandlers(
             roundNumber,
             prosecutionId,
             defenseId,
-            room: readUntrimmedOptionalString(input.room),
+            room,
             prosecutionAllLossPenalty: allLossPenalty,
             defenseAllLossPenalty: allLossPenalty,
             isChampionship: false,
@@ -453,24 +571,38 @@ export function createCriticalAdminMutationHandlers(
         data.prosecutionAllLossPenalty = allLossPenalty;
         data.defenseAllLossPenalty = allLossPenalty;
       }
-      if ("room" in input) data.room = readOptionalString(input.room);
+      if ("room" in input) data.room = readCourtroom(input.room);
       if ("presidingJudgeName" in input) {
         data.presidingJudgeName = readOptionalString(input.presidingJudgeName);
       }
       if ("scoringJudgeNames" in input) {
         data.scoringJudgeNames = readOptionalString(input.scoringJudgeNames);
       }
-      const pairing = await dependencies.database.$transaction(async (tx) => {
+      // Serializable, so two pairings cannot claim the same courtroom concurrently.
+      const pairing = await serializableMutation(dependencies.database, async (tx) => {
         await createAuthorizationPolicyService({ database: tx }).requireResourceTournamentAdmin({
           userId: actor.userId,
           resource: { type: "PAIRING", id },
         });
         const existing = await tx.pairing.findUnique({
           where: { id },
-          select: { isChampionship: true },
+          select: { isChampionship: true, tournamentId: true, roundNumber: true, room: true },
         });
         if (!existing) reject("RESOURCE_NOT_FOUND");
         if (existing.isChampionship) reject("MUTATION_CONFLICT");
+        // Only a changed courtroom is checked, so a duplicate saved before this rule existed
+        // never blocks unrelated edits to the same pairing.
+        if (
+          "room" in data &&
+          courtroomKey(data.room as string | null) !== courtroomKey(existing.room)
+        ) {
+          await requireCourtroomAvailable(tx, {
+            tournamentId: existing.tournamentId,
+            roundNumber: existing.roundNumber,
+            room: data.room as string | null,
+            excludePairingId: id,
+          });
+        }
         return tx.pairing.update({ where: { id }, data });
       });
       return response(pairing, 200);
@@ -714,6 +846,8 @@ export function createCriticalAdminMutationHandlers(
     createTeam,
     updateTeam,
     createTeamMember,
+    updateTeamMember,
+    deleteTeamMember,
     createPairing,
     updatePairing,
     deletePairing,

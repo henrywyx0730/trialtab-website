@@ -11,3 +11,17 @@ export async function POST(request: Request) {
   );
   return handleTeamMemberCreation(request);
 }
+
+export async function PATCH(request: Request) {
+  const { handleTeamMemberUpdate } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleTeamMemberUpdate(request);
+}
+
+export async function DELETE(request: Request) {
+  const { handleTeamMemberDeletion } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleTeamMemberDeletion(request);
+}

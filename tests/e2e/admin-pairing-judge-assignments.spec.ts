@@ -91,6 +91,119 @@ test("Pairings shows existing Judge assignments beside each matchup", async ({
   }
 });
 
+test("each pairing is one compact row with an editable courtroom, on desktop and mobile", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    await openPairingsRound(page, 1);
+    const row = page.locator("[data-pairing-row]").first();
+    await expect(row).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Judge assignments" })).toHaveCount(0);
+
+    // Courtroom | P Team | D Team | Presiding | Scoring | Actions share one line, left to right.
+    const editButton = row.getByRole("button", { name: /^Edit courtroom for Round 1,/u });
+    const cells = [
+      row.getByText("Courtroom 1", { exact: true }),
+      row.getByText(/^Team \d+/u).first(),
+      row.getByText(/^Team \d+/u).nth(1),
+      slot(page, "Presiding", 1),
+      slot(page, "Scoring", 1),
+      row.getByRole("button", { name: "Delete" }),
+    ];
+    const boxes = await Promise.all(cells.map(async (cell) => (await cell.boundingBox())!));
+    const rowBox = (await row.boundingBox())!;
+    for (const box of boxes) expect(box.y - rowBox.y).toBeLessThan(24);
+    for (let index = 1; index < boxes.length; index += 1) {
+      expect(boxes[index].x).toBeGreaterThan(boxes[index - 1].x);
+    }
+    expect(rowBox.height).toBeLessThan(120);
+    await page.screenshot({ path: "test-results/pairings-row-desktop.png" });
+
+    // Edit the courtroom in place, then restore it.
+    await editButton.click();
+    const input = row.getByRole("textbox", { name: /^Courtroom for Round 1,/u });
+    await expect(input).toBeFocused();
+    await expect(input).toHaveValue("Courtroom 1");
+    await input.fill("  Courtroom   1A ");
+    await row.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(page.getByText("Courtroom set to Courtroom 1A.")).toBeVisible();
+    await expect(row.getByText("Courtroom 1A", { exact: true })).toBeVisible();
+    await expect(editButton).toBeFocused();
+    await page.reload();
+    await openPairingsRound(page, 1);
+    await expect(page.locator("[data-pairing-row]").first().getByText("Courtroom 1A", { exact: true })).toBeVisible();
+
+    // Clearing shows TBD; Escape cancels without saving.
+    await editButton.click();
+    await input.fill("");
+    await input.press("Enter");
+    await expect(row.getByText("TBD", { exact: true })).toBeVisible();
+    await editButton.click();
+    await input.fill("Not saved");
+    await input.press("Escape");
+    await expect(editButton).toBeFocused();
+    await expect(row.getByText("TBD", { exact: true })).toBeVisible();
+    await editButton.click();
+    await input.fill("Courtroom 1");
+    await row.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(row.getByText("Courtroom 1", { exact: true })).toBeVisible();
+
+    // The add form offers a Courtroom field.
+    await page.getByRole("button", { name: "Add pairing" }).click();
+    await expect(page.locator("#create-pairing-form").getByRole("textbox", { name: "Courtroom" })).toBeVisible();
+    await page.getByRole("button", { name: "Close form" }).click();
+
+    // Mobile: a deliberate stack with visible labels and no horizontal overflow.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect(row.getByText("P Team", { exact: true })).toBeVisible();
+    await expect(row.getByText("Courtroom", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+    await page.screenshot({ path: "test-results/pairings-row-mobile.png", fullPage: true });
+  } finally {
+    await context.close();
+  }
+});
+
+test("a courtroom already used in the round is refused before anything is saved", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.admin.token);
+  try {
+    const page = await context.newPage();
+    // Show a second (display-only) Round 1 pairing in Courtroom 9; nothing is written for it.
+    await page.route("**/api/pairings?tournamentId=*", async (route) => {
+      if (route.request().method() !== "GET") return route.continue();
+      const response = await route.fetch();
+      const pairings = (await response.json()) as Array<Record<string, unknown>>;
+      const first = pairings.find((item) => item.roundNumber === 1)!;
+      await route.fulfill({
+        response,
+        json: [...pairings, { ...first, id: "display-only-pairing", room: "Courtroom 9" }],
+      });
+    });
+    let patches = 0;
+    page.on("request", (request) => {
+      if (request.method() === "PATCH" && request.url().includes("/api/pairings")) patches += 1;
+    });
+    await openPairingsRound(page, 1);
+    const row = page.locator("[data-pairing-row]").first();
+    await row.getByRole("button", { name: /^Edit courtroom for Round 1,/u }).click();
+    const input = row.getByRole("textbox", { name: /^Courtroom for Round 1,/u });
+    await input.fill(" courtroom  9 ");
+    await row.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(row.getByRole("alert")).toContainText("Courtroom 9 is already used by");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(patches).toBe(0);
+    await input.press("Escape");
+    await expect(row.getByText("Courtroom 1", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
 // Seeded rounds: 1 is fully assigned, 3 has no pairings, 4 has a Presiding
 // Judge but no Scoring Judge (its PNG shows TBD for Scoring).
 async function selectRound(page: Page, round: number) {
@@ -194,7 +307,8 @@ test("ADMIN assigns a vacant position in Pairings and the Judge Portal reflects 
   const judgeContext = await authenticatedContext(browser, state.users.judgeA.token);
   try {
     const adminPage = await adminContext.newPage();
-    await adminPage.setViewportSize({ width: 1280, height: 500 });
+    // A short viewport, so the compact Pairings page still scrolls well past the top.
+    await adminPage.setViewportSize({ width: 1280, height: 320 });
     await openPairingsRound(adminPage, 2);
     const presidingSlot = slot(adminPage, "Presiding", 2);
     const presiding = presidingSlot.getByRole("combobox", {
