@@ -142,6 +142,21 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 38,
         },
       },
+      {
+        // Alters TournamentIdentity only (two nullable columns and a
+        // replacement of its existing type/target CHECK); no new table.
+        name: "0003_add_judge_identity_retirement",
+        checksum:
+          "8c88df226ba468f5b9128e431436b2e0c3798ffaaeac2a4b336639864a01cde1",
+        introducedTables: [],
+        catalogAfter: {
+          tables: 24,
+          application_index_count: 54,
+          foreign_key_count: 31,
+          enum_count: 17,
+          check_count: 38,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 
@@ -161,7 +176,9 @@ export function assertPostgresqlMigrationRegistry(
     if (!/^[0-9a-f]{64}$/u.test(migration.checksum)) {
       fail("INVALID_REGISTRY", `checksum.${migration.name}`);
     }
-    if (migration.introducedTables.length === 0) {
+    // The foundation must create tables; later migrations may only alter
+    // existing ones (for example 0003, which adds columns and a CHECK).
+    if (index === 0 && migration.introducedTables.length === 0) {
       fail("INVALID_REGISTRY", `tables.${migration.name}`);
     }
     for (const table of migration.introducedTables) {

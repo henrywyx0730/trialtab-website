@@ -54,7 +54,7 @@ import {
   migrationOutcomeReason,
   runProcessGroup,
 } from "../scripts/postgresql/persistent-beta-migration";
-import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
+import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 as POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
 
 const OWNER = PB_TARGET.ownerRole;
 const RUNTIME = PB_TARGET.runtimeRole;
@@ -1167,7 +1167,9 @@ function runCli(args: string[], extraEnv: Record<string, string> = {}) {
 test("CLI fails closed without a TTY and without valid arguments, before any network call", () => {
   const noTty = runCli(["postflight", "--baseline", "/tmp/trialtab-pb-test-missing.json"]);
   assert.equal(noTty.status, 1);
-  assert.match(noTty.stderr, /^pb-migration: FAIL stage=BASELINE_INVALID reason=baseline\.unreadable writes=none\n$/u);
+  // Since 0003 is committed, this 0002-only runner refuses the checkout at its
+  // local migration check, before reading the baseline or any network call.
+  assert.match(noTty.stderr, /^pb-migration: FAIL stage=LOCAL_MIGRATION_MISMATCH reason=migration-directories writes=none\n$/u);
   const badArgs = runCli(["migrate"]);
   assert.match(badArgs.stderr, /^pb-migration: FAIL stage=CONFIG_INVALID reason=arguments writes=none\n$/u);
   const forbidden = runCli(["validate", "--baseline", "/tmp/x.json"], { PGPASSWORD: "secret" });
@@ -1747,7 +1749,7 @@ test("real Prisma CLI: without CHECKPOINT_DISABLE a detached checkpoint process 
 // M1: local file integrity
 // ---------------------------------------------------------------------------
 
-test("the integrity file list and migration entries are pinned, and the real repository passes", async () => {
+test("the integrity pins are unchanged, and the 0002-only runner refuses a checkout containing 0003", async () => {
   assert.deepEqual([...PB_INTEGRITY_FILES], LITERAL_INTEGRITY_FILES);
   assert.deepEqual([...PB_MIGRATION_ENTRIES], [
     "0001_complete_foundation/migration.sql",
@@ -1756,11 +1758,35 @@ test("the integrity file list and migration entries are pinned, and the real rep
   ]);
   const { readLocalMigrations, assertLocalMigrations } = await import("../scripts/postgresql/persistent-beta-migration");
   const real = await readLocalMigrations();
-  assert.doesNotThrow(() => assertLocalMigrations(real));
   assert.equal(real.prismaVersion, "7.8.0");
-  // The reviewed digests are what is on disk now, and nothing else passes.
+  // The reviewed digests stay pinned to the 0002 checkout. This runner applied
+  // 0002 to Persistent Beta once; later migrations go through the registry-
+  // driven deploy, so a checkout containing 0003 is refused, never re-pinned.
   assert.deepEqual({ ...PB_INTEGRITY_DIGESTS }, LITERAL_INTEGRITY_DIGESTS);
-  assert.deepEqual(real.fileDigests, LITERAL_INTEGRITY_DIGESTS);
+  assert.ok(real.directories.includes("0003_add_judge_identity_retirement"));
+  assert.throws(
+    () => assertLocalMigrations(real),
+    (error: unknown) =>
+      error instanceof Error &&
+      "stage" in error &&
+      (error as { stage: unknown }).stage === "LOCAL_MIGRATION_MISMATCH" &&
+      "reason" in error &&
+      (error as { reason: unknown }).reason === "migration-directories"
+  );
+  // The exact 0002 checkout still passes: only the directory set differs.
+  assert.doesNotThrow(() =>
+    assertLocalMigrations({
+      ...real,
+      directories: real.directories.filter((name) => name !== "0003_add_judge_identity_retirement"),
+      checksums: Object.fromEntries(
+        Object.entries(real.checksums).filter(([name]) => name !== "0003_add_judge_identity_retirement")
+      ),
+      migrationEntries: real.migrationEntries.filter(
+        (entry) => !entry.startsWith("0003_add_judge_identity_retirement/")
+      ),
+      fileDigests: { ...LITERAL_INTEGRITY_DIGESTS },
+    })
+  );
 });
 
 test("a checkout or edit while the prompts are open stops migrate before Prisma starts", async () => {

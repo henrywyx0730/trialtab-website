@@ -1,7 +1,8 @@
 \set ON_ERROR_STOP on
 
 -- Run only against a separately authorized, empty disposable database after
--- deploying 0001_complete_foundation. The transaction always rolls back.
+-- deploying every approved migration (0001 through 0003). The transaction
+-- always rolls back.
 BEGIN;
 
 CREATE FUNCTION pg_temp.expect_integrity_failure(label text, statement text)
@@ -159,6 +160,38 @@ SELECT pg_temp.expect_integrity_failure(
   $sql$INSERT INTO "TournamentIdentity" (
     id, "tournamentId", type, "judgeId", "createdAt", "updatedAt"
   ) VALUES ('identity_duplicate', 't_a', 'JUDGE', 'judge_a', now(), now())$sql$
+);
+
+-- Judge identity without a Judge requires retirement (0003)
+SELECT pg_temp.expect_integrity_failure(
+  'unretired Judge identity without a Judge',
+  $sql$INSERT INTO "TournamentIdentity" (
+    id, "tournamentId", type, "createdAt", "updatedAt"
+  ) VALUES ('identity_orphan', 't_a', 'JUDGE', now(), now())$sql$
+);
+
+INSERT INTO "TournamentIdentity" (
+  id, "tournamentId", type, "contactEmail", "retiredAt", "retiredJudgeName",
+  "createdAt", "updatedAt"
+) VALUES (
+  'identity_retired', 't_a', 'JUDGE', 'retired@example.test', now(), 'Deleted Judge',
+  now(), now()
+);
+
+-- retired identity claim (0003)
+SELECT pg_temp.expect_integrity_failure(
+  'retired identity claim',
+  $sql$UPDATE "TournamentIdentity"
+    SET "claimedByUserId" = 'u_judge', "claimedAt" = now()
+    WHERE id = 'identity_retired'$sql$
+);
+
+-- retirement of a Judge-targeted identity (0003)
+SELECT pg_temp.expect_integrity_failure(
+  'retirement while a Judge is attached',
+  $sql$UPDATE "TournamentIdentity"
+    SET "retiredAt" = now(), "retiredJudgeName" = 'Judge A'
+    WHERE id = 'identity_a'$sql$
 );
 
 INSERT INTO "ActivationCredential" (

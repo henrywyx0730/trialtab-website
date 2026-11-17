@@ -74,6 +74,7 @@ type ManagementErrorCode =
   | "JUDGE_CONFLICT"
   | "INVITATION_CONFLICT"
   | "ACCESS_CONFLICT"
+  | "JUDGE_NOT_DELETABLE"
   | "OPERATION_CONFLICT";
 
 class AdminJudgeManagementError extends Error {
@@ -84,6 +85,52 @@ class AdminJudgeManagementError extends Error {
 }
 
 const invitationLifetimeMs = 7 * 24 * 60 * 60 * 1000;
+
+// Recorded on any still-ACTIVE invitation credential when its Judge roster
+// entry is deleted. Already revoked or expired credentials keep their own
+// original reason and timestamps.
+export const JUDGE_DELETION_REVOCATION_REASON =
+  "Judge roster entry deleted by ADMIN";
+const unnamedRetiredJudge = "(unnamed Judge)";
+
+type JudgeDeletionFacts = Readonly<{
+  tournamentId: string;
+  identity: {
+    tournamentId: string;
+    type: "PARTICIPANT" | "JUDGE";
+    claimedByUserId: string | null;
+    claimedAt: Date | null;
+    consumedCredentials: number;
+  } | null;
+  assignments: number;
+  conflicts: number;
+  legacyAccounts: number;
+}>;
+
+// A Judge roster entry is deletable only when nothing depends on it: it was
+// never claimed (no account, membership, or grant can derive from it), it has
+// no JudgeAssignment (so no Ballot, score, or revision references it), no
+// JudgeConflict, no legacy UserAccount login, and no consumed invitation.
+// Pending, revoked, and expired invitations do not block deletion; their
+// credentials and delivery history are retained on the retired identity.
+function judgeIsDeletable(facts: JudgeDeletionFacts) {
+  const identity = facts.identity;
+  return (
+    facts.assignments === 0 &&
+    facts.conflicts === 0 &&
+    facts.legacyAccounts === 0 &&
+    (identity === null ||
+      (identity.tournamentId === facts.tournamentId &&
+        identity.type === "JUDGE" &&
+        identity.claimedByUserId === null &&
+        identity.claimedAt === null &&
+        identity.consumedCredentials === 0))
+  );
+}
+
+function retiredJudgeName(name: string) {
+  return name.trim().length > 0 ? name : unnamedRetiredJudge;
+}
 
 function reject(code: ManagementErrorCode): never {
   throw new AdminJudgeManagementError(code);
@@ -141,6 +188,7 @@ function errorResponse(error: unknown) {
       JUDGE_CONFLICT: 409,
       INVITATION_CONFLICT: 409,
       ACCESS_CONFLICT: 409,
+      JUDGE_NOT_DELETABLE: 409,
       OPERATION_CONFLICT: 409,
     };
     return jsonResponse({ error: error.code }, statuses[error.code]);
@@ -172,6 +220,49 @@ function isConcurrentWriteError(error: unknown) {
   return (
     ["P2002", "P2034", "SQLITE_BUSY", "SQLITE_BUSY_SNAPSHOT"].includes(code) ||
     isRetryableSerializableTransactionError(error)
+  );
+}
+
+// PostgreSQL SQLSTATEs for a delete refused because a row still references
+// the Judge or because the identity CHECK would be violated. ON DELETE
+// RESTRICT reports 23001 (restrict_violation), not 23503.
+const restrictedDeleteSqlStates = ["23001", "23503", "23514"];
+
+// A delete the database refuses because a row still references the Judge
+// (foreign key RESTRICT) or because the identity CHECK would be violated.
+function isRestrictedDeleteError(error: unknown) {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String(error.code)
+      : "";
+  if (
+    [
+      "P2003",
+      "P2004",
+      "SQLITE_CONSTRAINT_FOREIGNKEY",
+      "SQLITE_CONSTRAINT_CHECK",
+      ...restrictedDeleteSqlStates,
+    ].includes(code)
+  ) {
+    return true;
+  }
+  // Prisma has no error code for 23001 or 23514, so through the Neon adapter
+  // it rethrows the DriverAdapterError itself, with the SQLSTATE only in
+  // cause.originalCode. Any other SQLSTATE is not a deletion conflict.
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    (error as { name?: unknown }).name !== "DriverAdapterError"
+  ) {
+    return false;
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    restrictedDeleteSqlStates.includes(
+      String((cause as { originalCode?: unknown }).originalCode)
+    )
   );
 }
 
@@ -239,6 +330,7 @@ async function loadDirectory(
       name: true,
       email: true,
       preferences: true,
+      _count: { select: { conflicts: true } },
       tournamentIdentity: {
         select: {
           id: true,
@@ -247,6 +339,11 @@ async function loadDirectory(
           claimedByUserId: true,
           contactEmail: true,
           claimedAt: true,
+          _count: {
+            select: {
+              activationCredentials: { where: { status: "CONSUMED" } },
+            },
+          },
           claimedByUser: {
             select: {
               status: true,
@@ -306,6 +403,15 @@ async function loadDirectory(
     },
     orderBy: [{ name: "asc" }, { id: "asc" }],
   });
+  // Legacy UserAccount rows reference a Judge by plain id (no foreign key).
+  const legacyAccountJudgeIds = new Set(
+    (
+      await database.userAccount.findMany({
+        where: { judgeId: { in: judges.map(({ id }) => id) } },
+        select: { judgeId: true },
+      })
+    ).map(({ judgeId }) => judgeId)
+  );
 
   return judges.map((judge) => {
     const identity = judge.tournamentIdentity;
@@ -341,6 +447,21 @@ async function loadDirectory(
       availability: judgeAvailabilityToWire(
         parseJudgeAvailability(judge.preferences)
       ),
+      deletable: judgeIsDeletable({
+        tournamentId,
+        identity: identity
+          ? {
+              tournamentId: identity.tournamentId,
+              type: identity.type,
+              claimedByUserId: identity.claimedByUserId,
+              claimedAt: identity.claimedAt,
+              consumedCredentials: identity._count.activationCredentials,
+            }
+          : null,
+        assignments: judge.assignments.length,
+        conflicts: judge._count.conflicts,
+        legacyAccounts: legacyAccountJudgeIds.has(judge.id) ? 1 : 0,
+      }),
       assignments: judge.assignments.map((assignment) => ({
         id: assignment.id,
         pairingId: assignment.pairingId,
@@ -407,6 +528,9 @@ export function createAdminJudgeManagementHandlers(
               tournamentId,
               type: "JUDGE",
               contactEmail: { not: null },
+              // A deleted Judge's retired identity keeps its email for audit
+              // only; it must not block inviting that address again.
+              retiredAt: null,
             },
             select: { id: true, contactEmail: true },
           });
@@ -499,6 +623,165 @@ export function createAdminJudgeManagementHandlers(
       const action = requiredString(input.action, 64);
       const tournamentId = requiredString(input.tournamentId);
       const judgeId = requiredString(input.judgeId);
+
+      if (action === "DELETE_JUDGE") {
+        let retiredIdentityId: string | null;
+        try {
+          retiredIdentityId = await dependencies.database.$transaction(
+            async (tx) => {
+              await createAuthorizationPolicyService({
+                database: tx,
+              }).requireTournamentAdmin({
+                userId: actor.userId,
+                tournamentId,
+              });
+              const judge = await tx.judge.findUnique({
+                where: { id: judgeId },
+                select: {
+                  id: true,
+                  tournamentId: true,
+                  name: true,
+                  _count: { select: { assignments: true, conflicts: true } },
+                  tournamentIdentity: {
+                    select: {
+                      id: true,
+                      tournamentId: true,
+                      type: true,
+                      claimedByUserId: true,
+                      claimedAt: true,
+                      retiredAt: true,
+                      activationCredentials: {
+                        select: { id: true, status: true },
+                      },
+                    },
+                  },
+                },
+              });
+              if (!judge || judge.tournamentId !== tournamentId) {
+                reject("JUDGE_NOT_FOUND");
+              }
+              const identity = judge.tournamentIdentity;
+              const legacyAccounts = await tx.userAccount.count({
+                where: { judgeId: judge.id },
+              });
+              if (
+                !judgeIsDeletable({
+                  tournamentId,
+                  identity: identity
+                    ? {
+                        tournamentId: identity.tournamentId,
+                        type: identity.type,
+                        claimedByUserId: identity.claimedByUserId,
+                        claimedAt: identity.claimedAt,
+                        consumedCredentials:
+                          identity.activationCredentials.filter(
+                            ({ status }) => status === "CONSUMED"
+                          ).length,
+                      }
+                    : null,
+                  assignments: judge._count.assignments,
+                  conflicts: judge._count.conflicts,
+                  legacyAccounts,
+                }) ||
+                identity?.retiredAt
+              ) {
+                reject("JUDGE_NOT_DELETABLE");
+              }
+
+              if (identity) {
+                // Invalidate every outstanding invitation link. The
+                // credential rows, their delivery attempts, and provider
+                // events are kept; only ACTIVE rows change, exactly as an
+                // ADMIN revocation would change them.
+                const activeCredentialIds = identity.activationCredentials
+                  .filter(({ status }) => status === "ACTIVE")
+                  .map(({ id }) => id);
+                if (activeCredentialIds.length > 0) {
+                  const revoked = await tx.activationCredential.updateMany({
+                    where: {
+                      id: { in: activeCredentialIds },
+                      tournamentIdentityId: identity.id,
+                      status: "ACTIVE",
+                    },
+                    data: {
+                      status: "REVOKED",
+                      revokedAt: now,
+                      revocationReason: JUDGE_DELETION_REVOCATION_REASON,
+                      encryptedCiphertext: null,
+                      encryptionIv: null,
+                      authenticationTag: null,
+                    },
+                  });
+                  if (revoked.count !== activeCredentialIds.length) {
+                    reject("OPERATION_CONFLICT");
+                  }
+                }
+                // Retire the identity instead of deleting it. The database
+                // CHECK allows a JUDGE identity without a Judge only while it
+                // is unclaimed and retired, so it can never be claimed later.
+                const retired = await tx.tournamentIdentity.updateMany({
+                  where: {
+                    id: identity.id,
+                    tournamentId,
+                    type: "JUDGE",
+                    judgeId: judge.id,
+                    claimedByUserId: null,
+                    claimedAt: null,
+                    retiredAt: null,
+                  },
+                  data: {
+                    judgeId: null,
+                    retiredAt: now,
+                    retiredJudgeName: retiredJudgeName(judge.name),
+                  },
+                });
+                if (retired.count !== 1) reject("OPERATION_CONFLICT");
+              }
+
+              // Every relation into Judge is ON DELETE RESTRICT, so a
+              // concurrently created assignment, conflict, or identity makes
+              // this delete fail instead of removing anything else.
+              const deleted = await tx.judge.deleteMany({
+                where: { id: judge.id, tournamentId },
+              });
+              if (deleted.count !== 1) reject("OPERATION_CONFLICT");
+              return identity?.id ?? null;
+            },
+            { isolationLevel: Prisma.TransactionIsolationLevel.Serializable }
+          );
+        } catch (error) {
+          if (isConcurrentWriteError(error) || isRestrictedDeleteError(error)) {
+            reject("OPERATION_CONFLICT");
+          }
+          throw error;
+        }
+
+        if (retiredIdentityId) {
+          // A credential issued by a send that raced this deletion commits
+          // before the identity update above can proceed, so it may be
+          // invisible to the deletion's snapshot. Revoke anything still ACTIVE
+          // on the retired identity now. This is defense in depth: a retired
+          // identity already fails every credential, claim, and resend check,
+          // and the database CHECK forbids claiming it.
+          try {
+            await dependencies.database.activationCredential.updateMany({
+              where: { tournamentIdentityId: retiredIdentityId, status: "ACTIVE" },
+              data: {
+                status: "REVOKED",
+                revokedAt: now,
+                revocationReason: JUDGE_DELETION_REVOCATION_REASON,
+                encryptedCiphertext: null,
+                encryptionIv: null,
+                authenticationTag: null,
+              },
+            });
+          } catch {
+            // The deletion has committed; the retired identity stays
+            // unclaimable regardless, so report the deletion as completed.
+          }
+        }
+        return jsonResponse({ deleted: true }, 200);
+      }
 
       if (action === "RESTORE_ACCESS") {
         try {

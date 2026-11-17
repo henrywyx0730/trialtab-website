@@ -20,6 +20,7 @@ import {
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
 import {
+  deleteAdminJudge,
   inviteAdminJudge,
   loadAdminJudges,
   resendAdminJudgeInvitation,
@@ -33,6 +34,7 @@ import {
 import {
   filterJudgeRoster,
   judgeAccessMutationMessage,
+  judgeDeletionEmail,
   judgeRosterSummary,
   type JudgeAccessOperation,
   type JudgeRosterFilter,
@@ -43,7 +45,7 @@ type DirectoryState =
   | Readonly<{ kind: "IDLE" | "LOADING" | "UNAVAILABLE" }>
   | Readonly<{ kind: "READY"; judges: readonly AdminJudge[] }>;
 type Confirmation = Readonly<{
-  kind: "REVOKE_ACCESS" | "RESTORE_ACCESS" | "REVOKE_INVITATION";
+  kind: "REVOKE_ACCESS" | "RESTORE_ACCESS" | "REVOKE_INVITATION" | "DELETE_JUDGE";
   judge: AdminJudge;
 }>;
 type InvitationState = Readonly<{
@@ -380,11 +382,32 @@ export default function JudgesPage() {
         ? await revokeAdminJudgeAccess(input)
         : kind === "RESTORE_ACCESS"
           ? await restoreAdminJudgeAccess(input)
-          : await revokeAdminJudgeInvitation({ ...input, reason: revocationReason });
+          : kind === "DELETE_JUDGE"
+            ? await deleteAdminJudge(input)
+            : await revokeAdminJudgeInvitation({ ...input, reason: revocationReason });
     setBusyJudgeId("");
     confirmationTrigger.current = null;
     setConfirmation(null);
     setRevocationReason("");
+    if (kind === "DELETE_JUDGE") {
+      if (result.kind !== "SUCCESS") {
+        await handleFailure(result, kind, target);
+        focusLater(document.getElementById(judgeRowId(judge.id)));
+        return;
+      }
+      // The row is gone; report at page level and move focus to the roster.
+      setNotice({
+        kind: "SUCCESS",
+        target: "page",
+        text: `${judge.name} was deleted from the Judge roster. Invitation and email delivery history was kept.`,
+      });
+      await loadDirectory(selectedTournament.id);
+      focusLater(
+        document.getElementById("judge-roster-title") ??
+          document.getElementById("judges-page-title")
+      );
+      return;
+    }
     if (result.kind !== "SUCCESS") {
       await handleFailure(result, kind, target);
     } else {
@@ -427,7 +450,11 @@ export default function JudgesPage() {
                 ← Back to Dashboard
               </Link>
               <p className="mt-2 text-sm font-medium text-neutral-600">Tournament staff</p>
-              <h1 className="mt-2 text-4xl font-semibold tracking-tight sm:text-5xl">
+              <h1
+                id="judges-page-title"
+                tabIndex={-1}
+                className="mt-2 text-4xl font-semibold tracking-tight sm:text-5xl focus:outline-none"
+              >
                 Judges
               </h1>
               <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
@@ -528,7 +555,11 @@ export default function JudgesPage() {
             <section className="mt-8" aria-labelledby="judge-roster-title">
               <div className="flex flex-col gap-4 border-b border-black pb-4 lg:flex-row lg:items-end lg:justify-between">
                 <div>
-                  <h2 id="judge-roster-title" className="text-2xl font-semibold">
+                  <h2
+                    id="judge-roster-title"
+                    tabIndex={-1}
+                    className="text-2xl font-semibold focus:outline-none"
+                  >
                     Judge roster
                   </h2>
                   <p className="mt-1 text-sm text-neutral-600">
@@ -593,6 +624,8 @@ export default function JudgesPage() {
                       openConfirmation({ kind: "REVOKE_ACCESS", judge }, trigger),
                     onRestoreAccess: (judge, trigger) =>
                       openConfirmation({ kind: "RESTORE_ACCESS", judge }, trigger),
+                    onDeleteJudge: (judge, trigger) =>
+                      openConfirmation({ kind: "DELETE_JUDGE", judge }, trigger),
                   }}
                 />
               )}
@@ -626,15 +659,43 @@ export default function JudgesPage() {
                     ? "Revoke Judge access?"
                     : confirmation.kind === "RESTORE_ACCESS"
                       ? "Restore Judge access?"
-                      : "Revoke invitation?"}
+                      : confirmation.kind === "DELETE_JUDGE"
+                        ? "Delete Judge?"
+                        : "Revoke invitation?"}
                 </h2>
-                <p className="mt-3 text-sm leading-6 text-neutral-700">
-                  {confirmation.kind === "REVOKE_ACCESS"
-                    ? `${confirmation.judge.name} will immediately lose tournament access. Existing round assignments stay visible in Pairings for separate review. Historical Ballots, scores, comments, and revisions will remain unchanged.`
-                    : confirmation.kind === "RESTORE_ACCESS"
-                      ? `${confirmation.judge.name} will regain Judge access to this tournament. Existing assignments will not be changed or reactivated automatically.`
-                      : `${confirmation.judge.name} will no longer be able to use the current invitation.`}
-                </p>
+                {confirmation.kind === "DELETE_JUDGE" ? (
+                  <>
+                    <dl className="mt-4 space-y-2 border-y border-neutral-300 py-3 text-sm">
+                      <div className="grid grid-cols-[8.5rem_minmax(0,1fr)] gap-2">
+                        <dt className="text-neutral-600">Judge</dt>
+                        <dd className="break-words font-semibold" data-testid="delete-judge-name">
+                          {confirmation.judge.name}
+                        </dd>
+                      </div>
+                      <div className="grid grid-cols-[8.5rem_minmax(0,1fr)] gap-2">
+                        <dt className="text-neutral-600">Invitation email</dt>
+                        <dd className="break-all font-semibold" data-testid="delete-judge-email">
+                          {judgeDeletionEmail(confirmation.judge) ?? "No email on file"}
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className="mt-3 text-sm leading-6 text-neutral-700">
+                      This permanently removes this entry from the Judge roster
+                      and cannot be undone. Any outstanding invitation link stops
+                      working immediately. Invitation and email delivery history
+                      is kept for audit. No account, assignment, Ballot, or score
+                      is affected.
+                    </p>
+                  </>
+                ) : (
+                  <p className="mt-3 text-sm leading-6 text-neutral-700">
+                    {confirmation.kind === "REVOKE_ACCESS"
+                      ? `${confirmation.judge.name} will immediately lose tournament access. Existing round assignments stay visible in Pairings for separate review. Historical Ballots, scores, comments, and revisions will remain unchanged.`
+                      : confirmation.kind === "RESTORE_ACCESS"
+                        ? `${confirmation.judge.name} will regain Judge access to this tournament. Existing assignments will not be changed or reactivated automatically.`
+                        : `${confirmation.judge.name} will no longer be able to use the current invitation.`}
+                  </p>
+                )}
                 {confirmation.kind === "REVOKE_INVITATION" ? (
                   <label className="mt-5 block text-sm font-medium">
                     Reason
@@ -676,7 +737,9 @@ export default function JudgesPage() {
                       ? "Working..."
                       : confirmation.kind === "RESTORE_ACCESS"
                         ? "Restore access"
-                        : "Confirm revocation"}
+                        : confirmation.kind === "DELETE_JUDGE"
+                          ? "Delete Judge"
+                          : "Confirm revocation"}
                   </button>
                 </div>
               </div>

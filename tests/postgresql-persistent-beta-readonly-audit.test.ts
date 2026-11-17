@@ -13,7 +13,7 @@ import {
   ACL_RECOVERY_EXPECTED_CATALOG,
   ACL_RECOVERY_MIGRATIONS,
 } from "../scripts/postgresql/runtime-acl-recovery";
-import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
+import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 as POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
 
 const AUDIT = readFileSync("scripts/postgresql/persistent-beta-readonly-audit.sql", "utf8");
 const RUNBOOK = readFileSync("docs/testing/postgresql-persistent-beta-0002-readiness.md", "utf8");

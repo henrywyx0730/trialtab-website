@@ -420,6 +420,8 @@ test("ADMIN directory minimizes exact-tournament Judge identity and assignment d
       invitationStatus: "CLAIMED",
       accessStatus: "ACTIVE",
       availability: { kind: "UNRESTRICTED" },
+      // Claimed and assigned: never offered for deletion.
+      deletable: false,
       assignments: [
         {
           id: "assignment-active",

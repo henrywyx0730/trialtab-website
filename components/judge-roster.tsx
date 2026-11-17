@@ -37,6 +37,7 @@ export type JudgeRosterHandlers = Readonly<{
   onRevokeInvitation: (judge: AdminJudge, trigger: HTMLButtonElement) => void;
   onRevokeAccess: (judge: AdminJudge, trigger: HTMLButtonElement) => void;
   onRestoreAccess: (judge: AdminJudge, trigger: HTMLButtonElement) => void;
+  onDeleteJudge: (judge: AdminJudge, trigger: HTMLButtonElement) => void;
 }>;
 
 function JudgeContact({ judge }: Readonly<{ judge: AdminJudge }>) {
@@ -212,6 +213,19 @@ export default function JudgeRoster({
                     className={primaryAction}
                   >
                     Restore access
+                  </button>
+                ) : null}
+                {actions.canDelete ? (
+                  <button
+                    type="button"
+                    onClick={(event) =>
+                      handlers.onDeleteJudge(judge, event.currentTarget)
+                    }
+                    disabled={busy}
+                    className={dangerAction}
+                  >
+                    Delete Judge
+                    <span className="sr-only"> {judge.name}</span>
                   </button>
                 ) : null}
               </div>

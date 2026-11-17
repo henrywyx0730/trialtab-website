@@ -255,6 +255,12 @@ model TournamentIdentity {
   claimedAt       DateTime?
   createdAt       DateTime               @default(now())
   updatedAt       DateTime               @updatedAt
+  // Set only when an ADMIN deletes the never-claimed Judge roster entry this
+  // identity was created for. The identity, its credentials, and delivery
+  // history are retained for audit; judgeId becomes NULL and a database CHECK
+  // keeps a retired identity unclaimable.
+  retiredAt        DateTime?
+  retiredJudgeName String?
 
   // A future identity-domain service validates that the target belongs to tournamentId.
   tournament    Tournament  @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)

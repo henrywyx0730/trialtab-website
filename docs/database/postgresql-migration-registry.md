@@ -6,6 +6,11 @@
 | --- | --- | --- | --- | --- |
 | 1 | `0001_complete_foundation` | `75c25d40a7e62a640a894cb3af78caa00c6c55333d9289c5afe28cf901ed9fef` | 23 foundation tables | 23 / 51 / 30 / 17 / 38 |
 | 2 | `0002_add_tournament_role_grants` | `144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e` | `TournamentRoleGrant` | 24 / 54 / 31 / 17 / 38 |
+| 3 | `0003_add_judge_identity_retirement` | `8c88df226ba468f5b9128e431436b2e0c3798ffaaeac2a4b336639864a01cde1` | none (alters `TournamentIdentity`) | 24 / 54 / 31 / 17 / 38 |
+
+`0003` adds the nullable `TournamentIdentity.retiredAt` and `retiredJudgeName` columns and replaces `TournamentIdentity_type_target_check` so that an unclaimed JUDGE identity may lose its Judge target only while retired. It supports ADMIN Judge deletion with audit retention (see `docs/deployment/judge-deletion-0003-release.md`). The catalog totals are unchanged because the CHECK is replaced, not added. Only `0001` must introduce tables; later migrations may alter existing ones.
+
+**Single-purpose tools after 0003 (explicit decision):** the Persistent Beta 0002 runner, the runtime ACL recovery, the 0001 → 0002 acceptance harness and the read-only Persistent Beta audit all stay pinned to 0002. `PB_INTEGRITY_DIGESTS` was deliberately **not** re-pinned, so the 0002 runner refuses any checkout that contains `0003` (`LOCAL_MIGRATION_MISMATCH reason=migration-directories`, before any network call). These tools use the frozen `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002` map. The live runtime contract `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` adds `DELETE` on `Judge`. Apply `0003` only through `npm run db:migrate:postgresql`.
 
 ## Fail-closed guarantees
 

@@ -27,7 +27,12 @@ export const POSTGRESQL_RUNTIME_ROLE_AUTHORIZATION_VARIABLES = [
   "TRIALTAB_RUNTIME_ROLE_CONFIRMATION",
 ] as const;
 
-export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
+// The reviewed runtime-role table privileges as of PostgreSQL migration 0002.
+// The single-purpose 0002 operator tools (the Persistent Beta 0002 runner and
+// the runtime ACL recovery) and the Persistent Beta read-only audit stay pinned
+// to this frozen map, so widening the live contract never silently changes
+// what those tools grant or accept.
+export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 = Object.freeze({
   ActivationCredential: ["SELECT", "INSERT", "UPDATE"],
   AdminBootstrapGrant: ["SELECT", "INSERT", "UPDATE"],
   AuthenticationChallenge: ["SELECT", "INSERT", "UPDATE"],
@@ -52,6 +57,15 @@ export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
   User: ["SELECT", "INSERT"],
   UserAccount: ["SELECT"],
   UserEmail: ["SELECT", "INSERT"],
+} satisfies Readonly<Record<string, readonly TablePrivilege[]>>);
+
+// The live runtime-role contract. Since 0003 the runtime role may DELETE a
+// Judge row: ADMIN Judge deletion removes only a never-claimed roster entry
+// with no assignments or conflicts, and every child relation is ON DELETE
+// RESTRICT, so the database still refuses deleting any referenced Judge.
+export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
+  ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
+  Judge: ["SELECT", "INSERT", "DELETE"],
 } satisfies Readonly<Record<string, readonly TablePrivilege[]>>);
 
 export const POSTGRESQL_RUNTIME_ROLE_PRIVILEGE_QUERY = `
@@ -370,7 +384,10 @@ function hasExpectedPrivileges(
 }
 
 export function assertPostgresqlRuntimeRolePrivileges(
-  snapshot: PostgresqlRuntimeRolePrivilegeSnapshot
+  snapshot: PostgresqlRuntimeRolePrivilegeSnapshot,
+  tablePrivileges: Readonly<
+    Record<string, readonly TablePrivilege[]>
+  > = POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES
 ) {
   const role = snapshot.role;
   if (
@@ -392,9 +409,7 @@ export function assertPostgresqlRuntimeRolePrivileges(
     reject(VERIFICATION_ERROR);
   }
 
-  const expectedTables = Object.keys(
-    POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES
-  );
+  const expectedTables = Object.keys(tablePrivileges);
   const actualTables = snapshot.tablePrivileges.map(({ table_name }) => table_name);
   if (
     new Set(actualTables).size !== actualTables.length ||
@@ -420,9 +435,9 @@ export function assertPostgresqlRuntimeRolePrivileges(
       }
       continue;
     }
-    const expected = POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES[
-      row.table_name as keyof typeof POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES
-    ];
+    const expected = Object.hasOwn(tablePrivileges, row.table_name)
+      ? tablePrivileges[row.table_name]
+      : undefined;
     if (!expected || !hasExpectedPrivileges(row, expected)) {
       reject(VERIFICATION_ERROR);
     }

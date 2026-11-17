@@ -36,7 +36,7 @@ import {
   type PostgresqlDatabaseIdentityRow,
 } from "../../lib/database/postgresql-database-identity";
 import {
-  POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES,
+  POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 as POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES,
   type PostgresqlRuntimeRoleAttributeRow,
 } from "../../tests/support/postgresql-runtime-role-target";
 

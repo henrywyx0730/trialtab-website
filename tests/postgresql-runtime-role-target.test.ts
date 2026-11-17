@@ -4,6 +4,7 @@ import test from "node:test";
 import { createPostgresqlDatabaseIdentityComment } from "../lib/database/postgresql-database-identity";
 import {
   POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES,
+  POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
   PostgresqlRuntimeRoleTargetError,
   assertPostgresqlRuntimeRolePrivileges,
   isPostgresqlRuntimeRoleRunEnabled,
@@ -208,7 +209,14 @@ test("runtime-role identity verification requires the exact canonical Beta marke
 });
 
 test("runtime-role table privileges match current application operations", () => {
+  // Since 0003, Judge deletion removes only an unreferenced, never-claimed
+  // roster entry; the 0002 map stays frozen for the 0002-only tools.
   assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES, {
+    ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
+    Judge: ["SELECT", "INSERT", "DELETE"],
+  });
+  assert.ok(Object.isFrozen(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002));
+  assert.deepEqual(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002, {
     ActivationCredential: ["SELECT", "INSERT", "UPDATE"],
     AdminBootstrapGrant: ["SELECT", "INSERT", "UPDATE"],
     AuthenticationChallenge: ["SELECT", "INSERT", "UPDATE"],

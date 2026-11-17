@@ -40,6 +40,9 @@ export type AdminJudge = Readonly<{
   // Tournament-scoped round/position availability. Absent means the server
   // sent no restriction (unrestricted); the server remains the authority.
   availability?: JudgeAvailability;
+  // Server-computed: never claimed, no assignments, conflicts, legacy login,
+  // or consumed invitation. The server re-checks before deleting.
+  deletable?: boolean;
   assignments: readonly AdminJudgeAssignment[];
 }>;
 
@@ -282,7 +285,8 @@ function parseJudge(value: unknown): AdminJudge | null {
     !["PENDING", "ACTIVE", "REVOKED", "DISABLED", "CONFLICT"].includes(
       String(value.accessStatus)
     ) ||
-    !Array.isArray(value.assignments)
+    !Array.isArray(value.assignments) ||
+    (value.deletable !== undefined && typeof value.deletable !== "boolean")
   ) {
     return null;
   }
@@ -301,6 +305,8 @@ function parseJudge(value: unknown): AdminJudge | null {
     ...(value.availability === undefined
       ? {}
       : { availability: judgeAvailabilityFromWire(value.availability) }),
+    // Fail closed: only an explicit server `true` offers deletion.
+    deletable: value.deletable === true,
     assignments: assignments as AdminJudgeAssignment[],
   };
 }
@@ -448,6 +454,17 @@ export function restoreAdminJudgeAccess(
   return mutateJudge(
     "PATCH",
     { action: "RESTORE_ACCESS", ...input },
+    fetchImplementation
+  );
+}
+
+export function deleteAdminJudge(
+  input: Readonly<{ tournamentId: string; judgeId: string }>,
+  fetchImplementation: BrowserFetch = fetch
+) {
+  return mutateJudge(
+    "PATCH",
+    { action: "DELETE_JUDGE", ...input },
     fetchImplementation
   );
 }

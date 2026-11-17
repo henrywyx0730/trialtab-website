@@ -122,7 +122,18 @@ export function judgeAccessActions(judge: AdminJudge) {
       ["PENDING", "ACCEPTED", "DELIVERED"].includes(judge.invitationStatus),
     canRevokeAccess: judge.accessStatus === "ACTIVE",
     canRestoreAccess: judge.accessStatus === "REVOKED",
+    // Claimed, assigned, or otherwise referenced Judges are never deletable.
+    canDelete:
+      judge.deletable === true &&
+      judge.identityStatus !== "CLAIMED" &&
+      judge.assignments.length === 0,
   };
+}
+
+// The address shown when confirming deletion: the invitation email the
+// identity was created for, else the unverified legacy contact email.
+export function judgeDeletionEmail(judge: AdminJudge) {
+  return judge.identityContactEmail ?? judge.legacyContactEmail ?? null;
 }
 
 export type JudgeInvitationErrors = Readonly<{ name?: string; email?: string }>;
@@ -160,7 +171,8 @@ export type JudgeAccessOperation =
   | "RESEND_INVITATION"
   | "REVOKE_INVITATION"
   | "REVOKE_ACCESS"
-  | "RESTORE_ACCESS";
+  | "RESTORE_ACCESS"
+  | "DELETE_JUDGE";
 
 export function judgeAccessMutationMessage(
   result: Exclude<AdminJudgeMutationResult, { kind: "SUCCESS" }>,
@@ -172,6 +184,9 @@ export function judgeAccessMutationMessage(
         ? "That email is already associated with a Judge in this tournament."
         : "The Judge directory changed before this action completed. The latest information is shown.";
     }
+    if (result.error === "JUDGE_NOT_DELETABLE") {
+      return "This Judge can no longer be deleted because their account, assignments, or invitation changed. Nothing was deleted. The latest information is shown.";
+    }
     if (result.error === "INVITATION_CONFLICT") {
       return "This invitation changed before the action completed. The latest invitation status is shown.";
     }
@@ -179,6 +194,9 @@ export function judgeAccessMutationMessage(
       return operation === "REVOKE_ACCESS"
         ? "Judge access changed before revocation completed. Access was not changed by this request."
         : "Judge access changed before restoration completed. Access was not changed by this request.";
+    }
+    if (result.error === "OPERATION_CONFLICT" && operation === "DELETE_JUDGE") {
+      return "Another Judge-directory change completed first. Nothing was deleted. The latest information is shown.";
     }
     if (result.error === "OPERATION_CONFLICT") {
       return "Another Judge-directory change completed first. The latest information is shown; try this action again if it is still needed.";
@@ -189,7 +207,9 @@ export function judgeAccessMutationMessage(
     return "TrialTab could not complete this Judge operation. Try again.";
   }
   if (result.kind === "NOT_FOUND") {
-    return "This Judge is no longer available. The latest directory has been reloaded.";
+    return operation === "DELETE_JUDGE"
+      ? "This Judge is no longer in the roster. The latest directory has been reloaded."
+      : "This Judge is no longer available. The latest directory has been reloaded.";
   }
   return "Your tournament access changed. Return to the dashboard and refresh.";
 }

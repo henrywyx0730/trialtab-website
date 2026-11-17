@@ -54,7 +54,7 @@ import {
   type AclRecoveryState,
   type AclRepairProfile,
 } from "../scripts/postgresql/runtime-acl-recovery";
-import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
+import { POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 as POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES } from "./support/postgresql-runtime-role-target";
 
 const RUNTIME = ACL_RECOVERY_TARGET.runtimeRole;
 const OWNER = ACL_RECOVERY_TARGET.ownerRole;

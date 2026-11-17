@@ -5,6 +5,7 @@ import test from "node:test";
 import {
   adminJudgeNeedsAttention,
   assignAdminJudge,
+  deleteAdminJudge,
   describeAdminJudgeAssignment,
   inviteAdminJudge,
   loadAdminJudges,
@@ -84,9 +85,10 @@ const authenticated = {
 
 test("Judge directory client accepts only the minimized authoritative projection", async () => {
   const fetcher = queuedFetch(json([judge]));
+  // A missing deletion flag fails closed to "not deletable".
   assert.deepEqual(
     await loadAdminJudges("tournament/a", fetcher.implementation),
-    { kind: "SUCCESS", judges: [judge] }
+    { kind: "SUCCESS", judges: [{ ...judge, deletable: false }] }
   );
   assert.equal(fetcher.calls[0].input, "/api/judges?tournamentId=tournament%2Fa");
   assert.equal(fetcher.calls[0].init?.cache, "no-store");
@@ -96,6 +98,7 @@ test("Judge directory client accepts only the minimized authoritative projection
     [{ ...judge, accessStatus: "SUPERADMIN" }],
     [{ ...judge, assignments: [{ ...judge.assignments[0], position: "CHAIR" }] }],
     [{ ...judge, verifiedAccountEmail: 42 }],
+    [{ ...judge, deletable: "yes" }],
     { judges: [judge] },
   ]) {
     assert.deepEqual(
@@ -284,6 +287,11 @@ test("Judge invitation and revocation mutations use fresh Session CSRF context",
         { tournamentId: "tournament-a", judgeId: "judge-a" },
         fetcher
       ),
+    (fetcher: typeof fetch) =>
+      deleteAdminJudge(
+        { tournamentId: "tournament-a", judgeId: "judge-a" },
+        fetcher
+      ),
   ]) {
     const fetcher = queuedFetch(json(authenticated), json({ revoked: true }));
     assert.equal((await operation(fetcher.implementation)).kind, "SUCCESS");
@@ -451,4 +459,65 @@ test("revoked-Judge contingency preserves history and prevents duplicate countin
   assert.match(runbook, /does not provide the relational JudgeAssignment ownership/);
   assert.match(runbook, /cannot automatically identify every duplicate replacement/);
   assert.match(runbook, /Never combine reactivation and a replacement paper Ballot/);
+});
+
+test("Judge directory client carries the server deletion flag and Delete Judge sends one exact action", async () => {
+  const pending = {
+    ...judge,
+    id: "cmwgydttu000108l2zp2k865t",
+    name: "Henry",
+    verifiedAccountEmail: null,
+    identityStatus: "PENDING",
+    invitationStatus: "REVOKED",
+    accessStatus: "PENDING",
+    assignments: [],
+    deletable: true,
+  } as const;
+  const loaded = await loadAdminJudges(
+    "tournament-a",
+    queuedFetch(json([pending, { ...judge, deletable: false }])).implementation
+  );
+  assert.equal(loaded.kind, "SUCCESS");
+  assert.deepEqual(
+    loaded.kind === "SUCCESS" ? loaded.judges.map(({ deletable }) => deletable) : [],
+    [true, false]
+  );
+
+  const fetcher = queuedFetch(json(authenticated), json({ deleted: true }));
+  assert.deepEqual(
+    await deleteAdminJudge(
+      { tournamentId: "tournament-a", judgeId: pending.id },
+      fetcher.implementation
+    ),
+    { kind: "SUCCESS" }
+  );
+  assert.equal(fetcher.calls[1].input, "/api/judges");
+  assert.equal(fetcher.calls[1].init?.method, "PATCH");
+  assert.deepEqual(JSON.parse(String(fetcher.calls[1].init?.body)), {
+    action: "DELETE_JUDGE",
+    tournamentId: "tournament-a",
+    judgeId: pending.id,
+  });
+
+  const refused = queuedFetch(
+    json(authenticated),
+    json({ error: "JUDGE_NOT_DELETABLE" }, 409)
+  );
+  assert.deepEqual(
+    await deleteAdminJudge(
+      { tournamentId: "tournament-a", judgeId: "judge-a" },
+      refused.implementation
+    ),
+    { kind: "INVALID", error: "JUDGE_NOT_DELETABLE" }
+  );
+});
+
+test("Judges page confirms deletion with the Judge name and invitation email", () => {
+  const page = readFileSync("app/judges/page.tsx", "utf8");
+  assert.match(page, /"Delete Judge\?"/);
+  assert.match(page, /data-testid="delete-judge-name"/);
+  assert.match(page, /data-testid="delete-judge-email"/);
+  assert.match(page, /judgeDeletionEmail\(confirmation\.judge\)/);
+  assert.match(page, /deleteAdminJudge\(input\)/);
+  assert.match(page, /cannot be undone/);
 });

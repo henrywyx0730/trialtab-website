@@ -21,6 +21,7 @@ import {
   judgeAccessActions,
   judgeAccessMutationMessage,
   judgeAssignmentSummary,
+  judgeDeletionEmail,
   judgeRosterSummary,
   judgeStatusLabel,
   judgeStatusTone,
@@ -120,6 +121,7 @@ const noopHandlers = {
   onRevokeInvitation: () => {},
   onRevokeAccess: () => {},
   onRestoreAccess: () => {},
+  onDeleteJudge: () => {},
 };
 
 test("Judge status labels and tones reflect only backend-reported states", () => {
@@ -166,6 +168,7 @@ test("access actions are offered only for supported lifecycle transitions", () =
     canRevokeInvitation: false,
     canRevokeAccess: true,
     canRestoreAccess: false,
+    canDelete: false,
   });
   assert.equal(judgeAccessActions(pendingNotSent).canSendInvitation, true);
   assert.equal(judgeAccessActions(pendingNotSent).canResendInvitation, false);
@@ -403,4 +406,94 @@ test("Pairing assignment panel offers only eligible Judges and shows current ass
   assert.doesNotMatch(markup, /<option value="judge-delivered">/);
   assert.doesNotMatch(markup, /<option value="judge-revoked">/);
   assert.doesNotMatch(markup, /<option value="judge-presiding">/);
+});
+
+test("Delete Judge is offered only for server-confirmed, unclaimed, unassigned Judges", () => {
+  const erroneous = judge({
+    id: "cmwgydttu000108l2zp2k865t",
+    name: "Henry",
+    identityContactEmail: "henry-typo@example.test",
+    identityStatus: "PENDING",
+    invitationStatus: "REVOKED",
+    accessStatus: "PENDING",
+    deletable: true,
+  });
+  const correct = judge({
+    id: "cmwgyesjo000208l2q5yxrc5l",
+    name: "Henry Wu",
+    verifiedAccountEmail: "henry@example.test",
+    identityContactEmail: "henry@example.test",
+    deletable: false,
+  });
+  assert.equal(judgeAccessActions(erroneous).canDelete, true);
+  assert.equal(judgeAccessActions(correct).canDelete, false);
+  // The client never widens what the server allows, even on inconsistent data.
+  assert.equal(judgeAccessActions({ ...erroneous, deletable: undefined }).canDelete, false);
+  assert.equal(
+    judgeAccessActions({ ...correct, deletable: true }).canDelete,
+    false,
+    "a claimed Judge is never deletable"
+  );
+  assert.equal(
+    judgeAccessActions({
+      ...erroneous,
+      assignments: [assignment({ id: "a-1", pairingId: "pairing-r1" })],
+    }).canDelete,
+    false,
+    "an assigned Judge is never deletable"
+  );
+
+  const markup = renderToStaticMarkup(
+    createElement(JudgeRoster, {
+      judges: [erroneous, correct],
+      tournamentId: "tournament-1",
+      busyJudgeId: "",
+      notice: null,
+      handlers: noopHandlers,
+    })
+  );
+  const rows = markup.split("<li>").slice(1);
+  const henryRow = rows.find((row) => row.includes(">Henry</h3>"));
+  const henryWuRow = rows.find((row) => row.includes(">Henry Wu</h3>"));
+  assert.ok(henryRow && henryWuRow);
+  assert.match(henryRow, /<button type="button"[^>]*>Delete Judge<span class="sr-only"> Henry<\/span><\/button>/);
+  assert.doesNotMatch(henryWuRow, /Delete Judge/);
+
+  const busy = renderToStaticMarkup(
+    createElement(JudgeRoster, {
+      judges: [erroneous],
+      tournamentId: "tournament-1",
+      busyJudgeId: erroneous.id,
+      notice: null,
+      handlers: noopHandlers,
+    })
+  );
+  assert.match(busy, /<button type="button" disabled=""[^>]*>Delete Judge/);
+});
+
+test("Delete Judge confirmation uses the invitation email and explicit conflict copy", () => {
+  assert.equal(
+    judgeDeletionEmail(
+      judge({ id: "j1", name: "A", identityContactEmail: "invite@example.test", legacyContactEmail: "legacy@example.test" })
+    ),
+    "invite@example.test"
+  );
+  assert.equal(
+    judgeDeletionEmail(judge({ id: "j2", name: "B", legacyContactEmail: "legacy@example.test" })),
+    "legacy@example.test"
+  );
+  assert.equal(judgeDeletionEmail(judge({ id: "j3", name: "C" })), null);
+
+  assert.match(
+    judgeAccessMutationMessage({ kind: "INVALID", error: "JUDGE_NOT_DELETABLE" }, "DELETE_JUDGE"),
+    /can no longer be deleted.*Nothing was deleted/
+  );
+  assert.match(
+    judgeAccessMutationMessage({ kind: "INVALID", error: "OPERATION_CONFLICT" }, "DELETE_JUDGE"),
+    /Nothing was deleted/
+  );
+  assert.match(
+    judgeAccessMutationMessage({ kind: "NOT_FOUND" }, "DELETE_JUDGE"),
+    /no longer in the roster/
+  );
 });

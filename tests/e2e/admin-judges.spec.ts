@@ -416,3 +416,142 @@ test("operations navigation signs out directly without an Account detour", async
     await context.close();
   }
 });
+
+for (const viewport of [
+  { name: "desktop", width: 1440, height: 1000 },
+  { name: "mobile", width: 390, height: 844 },
+] as const) {
+  test(`Delete Judge confirms the name and invitation email and removes only eligible entries on ${viewport.name}`, async ({
+    browser,
+  }) => {
+    const context = await authenticatedContext(browser, state.users.admin.token);
+    try {
+      const page = await context.newPage();
+      await page.setViewportSize(viewport);
+      await page.goto(`/judges?tournamentId=${encodeURIComponent(state.tournament.id)}`);
+      // Warm the Session/CSRF route used by every mutation (see the invitation test).
+      await page.evaluate(() =>
+        fetch("/api/auth/me", { cache: "no-store", credentials: "same-origin" })
+      );
+      await page.reload();
+      await expect(page.getByRole("heading", { name: "Judge roster" })).toBeVisible();
+
+      const row = (name: string) =>
+        page
+          .getByRole("heading", { name, level: 3, exact: true })
+          .locator("xpath=ancestor::article");
+      // Eligibility is the real server's: claimed and assigned Judges are protected.
+      for (const protectedJudge of [state.users.judgeA.name, state.users.judgeB.name]) {
+        await expect(
+          row(protectedJudge).getByRole("button", { name: /Delete Judge/ })
+        ).toHaveCount(0);
+      }
+      await expect(
+        row("Legacy Judge").getByRole("button", { name: "Delete Judge Legacy Judge" })
+      ).toBeVisible();
+      const deleteButton = row("Pending Judge").getByRole("button", {
+        name: "Delete Judge Pending Judge",
+      });
+      await expect(deleteButton).toBeVisible();
+
+      // Only the DELETE_JUDGE mutation is stubbed, so fixture data shared with
+      // other specs is never removed; the server path is covered by the unit
+      // and disposable-PostgreSQL deletion tests.
+      const deleteBodies: unknown[] = [];
+      let deleteOutcome: "CONFLICT" | "SUCCESS" = "CONFLICT";
+      let deleted = false;
+      await page.route(
+        (url) => url.pathname === "/api/judges",
+        async (route) => {
+          const method = route.request().method();
+          if (method === "PATCH") {
+            const body = route.request().postDataJSON() as { action?: string };
+            if (body.action !== "DELETE_JUDGE") return route.continue();
+            deleteBodies.push(body);
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            if (deleteOutcome === "CONFLICT") {
+              return route.fulfill({
+                status: 409,
+                contentType: "application/json",
+                body: JSON.stringify({ error: "JUDGE_NOT_DELETABLE" }),
+              });
+            }
+            deleted = true;
+            return route.fulfill({
+              status: 200,
+              contentType: "application/json",
+              body: JSON.stringify({ deleted: true }),
+            });
+          }
+          if (method === "GET" && deleted) {
+            const response = await route.fetch();
+            const judges = (await response.json()) as Array<{ name: string }>;
+            return route.fulfill({
+              response,
+              body: JSON.stringify(judges.filter(({ name }) => name !== "Pending Judge")),
+            });
+          }
+          return route.continue();
+        }
+      );
+
+      // Escape cancels, returns focus, and sends nothing.
+      await deleteButton.click();
+      const dialog = page.getByRole("dialog", { name: "Delete Judge?" });
+      await expect(dialog).toBeVisible();
+      await expect(dialog.getByTestId("delete-judge-name")).toHaveText("Pending Judge");
+      await expect(dialog.getByTestId("delete-judge-email")).toHaveText(
+        "pending-judge@example.test"
+      );
+      await expect(dialog.getByText(/cannot be undone/)).toBeVisible();
+      await expect(dialog.getByText(/delivery history\s+is kept/)).toBeVisible();
+      await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)
+      ).toBe(false);
+      await page.screenshot({
+        path: `/tmp/trialtab-admin-judges-delete-${viewport.name}.png`,
+        fullPage: true,
+      });
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+      await expect(deleteButton).toBeFocused();
+      expect(deleteBodies).toEqual([]);
+
+      // A server refusal keeps the Judge and says that nothing was deleted.
+      await deleteButton.click();
+      await dialog.getByRole("button", { name: "Delete Judge" }).click();
+      await expect(row("Pending Judge")).toContainText("Nothing was deleted");
+      await expect(dialog).toBeHidden();
+
+      // A confirmed deletion sends one exact request and removes only that row.
+      deleteOutcome = "SUCCESS";
+      await deleteButton.click();
+      await dialog.getByRole("button", { name: "Delete Judge" }).dblclick();
+      await expect(
+        page.getByText(
+          "Pending Judge was deleted from the Judge roster. Invitation and email delivery history was kept.",
+          { exact: true }
+        )
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Pending Judge", level: 3 })
+      ).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Judge roster" })).toBeFocused();
+      await expect(
+        page.getByRole("heading", { name: "Legacy Judge", level: 3 })
+      ).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: state.users.judgeA.name, level: 3 })
+      ).toBeVisible();
+      const expectedBody = {
+        action: "DELETE_JUDGE",
+        tournamentId: state.tournament.id,
+        judgeId: expect.any(String),
+      };
+      expect(deleteBodies).toEqual([expectedBody, expectedBody]);
+    } finally {
+      await context.close();
+    }
+  });
+}
