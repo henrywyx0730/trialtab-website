@@ -15,13 +15,17 @@ function listTypeScriptReactFiles(directory: string): string[] {
 
 test("public metadata uses the TrialTab product identity", () => {
   const layout = read("app/layout.tsx");
+  const seo = read("lib/seo/site-metadata.ts");
 
-  assert.match(layout, /title:\s*"TrialTab"/);
-  assert.match(layout, /applicationName:\s*"TrialTab"/);
-  assert.match(layout, /Mock Trial Tournament Management & Tabulation/);
-  assert.match(layout, /openGraph:/);
-  assert.match(layout, /twitter:/);
-  assert.doesNotMatch(layout, /NUMT Tabulator|for NUMT tournament operations/);
+  assert.match(layout, /rootMetadata\(PUBLIC_TRIALTAB_APPLICATION_MODE\.mode\)/);
+  assert.match(seo, /TRIALTAB_NAME = "TrialTab"/);
+  assert.match(seo, /applicationName:\s*TRIALTAB_NAME/);
+  assert.match(seo, /TrialTab \| Mock Trial Tournament Management/);
+  assert.match(seo, /openGraph:/);
+  assert.match(seo, /twitter:/);
+  for (const source of [layout, seo]) {
+    assert.doesNotMatch(source, /NUMT Tabulator|for NUMT tournament operations/);
+  }
 });
 
 test("primary public and authenticated shells share TrialTab branding", () => {

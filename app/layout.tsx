@@ -4,26 +4,18 @@ import { GeistSans } from "geist/font/sans";
 import { TrialTabInterfaceProvider } from "@/components/trialtab-interface-context";
 import {
   assertBuildMatchesRuntimeMode,
+  PUBLIC_TRIALTAB_APPLICATION_MODE,
   resolveApplicationModeConfiguration,
 } from "@/lib/application-mode";
+import {
+  isIndexableMode,
+  rootMetadata,
+  serializeStructuredData,
+  structuredData,
+} from "@/lib/seo/site-metadata";
 import "./globals.css";
 
-export const metadata: Metadata = {
-  title: "TrialTab",
-  description: "Mock Trial Tournament Management & Tabulation",
-  applicationName: "TrialTab",
-  openGraph: {
-    title: "TrialTab",
-    description: "Mock Trial Tournament Management & Tabulation",
-    siteName: "TrialTab",
-    type: "website",
-  },
-  twitter: {
-    card: "summary",
-    title: "TrialTab",
-    description: "Mock Trial Tournament Management & Tabulation",
-  },
-};
+export const metadata: Metadata = rootMetadata(PUBLIC_TRIALTAB_APPLICATION_MODE.mode);
 
 export default function RootLayout({
   children,
@@ -39,6 +31,14 @@ export default function RootLayout({
       className={`${GeistSans.variable} ${GeistMono.variable} h-full antialiased`}
     >
       <body className="min-h-full flex flex-col">
+        {isIndexableMode(PUBLIC_TRIALTAB_APPLICATION_MODE.mode) ? (
+          <script
+            type="application/ld+json"
+            dangerouslySetInnerHTML={{
+              __html: serializeStructuredData(structuredData()),
+            }}
+          />
+        ) : null}
         {/* Modern TrialTab is the only interface; no presentation cookie is read. */}
         <TrialTabInterfaceProvider>
           {children}
