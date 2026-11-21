@@ -26,7 +26,7 @@ test("Official Roster save persists an ADMIN roster change", async ({ browser })
   try {
     const page = await context.newPage();
     await page.goto("/rosters");
-    await expect(page.getByRole("heading", { name: "Official Roster" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Official Roster", exact: true })).toBeVisible();
 
     // The page auto-loads the first tournament's pairings; let that settle so
     // a late response cannot replace the selected tournament's pairing list.

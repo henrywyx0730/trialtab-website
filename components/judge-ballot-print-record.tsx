@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import { createPortal, flushSync } from "react-dom";
 
 import {
-  feedbackTeamLabel,
+  feedbackHeaderLines,
   NO_WRITTEN_COMMENTS,
   PARTICIPANT_NOT_RECORDED,
   type JudgeFeedbackDocument,
@@ -109,21 +109,19 @@ export function JudgeFeedbackDocumentView(props: JudgeBallotFeedbackRecordProps)
       </article>
     );
   }
+  const header = feedbackHeaderLines(doc);
   return (
     <article
       data-ballot-print-record=""
       data-feedback-record={doc.side}
       className="ballot-print-record"
     >
-      <header>
-        <p className="ballot-print-brand">TrialTab · Judge Feedback</p>
-        <h1>{doc.tournamentName}</h1>
-        <p className="feedback-print-subtitle">{doc.roundLabel} — Judge Feedback</p>
-        <dl>
-          <div><dt>Team</dt><dd data-feedback-team="">{feedbackTeamLabel(doc.team)}</dd></div>
-          <div><dt>Side</dt><dd data-feedback-side="">{doc.sideLabel}</dd></div>
-          <div><dt>Judge</dt><dd>{doc.judgeName ?? "—"}</dd></div>
-        </dl>
+      <header className="feedback-print-header">
+        <p className="ballot-print-brand">Judge Feedback</p>
+        <h1>{header.title}</h1>
+        <p className="feedback-print-subtitle" data-feedback-subtitle="">{header.subtitle}</p>
+        <p className="feedback-print-judge" data-feedback-judge="">{header.judge}</p>
+        <p className="feedback-print-detail" data-feedback-side="">{header.detail}</p>
         {doc.final ? null : (
           <p className="ballot-print-warning" data-feedback-draft="">
             This Ballot has not been submitted. Its feedback is not final.

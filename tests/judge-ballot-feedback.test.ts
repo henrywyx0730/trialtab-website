@@ -232,7 +232,7 @@ test("C. every permitted comment is preserved exactly, including long, multiline
       "P:closing:none",
     ]
   );
-  // General Comments are excluded unless explicitly approved.
+  // General Comments appear only when included for the recipient.
   const withoutGeneral = buildJudgeFeedbackDocument(sourceFrom(), { recipient: "P", includeGeneralComments: false });
   assert.equal(withoutGeneral.generalComments, null);
   const rendered = render(withoutGeneral).text;
@@ -253,10 +253,16 @@ test("D. each recipient report contains only that team's feedback", () => {
     assert.ok(prosecution.text.includes(own), `Prosecution report missing ${own}`);
     assert.ok(!defense.text.includes(own), `Defense report leaked ${own}`);
   }
-  assert.match(prosecution.text, /Team 101 · Lincoln Academy/);
+  // Header: "Round 1 · π · Team 101", "Judge: …", "Plaintiff · Lincoln Academy".
+  assert.match(prosecution.text, /Round 1 · π · Team 101/);
+  assert.match(prosecution.text, /Judge: Judge Example/);
+  assert.match(prosecution.text, /Plaintiff · Lincoln Academy/);
   assert.ok(!prosecution.text.includes("Riverside High"));
-  assert.match(defense.text, /Team 202 · Riverside High/);
+  assert.match(defense.text, /Round 1 · Δ · Team 202/);
+  assert.match(defense.text, /Defendant · Riverside High/);
   assert.ok(!defense.text.includes("Lincoln Academy"));
+  // Civil case: no criminal side labels (the fixture participant "Dana Defense" aside).
+  assert.doesNotMatch((prosecution.text + defense.text).replaceAll("Dana Defense", ""), /Prosecution|Defense\b/);
   assert.match(prosecution.markup, /data-feedback-record="P"/);
   assert.match(defense.markup, /data-feedback-record="D"/);
   // The Defense team's cross-examination of Prosecution witness 1 belongs to
@@ -264,10 +270,10 @@ test("D. each recipient report contains only that team's feedback", () => {
   const defenseDocument = buildJudgeFeedbackDocument(source, { recipient: "D", includeGeneralComments: false });
   assert.deepEqual(
     defenseDocument.entries.find((entry) => entry.key === "D:cross_exam:1"),
-    { key: "D:cross_exam:1", group: "Prosecution Witness 1", label: "Crossing Attorney", participantName: null, comment: "D cross: SECRET-DEFENSE-CROSS" }
+    { key: "D:cross_exam:1", group: "π Plaintiff Witness 1", label: "Crossing Attorney", participantName: null, comment: "D cross: SECRET-DEFENSE-CROSS" }
   );
   // File name proposal names only the recipient team.
-  assert.equal(defenseDocument.title, "NUMT 2026 Fall - Round 1 - Team 202 - Judge Feedback");
+  assert.equal(defenseDocument.title, "NUMT 2026 Fall - Round 1 - D - Team 202 - Judge Feedback");
 });
 
 test("E. historical Ballots without Round Roster assignments export without guessing names or mutating data", () => {

@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
+import { readZip } from "../feedback-archive-test-utils";
 import { compactText, extractPdfPages } from "./support/pdf-text";
 import type { BrowserTestState } from "./support/seed";
 
@@ -155,6 +156,18 @@ function expectLacksCompact(compact: string, forbidden: string) {
   expect(compact.includes(compactText(forbidden)), `PDF text leaked: ${forbidden.slice(0, 60)}`).toBe(false);
 }
 
+// A participant is shown as a selector on an open Ballot and as text on a
+// locked one; either way this reads the participant currently shown.
+async function shownParticipant(page: Page, key: string) {
+  return page
+    .locator(`[data-participant-for="${key}"]`)
+    .evaluate((node) =>
+      node instanceof HTMLSelectElement
+        ? (node.selectedOptions[0]?.textContent ?? "")
+        : (node.textContent ?? "")
+    );
+}
+
 test.describe.configure({ mode: "serial" });
 
 // judge-ballot-smoke removes Judge A's Round 4 assignment. Re-create it through
@@ -217,9 +230,9 @@ test("Judge Ballot shows roster participants beside the matching score fields", 
   const { context, page } = await judgePage(browser);
   try {
     await openRound(page, 1);
-    await expect(page.locator('[data-participant-for="P:opening:none"]')).toHaveText("Browser Test Student");
+    await expect.poll(() => shownParticipant(page, "P:opening:none")).toBe("Browser Test Student");
     await expect(page.locator('[data-participant-for="P:opening:none"]')).toHaveAttribute("data-participant-state", "assigned");
-    await expect(page.locator('[data-participant-for="D:opening:none"]')).toHaveText("Unassigned participant");
+    await expect.poll(() => shownParticipant(page, "D:opening:none")).toBe("Unassigned participant");
     // Only Prosecution roles can show the Prosecution team's member.
     const assignedKeys = await page
       .locator('[data-participant-state="assigned"]')
@@ -397,8 +410,8 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
       await page.locator(`textarea[data-score-comment-key="${key}"]`).fill(comment);
     }
     await page.locator('textarea[data-score-comment-key="P:closing:none"]').fill("");
-    const prosecutionLabel = `Browser Test Student — Team ${state.teams.prosecution.teamNumber} · Prosecution`;
-    const defenseLabel = `Defense Witness Member — Team ${state.teams.defense.teamNumber} · Defense`;
+    const prosecutionLabel = `Browser Test Student — Team ${state.teams.prosecution.teamNumber} · π Plaintiff`;
+    const defenseLabel = `Defense Witness Member — Team ${state.teams.defense.teamNumber} · Δ Defendant`;
     await page.getByLabel("attorney rank 1 student name").selectOption({ label: prosecutionLabel });
     await page.getByLabel("attorney rank 2 student name").selectOption({ label: defenseLabel });
     await page.getByLabel("witness rank 1 student name").selectOption({ label: defenseLabel });
@@ -414,7 +427,9 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
       await expect(page.locator(`input[data-score-key="${key}"]`), key).toHaveValue(value);
     }
     await expect(page.getByRole("heading", { name: "Individual Awards" })).toBeVisible();
-    await expect(page.getByLabel("attorney rank 2 side")).toHaveValue("D");
+    // One picker per rank; the nomination's side follows the chosen student.
+    await expect(page.getByLabel("attorney rank 2 side")).toHaveCount(0);
+    await expect(page.getByLabel("attorney rank 2 student name")).toHaveValue("D:Defense Witness Member");
     await expect(page.locator('[data-score-sheet="P"]')).toContainText("Total");
 
     const saved = await savedBallot(page, state.additionalPairing.id);
@@ -435,9 +450,12 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
     expect(unselected.compact).not.toContain(compactText("Strong roadmap."));
     expectNoConfidentialText(unselected.text);
 
-    // Prosecution report: only Prosecution comments; General Comments excluded by default.
+    // Prosecution report: only Prosecution comments; General Comments are
+    // included by default and excluded here.
     await page.emulateMedia({ media: "screen" });
     await page.getByLabel("Feedback for").selectOption("P");
+    await expect(page.getByLabel("Include General Comments")).toBeChecked();
+    await page.getByLabel("Include General Comments").uncheck();
     await expect(printButton).toBeEnabled();
     await page.emulateMedia({ media: "print" });
     await expect(record).toHaveAttribute("data-feedback-record", "P");
@@ -460,7 +478,7 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
     expectNoConfidentialText(prosecution.text, longLines);
     await testInfo.attach("feedback-prosecution-print-view", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
 
-    // Defense report with General Comments explicitly approved.
+    // Defense report with General Comments included again.
     await page.emulateMedia({ media: "screen" });
     await page.getByLabel("Feedback for").selectOption("D");
     await page.getByLabel("Include General Comments").check();
@@ -512,7 +530,8 @@ test("submitted Ballots print team feedback without scores and stay locked", asy
     await expect(record).not.toContainText("82");
     await expect(record).not.toContainText("80");
     const roundOnePdf = await feedbackPdf(page, testInfo, "feedback-round-1-submitted");
-    expectContainsCompact(roundOnePdf.compact, "Round 1 — Judge Feedback");
+    expectContainsCompact(roundOnePdf.compact, `Round 1 · π · Team ${state.teams.prosecution.teamNumber}`);
+    expectContainsCompact(roundOnePdf.compact, "Judge: Presiding Judge");
     expectNoConfidentialText(roundOnePdf.text);
     expect(JSON.stringify((await savedBallot(page, state.pairing.id)).ballot)).toBe(JSON.stringify(roundOne.ballot));
 
@@ -568,6 +587,9 @@ test("ADMIN Ballot Review prints recipient-specific feedback from a comments-onl
     await expect(panel.getByRole("button", { name: "Print Feedback / Save PDF" })).toBeDisabled();
     await expect(panel.locator("[data-feedback-general-preview]")).toHaveText(generalFeedback);
     await panel.getByLabel("Feedback for").selectOption("D");
+    // Included by default; the ADMIN excludes them for this team.
+    await expect(panel.getByLabel("Include General Comments")).toBeChecked();
+    await panel.getByLabel("Include General Comments").uncheck();
     await page.emulateMedia({ media: "print" });
     const record = page.locator("[data-ballot-print-record]");
     await expect(record).toHaveAttribute("data-feedback-record", "D");
@@ -606,6 +628,136 @@ test("ADMIN Ballot Review prints recipient-specific feedback from a comments-onl
     await expect(card.locator("[data-feedback-panel] [role=alert]")).toBeVisible();
     await expectDirectPrintBlocked(page, testInfo, "admin-direct-print-feedback-error");
     await page.unroute("**/api/ballots/feedback*");
+  } finally {
+    await context.close();
+  }
+});
+
+test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific PDFs", async ({ browser }, testInfo) => {
+  const { context, page } = await adminPage(browser);
+  try {
+    await page.goto(`/ballot-review?tournamentId=${encodeURIComponent(state.tournament.id)}`);
+    const exporter = page.locator("[data-round-feedback-export]");
+    await expect(exporter.getByRole("heading", { name: "Export Round Feedback" })).toBeVisible({ timeout: 15000 });
+    await exporter.getByLabel("Round").selectOption("4");
+    await exporter.getByRole("button", { name: "Review Round" }).click();
+    // Round 4: Judge A's submitted Ballot → one PDF per recipient team.
+    await expect(exporter.locator("[data-round-feedback-summary]")).toHaveText("Round 4: 1 submitted Ballot → 2 feedback PDFs");
+    const review = exporter.locator("[data-general-review]");
+    await expect(review).toHaveCount(1);
+    await expect(review).toContainText("GENERAL-BOTH-TEAMS");
+    // General Comments are included for both teams by default; exclude the π team.
+    await expect(review.getByLabel(`Include for Δ Defendant · Team ${state.teams.defense.teamNumber}`)).toBeChecked();
+    await review.getByLabel(`Include for π Plaintiff · Team ${state.teams.prosecution.teamNumber}`).uncheck();
+    await testInfo.attach("round-feedback-review", { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });
+
+    const downloadEvent = page.waitForEvent("download");
+    await exporter.getByRole("button", { name: "Download ZIP" }).click();
+    const download = await downloadEvent;
+    const zipPath = testInfo.outputPath(download.suggestedFilename());
+    await download.saveAs(zipPath);
+    expect(download.suggestedFilename()).toBe("TrialTab-E2E-Invitational-Round-4-Feedback.zip");
+    await expect(exporter.getByRole("status")).toContainText("2 feedback PDFs");
+
+    const archive = readFileSync(zipPath);
+    const { entries, archiveComment } = readZip(archive);
+    expect(archiveComment).toBe(0);
+    const p = state.teams.prosecution.teamNumber;
+    const d = state.teams.defense.teamNumber;
+    expect(entries.map((entry) => entry.name).sort()).toEqual(
+      [
+        `Round-4/Team-${d}/Round-4-D-Team-${d}-Presiding-Judge.pdf`,
+        `Round-4/Team-${p}/Round-4-P-Team-${p}-Presiding-Judge.pdf`,
+      ].sort()
+    );
+    expect(archive.includes(Buffer.from("Defense Witness Member"))).toBe(false);
+    for (const entry of entries) {
+      await testInfo.attach(entry.name.replaceAll("/", "__"), { body: entry.data, contentType: "application/pdf" });
+      const pages = extractPdfPages(entry.data);
+      const text = pages.join("\n");
+      const compact = compactText(text);
+      const isPi = entry.name.includes("-P-Team-");
+      expectContainsCompact(compact, `Round 4 ${isPi ? "π" : "Δ"} Team ${isPi ? p : d}`);
+      expectContainsCompact(compact, "Judge: Presiding Judge");
+      expectContainsCompact(compact, isPi ? "Plaintiff" : "Defendant");
+      if (isPi) {
+        expect(pages.length, "long feedback flows across pages").toBeGreaterThan(1);
+        // Every line is present, in order; a page break inserts a running
+        // header and "(continued)" label between lines.
+        let cursor = 0;
+        for (const line of longFeedback.split("\n")) {
+          const at = compact.indexOf(compactText(line), cursor);
+          expect(at, `missing or out of order: ${line.slice(0, 30)}`).toBeGreaterThanOrEqual(0);
+          cursor = at;
+        }
+        expectContainsCompact(compact, "Directing Attorney (continued)");
+        expectContainsCompact(compact, chineseFeedback);
+        expectLacksCompact(compact, "DEFENSE-ONLY");
+        expectLacksCompact(compact, "GENERAL-BOTH-TEAMS");
+        expectNoConfidentialText(text, longLines);
+      } else {
+        expectContainsCompact(compact, "DEFENSE-ONLY opening feedback.");
+        expectContainsCompact(compact, "DEFENSE-ONLY cross of the prosecution witness.");
+        expectContainsCompact(compact, generalFeedback);
+        expectLacksCompact(compact, "Strong roadmap.");
+        expectNoConfidentialText(text);
+      }
+      expectLacksCompact(compact, "Defense Witness Member");
+      expectLacksCompact(compact, "Browser Test Student");
+    }
+
+    // A round without submitted Ballots offers nothing to download. Other
+    // specs may submit Ballots in any seeded round, so the review response is
+    // stubbed here; the server's empty-round 409 is covered by unit tests.
+    await page.route("**/api/feedback/round?*", (route) =>
+      route.fulfill({
+        status: 200,
+        json: {
+          roundLabel: "Round 2",
+          archiveName: "TrialTab-E2E-Invitational-Round-2-Feedback.zip",
+          eligibleBallots: 0,
+          documentCount: 0,
+          files: [],
+          skipped: [{ pairingLabel: "π Team 1 v. Δ Team 2", judgeName: "Draft Judge", reason: "Draft — not submitted" }],
+          generalComments: [],
+        },
+      })
+    );
+    await exporter.getByLabel("Round").selectOption("2");
+    await exporter.getByRole("button", { name: "Review Round" }).click();
+    await expect(exporter.getByText("No submitted Ballots in this round yet. Nothing to export.")).toBeVisible();
+    await expect(exporter.locator("[data-round-feedback-skipped]")).toContainText("Draft Judge — Draft — not submitted");
+    await expect(exporter.getByRole("button", { name: "Download ZIP" })).toHaveCount(0);
+    await page.unroute("**/api/feedback/round?*");
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judges cannot invoke the round feedback export", async ({ browser }) => {
+  const { context, page } = await judgePage(browser);
+  try {
+    await page.goto("/judge");
+    const result = await page.evaluate(async (tournamentId) => {
+      const preview = await fetch(`/api/feedback/round?tournamentId=${encodeURIComponent(tournamentId)}&round=1`, { cache: "no-store" });
+      const me = await fetch("/api/auth/me", { cache: "no-store" });
+      const { csrfToken } = (await me.json()) as { csrfToken?: string };
+      const archive = await fetch("/api/feedback/round", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-numt-csrf": csrfToken ?? "" },
+        body: JSON.stringify({ tournamentId, roundNumber: 1 }),
+      });
+      return {
+        preview: preview.status,
+        previewBody: await preview.text(),
+        archive: archive.status,
+        archiveType: archive.headers.get("content-type"),
+      };
+    }, state.tournament.id);
+    expect([403, 404]).toContain(result.preview);
+    expect(result.previewBody).not.toMatch(/comment|Judge|Team/i);
+    expect([403, 404]).toContain(result.archive);
+    expect(result.archiveType).not.toBe("application/zip");
   } finally {
     await context.close();
   }

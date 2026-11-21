@@ -1,3 +1,4 @@
+import { caseSideLabel } from "@/lib/case-sides";
 import {
   buildScoreFields,
   type JudgeRoleAssignment,
@@ -52,11 +53,13 @@ export type JudgeFeedbackDocument = Readonly<{
   roundLabel: string;
   team: TeamSummary;
   side: FeedbackSide;
-  sideLabel: "Prosecution" | "Defense";
+  // "π" / "Δ" and the spelled-out case side ("Plaintiff" / "Defendant").
+  sideSymbol: "π" | "Δ";
+  sideName: string;
   judgeName: string | null;
   final: boolean;
   entries: readonly JudgeFeedbackEntry[];
-  // null when General Comments were not explicitly approved for this export.
+  // null when General Comments were excluded (or empty) for this export.
   generalComments: string | null;
   title: string;
 }>;
@@ -64,10 +67,8 @@ export type JudgeFeedbackDocument = Readonly<{
 export const PARTICIPANT_NOT_RECORDED = "Participant not recorded";
 export const NO_WRITTEN_COMMENTS = "No written comments.";
 
-const sideLabels = { P: "Prosecution", D: "Defense" } as const;
-
 export function feedbackSideLabel(side: FeedbackSide) {
-  return sideLabels[side];
+  return caseSideLabel(side).full;
 }
 
 export function feedbackTeamLabel(team: TeamSummary) {
@@ -93,6 +94,23 @@ export function feedbackCommentsFromScoreFields(
   }));
 }
 
+// Header text shared by the printed (browser) and generated (batch) PDFs, so
+// both say exactly the same thing:
+//   NUMT 2026 Fall
+//   Round 1 · π · Team 9
+//   Judge: Henry Wu
+//   Plaintiff · Lincoln Academy
+export function feedbackHeaderLines(
+  doc: Pick<JudgeFeedbackDocument, "tournamentName" | "roundLabel" | "sideSymbol" | "sideName" | "team" | "judgeName">
+) {
+  return {
+    title: doc.tournamentName,
+    subtitle: `${doc.roundLabel} · ${doc.sideSymbol} · Team ${doc.team.teamNumber}`,
+    judge: `Judge: ${doc.judgeName ?? "Not recorded"}`,
+    detail: doc.team.name ? `${doc.sideName} · ${doc.team.name}` : doc.sideName,
+  };
+}
+
 function commentKey(side: FeedbackSide, category: string, slot: number | null) {
   return `${side}:${category}:${slot ?? "none"}`;
 }
@@ -101,8 +119,8 @@ function entryGroup(field: ScoreField, recipient: FeedbackSide) {
   if (field.slot === null) return null;
   const opposing: FeedbackSide = recipient === "P" ? "D" : "P";
   return field.category === "cross_exam"
-    ? `${sideLabels[opposing]} Witness ${field.slot}`
-    : `${sideLabels[recipient]} Witness ${field.slot}`;
+    ? `${caseSideLabel(opposing).full} Witness ${field.slot}`
+    : `${caseSideLabel(recipient).full} Witness ${field.slot}`;
 }
 
 const ownWitnessOrder = ["direct_exam", "witness_direct", "witness_cross"];
@@ -133,8 +151,9 @@ function filenameSafe(text: string) {
 
 // Builds the feedback document for ONE recipient team. Only the recipient's
 // category comments are included; the opposing team's comments never enter
-// the document. General Comments can discuss both teams, so they are included
-// only when the exporting user explicitly approved them for this recipient.
+// the document. General Comments can discuss both teams; export controls
+// include them for both teams by default and the exporting user can exclude
+// them per recipient.
 // Comment text is preserved exactly as saved (no trimming, rewriting, or
 // truncation). Participant names come only from the Round Roster; a missing
 // assignment is shown as a neutral placeholder, never guessed.
@@ -170,13 +189,14 @@ export function buildJudgeFeedbackDocument(
     roundLabel,
     team,
     side: recipient,
-    sideLabel: sideLabels[recipient],
+    sideSymbol: caseSideLabel(recipient).symbol,
+    sideName: caseSideLabel(recipient).name,
     judgeName: source.judgeName?.trim() ? source.judgeName : null,
     final: source.lifecycleStatus === "SUBMITTED",
     entries,
     generalComments,
     title: filenameSafe(
-      `${source.tournamentName} - ${roundLabel} - Team ${team.teamNumber} - Judge Feedback`
+      `${source.tournamentName} - ${roundLabel} - ${caseSideLabel(recipient).ascii} - Team ${team.teamNumber} - Judge Feedback`
     ),
   };
 }

@@ -239,8 +239,9 @@ async function openOnlyBallot(page: Page, expectedTeams: readonly string[]) {
 // Sets every score so the side totals are exactly the requested values.
 async function fillTotals(page: Page, prosecution: number, defense: number) {
   for (const [side, total] of [
-    ["Prosecution", prosecution],
-    ["Defense", defense],
+    // Judge Portal accessible names spell out the civil case sides.
+    ["Plaintiff", prosecution],
+    ["Defendant", defense],
   ] as const) {
     const inputs = page.locator(`input[type="number"][aria-label^="${side} "]`);
     await expect(inputs).toHaveCount(10);

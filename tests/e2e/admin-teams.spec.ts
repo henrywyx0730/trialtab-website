@@ -181,7 +181,7 @@ test("ADMINs manage a team's participants and import them from a workbook", asyn
     await roster.getByLabel("Side preference").selectOption("D");
     await roster.getByRole("button", { name: "Save", exact: true }).click();
     await expect(roster.getByText("Manual Student Renamed", { exact: true })).toBeVisible();
-    await expect(roster.getByText("Role: Witness · Side: Defense")).toBeVisible();
+    await expect(roster.getByText("Role: Witness · Side: Δ Defendant")).toBeVisible();
 
     // A second participant with the same name is refused.
     await roster.getByRole("button", { name: "Add participant" }).click();

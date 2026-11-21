@@ -46,6 +46,8 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
   },
   "dev/reset-simulation": { DELETE: ["PUBLIC"] },
   "export/ballots": { GET: ["ADMIN"] },
+  // Batch round feedback: review summary (GET) and score-free ZIP (POST).
+  "feedback/round": { GET: ["ADMIN"], POST: ["ADMIN"] },
   "export/standings": { GET: ["ADMIN"] },
   "health/live": { GET: ["HEALTH_ONLY"] },
   "health/ready": { GET: ["HEALTH_ONLY"] },
@@ -66,7 +68,7 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
     DELETE: ["ADMIN"],
   },
   "reconciliation/snapshot": { POST: ["ADMIN"] },
-  rosters: { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN", "PARTICIPANT"] },
+  rosters: { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN", "PARTICIPANT"], PATCH: ["ADMIN", "JUDGE"] },
   standings: { GET: ["ADMIN"] },
   "team-members": {
     GET: ["ADMIN", "PARTICIPANT"],

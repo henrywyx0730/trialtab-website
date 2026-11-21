@@ -7,10 +7,11 @@ import {
   type FeedbackSide,
 } from "@/lib/ballots/judge-ballot-feedback";
 import type { TeamSummary } from "@/lib/ballots/judge-ballot-portal";
+import { caseSideLabel } from "@/lib/case-sides";
 
 // Controls for the participant-facing Judge feedback PDF. The recipient team
 // must be chosen explicitly (there is no default team), and General Comments,
-// which can discuss both teams, are excluded unless explicitly approved.
+// which can discuss both teams, are included by default and can be excluded.
 export default function JudgeFeedbackExportControls(props: Readonly<{
   prosecutionTeam: TeamSummary;
   defenseTeam: TeamSummary;
@@ -44,8 +45,8 @@ export default function JudgeFeedbackExportControls(props: Readonly<{
             className="mt-1 min-h-11 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
           >
             <option value="">Choose recipient team</option>
-            <option value="P">Prosecution · {feedbackTeamLabel(props.prosecutionTeam)}</option>
-            <option value="D">Defense · {feedbackTeamLabel(props.defenseTeam)}</option>
+            <option value="P">{caseSideLabel("P").full} · {feedbackTeamLabel(props.prosecutionTeam)}</option>
+            <option value="D">{caseSideLabel("D").full} · {feedbackTeamLabel(props.defenseTeam)}</option>
           </select>
         </label>
         <button
@@ -61,7 +62,7 @@ export default function JudgeFeedbackExportControls(props: Readonly<{
         <input
           id={generalId}
           type="checkbox"
-          checked={props.includeGeneralComments}
+          checked={props.includeGeneralComments && props.hasGeneralComments}
           disabled={!props.hasGeneralComments}
           onChange={(event) => props.onIncludeGeneralCommentsChange(event.target.checked)}
           aria-describedby={helpId}
@@ -71,7 +72,7 @@ export default function JudgeFeedbackExportControls(props: Readonly<{
           <span className="font-medium">Include General Comments</span>
           <span id={helpId} className="block text-xs text-neutral-600">
             {props.hasGeneralComments
-              ? "General Comments may discuss both teams. Review them before including them for this team."
+              ? "General Comments may discuss both teams. Uncheck to exclude them for this team."
               : "This Ballot has no General Comments."}
           </span>
         </span>

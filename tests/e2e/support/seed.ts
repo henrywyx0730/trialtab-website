@@ -71,6 +71,18 @@ export type BrowserTestState = Readonly<{
     tournament: Readonly<{ id: string; name: string }>;
     judges: ReadonlyArray<Readonly<{ id: string; name: string; token: string }>>;
   }>;
+  participants: Readonly<{
+    tournament: Readonly<{ id: string; name: string }>;
+    pairing: Readonly<{ id: string }>;
+    unrelatedPairing: Readonly<{ id: string }>;
+    teams: Readonly<{
+      prosecution: Readonly<{ id: string; teamNumber: string }>;
+      defense: Readonly<{ id: string; teamNumber: string }>;
+    }>;
+    presidingJudge: Readonly<{ name: string; token: string }>;
+    scoringJudge: Readonly<{ name: string; token: string }>;
+    adminToken: string;
+  }>;
   availability: Readonly<{
     tournament: Readonly<{ id: string; name: string }>;
     restrictedJudgeName: string;
@@ -138,6 +150,7 @@ export function createBrowserTestFixtureIds(
       id("tournament-bootstrap"),
       id("tournament-simulation"),
       id("tournament-availability"),
+      id("tournament-participants"),
     ],
     teams: [
       id("team-101"),
@@ -148,6 +161,8 @@ export function createBrowserTestFixtureIds(
       id("team-402"),
       id("team-availability-p"),
       id("team-availability-d"),
+      id("team-participants-p"),
+      id("team-participants-d"),
     ],
     pairings: [
       id("pairing-assigned"),
@@ -157,6 +172,8 @@ export function createBrowserTestFixtureIds(
       id("pairing-foreign"),
       id("pairing-availability-r2"),
       id("pairing-availability-r3"),
+      id("pairing-participants"),
+      id("pairing-participants-unrelated"),
     ],
     judges: [
       id("judge-a"),
@@ -169,6 +186,8 @@ export function createBrowserTestFixtureIds(
       ...simulation("judge"),
       id("judge-availability-restricted"),
       id("judge-availability-control"),
+      id("judge-participants-presiding"),
+      id("judge-participants-scoring"),
     ],
     users: [
       id("user-judge-a"),
@@ -180,6 +199,9 @@ export function createBrowserTestFixtureIds(
       id("user-judge-availability-restricted"),
       id("user-judge-availability-control"),
       id("user-admin-availability"),
+      id("user-judge-participants-presiding"),
+      id("user-judge-participants-scoring"),
+      id("user-admin-participants"),
     ],
     userEmails: [
       id("email-judge-a"),
@@ -191,6 +213,9 @@ export function createBrowserTestFixtureIds(
       id("email-judge-availability-restricted"),
       id("email-judge-availability-control"),
       id("email-admin-availability"),
+      id("email-judge-participants-presiding"),
+      id("email-judge-participants-scoring"),
+      id("email-admin-participants"),
     ],
     memberships: [
       id("membership-judge-a"),
@@ -206,6 +231,9 @@ export function createBrowserTestFixtureIds(
       id("membership-admin-availability"),
       id("membership-judge-availability-restricted"),
       id("membership-judge-availability-control"),
+      id("membership-admin-participants"),
+      id("membership-judge-participants-presiding"),
+      id("membership-judge-participants-scoring"),
     ],
     identities: [
       id("identity-judge-a"),
@@ -217,12 +245,16 @@ export function createBrowserTestFixtureIds(
       ...simulation("identity-judge"),
       id("identity-judge-availability-restricted"),
       id("identity-judge-availability-control"),
+      id("identity-judge-participants-presiding"),
+      id("identity-judge-participants-scoring"),
     ],
     assignments: [
       id("assignment-judge-a"),
       id("assignment-judge-a-additional"),
       id("assignment-judge-b"),
       id("assignment-judge-a-6v6"),
+      id("assignment-participants-presiding"),
+      id("assignment-participants-scoring"),
     ],
     sessions: [],
     bootstrapGrants: [id("bootstrap-grant")],
@@ -906,11 +938,154 @@ export async function seedBrowserTestDatabase(input: {
       })),
     });
 
+    // Judge participant selection: a separate Tournament whose two Judges
+    // share one Round 1 pairing with an empty Round roster and imported
+    // members, so selections never affect other specs' Ballots or rosters.
+    const participantsTournament = {
+      id: id("tournament-participants"),
+      name: "TrialTab E2E Participant Selection",
+    };
+    const participantsTeams = {
+      prosecution: { id: id("team-participants-p"), teamNumber: "601" },
+      defense: { id: id("team-participants-d"), teamNumber: "602" },
+    };
+    const participantsJudges = [
+      { key: "participants-presiding", name: "Participant Presiding Judge", position: "PRESIDING" as const },
+      { key: "participants-scoring", name: "Participant Scoring Judge", position: "SCORING" as const },
+    ].map((judge) => ({
+      ...judge,
+      judgeId: id(`judge-${judge.key}`),
+      userId: id(`user-judge-${judge.key}`),
+    }));
+    const participantsAdminId = id("user-admin-participants");
+    await database.tournament.create({
+      data: {
+        id: participantsTournament.id,
+        name: participantsTournament.name,
+        rounds: 4,
+        format: "4v4",
+        rankingFormulaVersion: "opponent_adjusted_v2",
+      },
+    });
+    await database.team.createMany({
+      data: [
+        { ...participantsTeams.prosecution, tournamentId: participantsTournament.id, name: "Participant Prosecution" },
+        { ...participantsTeams.defense, tournamentId: participantsTournament.id, name: "Participant Defense" },
+      ],
+    });
+    await database.teamMember.createMany({
+      data: [
+        { id: id("member-participants-avery"), teamId: participantsTeams.prosecution.id, name: "Avery Advocate", preferredRole: "Attorney" },
+        { id: id("member-participants-blake"), teamId: participantsTeams.prosecution.id, name: "Blake Witness", preferredRole: "Witness" },
+        { id: id("member-participants-dana"), teamId: participantsTeams.defense.id, name: "Dana Defender", preferredRole: "Attorney" },
+        { id: id("member-participants-emery"), teamId: participantsTeams.defense.id, name: "Emery Expert", preferredRole: "Witness" },
+      ],
+    });
+    await database.pairing.createMany({
+      data: [
+        {
+          id: id("pairing-participants"),
+          tournamentId: participantsTournament.id,
+          roundNumber: 1,
+          room: "Participant Courtroom",
+          prosecutionId: participantsTeams.prosecution.id,
+          defenseId: participantsTeams.defense.id,
+        },
+        {
+          id: id("pairing-participants-unrelated"),
+          tournamentId: participantsTournament.id,
+          roundNumber: 2,
+          room: "Unrelated Courtroom",
+          prosecutionId: participantsTeams.defense.id,
+          defenseId: participantsTeams.prosecution.id,
+        },
+      ],
+    });
+    await database.judge.createMany({
+      data: participantsJudges.map((judge) => ({
+        id: judge.judgeId,
+        tournamentId: participantsTournament.id,
+        name: judge.name,
+        accessCode: id(`legacy-judge-${judge.key}`),
+      })),
+    });
+    await database.user.createMany({
+      data: [
+        ...participantsJudges.map((judge) => ({ id: judge.userId })),
+        { id: participantsAdminId },
+      ],
+    });
+    await database.userEmail.createMany({
+      data: [
+        ...participantsJudges.map((judge) => ({
+          id: id(`email-judge-${judge.key}`),
+          userId: judge.userId,
+          displayEmail: `judge-${judge.key}@example.test`,
+          normalizedEmail: `judge-${judge.key}@example.test`,
+          verifiedAt: now,
+          isPrimary: true,
+        })),
+        {
+          id: id("email-admin-participants"),
+          userId: participantsAdminId,
+          displayEmail: "admin-participants@example.test",
+          normalizedEmail: "admin-participants@example.test",
+          verifiedAt: now,
+          isPrimary: true,
+        },
+      ],
+    });
+    const participantsMemberships = [
+      { id: id("membership-admin-participants"), userId: participantsAdminId, role: "ADMIN" as const },
+      ...participantsJudges.map((judge) => ({
+        id: id(`membership-judge-${judge.key}`),
+        userId: judge.userId,
+        role: "JUDGE" as const,
+      })),
+    ];
+    await database.tournamentMembership.createMany({
+      data: participantsMemberships.map((membership) => ({
+        ...membership,
+        tournamentId: participantsTournament.id,
+      })),
+    });
+    await database.tournamentRoleGrant.createMany({
+      data: participantsMemberships.map((membership) => ({
+        membershipId: membership.id,
+        role: membership.role,
+      })),
+    });
+    await database.tournamentIdentity.createMany({
+      data: participantsJudges.map((judge) => ({
+        id: id(`identity-judge-${judge.key}`),
+        tournamentId: participantsTournament.id,
+        type: "JUDGE" as const,
+        claimedByUserId: judge.userId,
+        judgeId: judge.judgeId,
+        claimedAt: now,
+      })),
+    });
+    await database.judgeAssignment.createMany({
+      data: participantsJudges.map((judge) => ({
+        id: id(`assignment-${judge.key}`),
+        pairingId: id("pairing-participants"),
+        judgeId: judge.judgeId,
+        position: judge.position,
+        status: "assigned",
+      })),
+    });
+
     const sessions = createSessionLifecycleService({ database });
     const availabilityAdminSession = await sessions.createForUser({
       userId: availabilityAdminId,
       now,
     });
+    const [participantsPresidingSession, participantsScoringSession, participantsAdminSession] =
+      await Promise.all([
+        sessions.createForUser({ userId: participantsJudges[0].userId, now }),
+        sessions.createForUser({ userId: participantsJudges[1].userId, now }),
+        sessions.createForUser({ userId: participantsAdminId, now }),
+      ]);
     const simulationSessions = await Promise.all(
       simulationJudges.map((judge) =>
         sessions.createForUser({ userId: judge.userId, now })
@@ -989,6 +1164,15 @@ export async function seedBrowserTestDatabase(input: {
           token: simulationSessions[index].token,
         })),
       },
+      participants: {
+        tournament: participantsTournament,
+        pairing: { id: id("pairing-participants") },
+        unrelatedPairing: { id: id("pairing-participants-unrelated") },
+        teams: participantsTeams,
+        presidingJudge: { name: participantsJudges[0].name, token: participantsPresidingSession.token },
+        scoringJudge: { name: participantsJudges[1].name, token: participantsScoringSession.token },
+        adminToken: participantsAdminSession.token,
+      },
       availability: {
         tournament: availabilityTournament,
         restrictedJudgeName: availabilityJudges[0].name,
@@ -1035,6 +1219,9 @@ export async function seedBrowserTestDatabase(input: {
           adminBallotSignOutSession.session.id,
           ...simulationSessions.map(({ session }) => session.id),
           availabilityAdminSession.session.id,
+          participantsPresidingSession.session.id,
+          participantsScoringSession.session.id,
+          participantsAdminSession.session.id,
           id("session-expired"),
         ],
       },

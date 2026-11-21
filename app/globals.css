@@ -145,26 +145,21 @@ body {
     color: #333;
   }
 
-  .ballot-print-record header dl {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 0.15rem 1.5rem;
-    margin: 0;
+  /* Feedback header: tournament, "Round 1 · π · Team 9", Judge. */
+  .feedback-print-header {
+    border-bottom: 1.25px solid #000;
+    padding-bottom: 0.45rem;
   }
 
-  .ballot-print-record header dl > div {
-    display: flex;
-    gap: 0.4rem;
-  }
-
-  .ballot-print-record header dt {
-    min-width: 5.5rem;
-    color: #444;
-  }
-
-  .ballot-print-record header dd {
-    margin: 0;
+  .feedback-print-judge {
+    margin: 0.1rem 0 0;
+    font-size: 11pt;
     font-weight: 600;
+  }
+
+  .feedback-print-detail {
+    margin: 0.1rem 0 0;
+    color: #444;
   }
 
   .ballot-print-warning {
@@ -190,27 +185,30 @@ body {
   }
 
   .feedback-print-subtitle {
-    margin: 0 0 0.5rem;
-    font-size: 12pt;
-    font-weight: 600;
+    margin: 0;
+    font-size: 13pt;
+    font-weight: 700;
   }
 
+  /* Witness groups: a typographic label; entries carry the dividers. */
   .feedback-print-group {
-    margin-top: 0.7rem;
+    margin-top: 0.85rem;
   }
 
+  /* No text-transform: uppercasing would turn π into Π. */
   .feedback-print-group > h2 {
-    margin-bottom: 0.15rem;
-    border-bottom: 1.25px solid #000;
-    padding-bottom: 0.1rem;
+    margin: 0;
+    color: #333;
+    font-size: 9.5pt;
+    font-weight: 700;
   }
 
-  /* Keep each comment with its label; a comment longer than a page still
-     continues onto the next page. */
+  /* Every category: heading, participant, comment, then a subtle grey
+     divider. Short sections stay on one page; long ones flow. */
   .feedback-print-entry {
     break-inside: avoid;
-    border-bottom: 0.75px solid #bbb;
-    padding: 0.35rem 0 0.4rem;
+    border-bottom: 0.75px solid #c8c8c8;
+    padding: 0.5rem 0;
   }
 
   .feedback-print-entry-long {
@@ -229,6 +227,8 @@ body {
 
   .feedback-print-entry-heading h3 {
     margin: 0;
+    font-size: 10.5pt;
+    font-weight: 700;
   }
 
   .feedback-print-participant {
@@ -237,11 +237,15 @@ body {
   }
 
   .feedback-print-entry .ballot-print-comment {
-    margin: 0.2rem 0 0;
+    margin: 0.25rem 0 0;
+  }
+
+  .feedback-print-general {
+    border-top: 1.25px solid #000;
+    padding-top: 0.5rem;
   }
 
   .feedback-print-general > h2 {
-    border-bottom: 1.25px solid #000;
-    padding-bottom: 0.1rem;
+    margin-bottom: 0.25rem;
   }
 }

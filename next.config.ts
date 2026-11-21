@@ -13,6 +13,11 @@ const browserSecurityHeaders = [
 const nextConfig: NextConfig = {
   output: process.env.VERCEL === "1" ? undefined : "standalone",
   poweredByHeader: false,
+  // The round feedback export embeds this OFL font in generated PDFs; include
+  // it in that route's server bundle (Vercel functions and standalone output).
+  outputFileTracingIncludes: {
+    "/api/feedback/round": ["./lib/feedback-pdf/fonts/NotoSansSC-Regular.ttf"],
+  },
   async headers() {
     return [
       { source: "/:path*", headers: browserSecurityHeaders },

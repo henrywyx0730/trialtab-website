@@ -18,6 +18,7 @@ import {
   officialRosterSaveMessage,
   saveOfficialRoster,
 } from "@/lib/authorization/admin-roster-client";
+import { caseSideLabel } from "@/lib/case-sides";
 
 const TOURNAMENT_UNAVAILABLE =
   "This tournament is unavailable or your ADMIN access has changed.";
@@ -521,7 +522,7 @@ export default function RostersPage() {
         >
           <div>
             <h2 className="text-xl font-semibold text-black">
-              {side === "P" ? "π / Prosecution" : "Δ / Defense"}
+              {caseSideLabel(side).full}
               {selectedTeam ? ` · Team ${selectedTeam.teamNumber}` : ""}
             </h2>
             <p className="mt-1 text-sm text-black">

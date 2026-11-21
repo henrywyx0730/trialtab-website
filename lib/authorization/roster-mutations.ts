@@ -11,6 +11,7 @@ import {
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
+import { judgeRosterProjection } from "./judge-pairing-reads";
 import {
   readExpectedRoundRosterVersion,
   roundRosterVersion,
@@ -42,7 +43,20 @@ type RosterAssignment = Readonly<{
 type RosterMutationErrorCode =
   | "INVALID_REQUEST"
   | "RESOURCE_NOT_FOUND"
-  | "CONCURRENT_MODIFICATION";
+  | "CONCURRENT_MODIFICATION"
+  | "BALLOT_SUBMITTED";
+
+type PairingRosterProjection = ReturnType<typeof judgeRosterProjection>;
+
+// A single-role save whose expected participant no longer matches. Carries the
+// current roster so the Judge sees who is recorded now instead of a blind
+// overwrite.
+class RosterRoleConflict extends Error {
+  constructor(readonly roleAssignments: PairingRosterProjection) {
+    super("CONCURRENT_MODIFICATION");
+    this.name = "RosterRoleConflict";
+  }
+}
 
 class RosterMutationError extends Error {
   constructor(readonly code: RosterMutationErrorCode) {
@@ -79,6 +93,14 @@ function readWitnessSlot(value: unknown) {
   if (value === null) return null;
   if (value === 1 || value === 2 || value === 3) return value;
   reject("INVALID_REQUEST");
+}
+
+function readOptionalMemberId(value: unknown) {
+  if (value === null) return null;
+  if (typeof value !== "string") reject("INVALID_REQUEST");
+  const memberId = value.trim();
+  if (!memberId || memberId.length > 128) reject("INVALID_REQUEST");
+  return memberId;
 }
 
 function readAssignments(value: unknown, side: RosterSide) {
@@ -132,8 +154,17 @@ function errorResponse(error: unknown) {
           : 400
     );
   }
+  if (error instanceof RosterRoleConflict) {
+    return authenticationJsonResponse(
+      { error: "CONCURRENT_MODIFICATION", roleAssignments: error.roleAssignments },
+      409
+    );
+  }
   if (error instanceof RosterMutationError) {
-    if (error.code === "CONCURRENT_MODIFICATION") {
+    if (
+      error.code === "CONCURRENT_MODIFICATION" ||
+      error.code === "BALLOT_SUBMITTED"
+    ) {
       return authenticationJsonResponse({ error: error.code }, 409);
     }
     return authenticationJsonResponse(
@@ -290,5 +321,197 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
     }
   }
 
-  return { saveRoster };
+  // One role at a time, for Judges selecting participants on their Ballot and
+  // for ADMIN corrections. Writes the same RoundRoleAssignment rows the
+  // Official Roster page edits. Compare-and-set on the participant the caller
+  // last saw for this role (null = unassigned): a different current value
+  // means another Judge or ADMIN changed it, so nothing is written and the
+  // current roster is returned. Other roles are never touched.
+  async function saveRosterRole(request: Request) {
+    try {
+      const actor = await dependencies.authenticateMutation(
+        request,
+        operationNow()
+      );
+      const input = await readBoundedJsonObject(request, 4 * 1024);
+      const pairingId = requiredString(input.pairingId);
+      const side = readSide(input.side);
+      const role = requiredString(input.role);
+      const witnessSlot = readWitnessSlot(input.witnessSlot);
+      if (!roleSlots.get(role)?.has(witnessSlot)) reject("INVALID_REQUEST");
+      const memberId = readOptionalMemberId(input.memberId);
+      const expectedMemberId = readOptionalMemberId(input.expectedMemberId);
+
+      const result = await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
+          const pairing = await tx.pairing.findUnique({
+            where: { id: pairingId },
+            select: {
+              tournamentId: true,
+              prosecutionId: true,
+              defenseId: true,
+              tournament: { select: { format: true } },
+            },
+          });
+          if (!pairing) reject("RESOURCE_NOT_FOUND");
+
+          // Tournament ADMIN, or a Judge with an authoritative assignment to
+          // this exact pairing. Outsiders learn nothing (404); members of the
+          // tournament without either authority are refused (403).
+          const policy = createAuthorizationPolicyService({ database: tx });
+          let membership;
+          try {
+            membership = await policy.requireTournamentMembership({
+              userId: actor.userId,
+              tournamentId: pairing.tournamentId,
+            });
+          } catch (error) {
+            if (error instanceof AuthorizationError && error.code === "FORBIDDEN") {
+              throw new AuthorizationError("RESOURCE_NOT_FOUND");
+            }
+            throw error;
+          }
+          let actorKind: "ADMIN" | "JUDGE";
+          if (membership.roles.includes("ADMIN")) {
+            actorKind = "ADMIN";
+          } else if (membership.roles.includes("JUDGE")) {
+            const assignment = await policy.requireJudgeAssignmentForPairing({
+              userId: actor.userId,
+              pairingId,
+            });
+            // A Judge's submitted Ballot is locked: participant corrections
+            // after submission belong to the tab room (Official Roster page).
+            const ownBallot = await tx.ballot.findUnique({
+              where: {
+                judgeAssignmentId_pairingId: {
+                  judgeAssignmentId: assignment.assignmentId,
+                  pairingId,
+                },
+              },
+              select: { lifecycleStatus: true },
+            });
+            if (ownBallot?.lifecycleStatus === "SUBMITTED") {
+              reject("BALLOT_SUBMITTED");
+            }
+            actorKind = "JUDGE";
+          } else {
+            throw new AuthorizationError("FORBIDDEN");
+          }
+
+          const witnessCount = pairing.tournament.format === "6v6" ? 3 : 2;
+          if (
+            (pairing.tournament.format !== "4v4" &&
+              pairing.tournament.format !== "6v6") ||
+            (witnessSlot !== null && witnessSlot > witnessCount)
+          ) {
+            reject("INVALID_REQUEST");
+          }
+          if (pairing.prosecutionId === pairing.defenseId) {
+            reject("RESOURCE_NOT_FOUND");
+          }
+          const pairingTeams = await tx.team.count({
+            where: {
+              id: { in: [pairing.prosecutionId, pairing.defenseId] },
+              tournamentId: pairing.tournamentId,
+            },
+          });
+          if (pairingTeams !== 2) reject("RESOURCE_NOT_FOUND");
+          const teamId = side === "P" ? pairing.prosecutionId : pairing.defenseId;
+
+          // The selected participant must be an imported member of the team
+          // performing this side in this pairing.
+          if (memberId) {
+            const member = await tx.teamMember.findFirst({
+              where: { id: memberId, teamId },
+              select: { id: true },
+            });
+            if (!member) reject("RESOURCE_NOT_FOUND");
+          }
+
+          const readPairingRoster = async () =>
+            judgeRosterProjection({
+              prosecutionId: pairing.prosecutionId,
+              defenseId: pairing.defenseId,
+              tournament: pairing.tournament,
+              roleAssignments: await tx.roundRoleAssignment.findMany({
+                where: { pairingId },
+                select: {
+                  memberId: true,
+                  teamId: true,
+                  side: true,
+                  role: true,
+                  witnessSlot: true,
+                  member: { select: { teamId: true, name: true } },
+                },
+              }),
+            });
+
+          // The current value is exactly what Judges are shown for this role:
+          // one valid row, otherwise unassigned (none, or ambiguous rows).
+          const before = await readPairingRoster();
+          const currentMemberId =
+            before.find(
+              (assignment) =>
+                assignment.side === side &&
+                assignment.role === role &&
+                assignment.witnessSlot === witnessSlot
+            )?.memberId ?? null;
+          if (currentMemberId !== expectedMemberId) {
+            throw new RosterRoleConflict(before);
+          }
+          if (currentMemberId === memberId) {
+            return { roleAssignments: before, changed: false, actorKind, teamId };
+          }
+
+          // Replace every row for this one role on this side (including any
+          // invalid or duplicated rows Judges could not see), then record the
+          // selection. Other roles and the other side are untouched.
+          await tx.roundRoleAssignment.deleteMany({
+            where: { pairingId, side, role, witnessSlot },
+          });
+          if (memberId) {
+            await tx.roundRoleAssignment.create({
+              data: { pairingId, teamId, memberId, side, role, witnessSlot },
+            });
+          }
+          return {
+            roleAssignments: await readPairingRoster(),
+            changed: true,
+            actorKind,
+            teamId,
+            previousMemberId: currentMemberId,
+          };
+        }
+      );
+
+      if (result.changed) {
+        // Rosters keep only their current state; this structured line is the
+        // change record (identifiers only, no names or Ballot content).
+        console.info(
+          JSON.stringify({
+            event: "round_roster_role_updated",
+            pairingId,
+            teamId: result.teamId,
+            side,
+            role,
+            witnessSlot,
+            previousMemberId: result.previousMemberId ?? null,
+            memberId,
+            actorUserId: actor.userId,
+            actorKind: result.actorKind,
+            at: operationNow().toISOString(),
+          })
+        );
+      }
+      return authenticationJsonResponse(
+        { roleAssignments: result.roleAssignments },
+        200
+      );
+    } catch (error) {
+      return errorResponse(error);
+    }
+  }
+
+  return { saveRoster, saveRosterRole };
 }

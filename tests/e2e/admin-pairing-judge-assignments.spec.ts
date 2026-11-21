@@ -449,7 +449,7 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
       await scoreInputs.nth(index).fill("8");
     }
     await judgePage
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Draft survives access restoration");
     await judgePage.getByRole("button", { name: "Save Draft" }).click();
     await expect(judgePage.getByText("Draft saved.")).toBeVisible();
@@ -538,7 +538,7 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
     await expect(judgePage.getByRole("heading", { name: "Round 2 Ballot" })).toBeVisible({ timeout: 15000 });
     await expect(judgePage.locator('input[type="number"]').first()).toHaveValue("8");
     await expect(
-      judgePage.getByLabel("Prosecution Opening Statement comments")
+      judgePage.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Draft survives access restoration");
     await judgePage.getByRole("button", { name: "Review & Submit" }).click();
     await judgePage

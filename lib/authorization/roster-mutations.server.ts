@@ -12,3 +12,4 @@ const handlers = createRosterMutationHandlers({
 });
 
 export const handleRosterSave = handlers.saveRoster;
+export const handleRosterRoleSave = handlers.saveRosterRole;

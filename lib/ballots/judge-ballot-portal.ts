@@ -40,8 +40,11 @@ export type JudgePairing = Readonly<{
   teamMembers: readonly JudgeTeamMember[];
 }>;
 
-// Imported TeamMember names for a pairing's two teams (award candidates).
+// Imported TeamMembers for a pairing's two teams: award candidates and the
+// participants a Judge may record on the Round roster. `id` is absent only in
+// responses from older servers, where participant selection is unavailable.
 export type JudgeTeamMember = Readonly<{
+  id?: string;
   side: "P" | "D";
   name: string;
   preferredRole: "Attorney" | "Witness" | "Both" | null;
@@ -57,7 +60,10 @@ export type JudgeRoleAssignment = Readonly<{
     | "cross_attorney";
   witnessSlot: number | null;
   participantName: string;
+  memberId?: string;
 }>;
+
+export type RosterRole = JudgeRoleAssignment["role"];
 
 export type SavedBallotScore = Readonly<{
   side: "P" | "D";
@@ -210,11 +216,15 @@ function parseRoleAssignment(value: unknown): JudgeRoleAssignment | null {
   ) {
     return null;
   }
+  if (value.memberId !== undefined && (!stringValue(value.memberId) || !value.memberId)) {
+    return null;
+  }
   return {
     side: value.side,
     role: value.role as JudgeRoleAssignment["role"],
     witnessSlot: value.witnessSlot as number | null,
     participantName: value.participantName,
+    ...(value.memberId ? { memberId: value.memberId as string } : {}),
   };
 }
 
@@ -231,7 +241,9 @@ function parseTeamMember(value: unknown): JudgeTeamMember | null {
   ) {
     return null;
   }
+  if (value.id !== undefined && (!stringValue(value.id) || !value.id)) return null;
   return {
+    ...(value.id ? { id: value.id as string } : {}),
     side: value.side,
     name: value.name,
     preferredRole: value.preferredRole as JudgeTeamMember["preferredRole"],
@@ -403,6 +415,56 @@ function fieldKey(side: "P" | "D", category: string, slot: number | null) {
   return `${side}:${category}:${slot ?? "none"}`;
 }
 
+// The Round roster role performed in one score category. Both witness score
+// categories belong to the same witness performer.
+export function rosterRoleForCategory(category: string): RosterRole | null {
+  switch (category) {
+    case "opening":
+    case "closing":
+      return category;
+    case "direct_exam":
+      return "direct_attorney";
+    case "witness_direct":
+    case "witness_cross":
+      return "witness";
+    case "cross_exam":
+      return "cross_attorney";
+    default:
+      return null;
+  }
+}
+
+export function findRoleAssignment(
+  roleAssignments: readonly JudgeRoleAssignment[],
+  side: "P" | "D",
+  role: RosterRole,
+  witnessSlot: number | null
+) {
+  return roleAssignments.find(
+    (candidate) =>
+      candidate.side === side &&
+      candidate.role === role &&
+      candidate.witnessSlot === witnessSlot
+  );
+}
+
+// The editor's unsaved-change fingerprint. Participant names come from the
+// shared Round roster, which saves on its own, so they never mark a Ballot
+// as having unsaved changes.
+export function ballotEditorFingerprint(input: Readonly<{
+  scoreFields: readonly ScoreField[];
+  awardFields: readonly AwardField[];
+  generalComments: string;
+}>) {
+  return JSON.stringify({
+    scoreFields: input.scoreFields.map(
+      ({ key, value, comment }) => [key, value, comment] as const
+    ),
+    awardFields: input.awardFields,
+    generalComments: input.generalComments,
+  });
+}
+
 export function buildScoreFields(
   format: "4v4" | "6v6",
   savedScores: readonly SavedBallotScore[] = [],
@@ -438,21 +500,10 @@ export function buildScoreFields(
   return fields.map((field) => {
     const key = fieldKey(field.side, field.category, field.slot);
     const saved = values.get(key);
-    const role =
-      field.category === "direct_exam"
-        ? "direct_attorney"
-        : field.category === "witness_direct" ||
-            field.category === "witness_cross"
-          ? "witness"
-          : field.category === "cross_exam"
-            ? "cross_attorney"
-            : field.category;
-    const assignment = roleAssignments.find(
-      (candidate) =>
-        candidate.side === field.side &&
-        candidate.role === role &&
-        candidate.witnessSlot === field.slot
-    );
+    const role = rosterRoleForCategory(field.category);
+    const assignment = role
+      ? findRoleAssignment(roleAssignments, field.side, role, field.slot)
+      : undefined;
     return {
       ...field,
       key,
@@ -730,6 +781,62 @@ export async function submitJudgeBallot(
       fetchImplementation
     );
     return readBallotResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export type RosterRoleSaveResult =
+  | Readonly<{ kind: "OK"; roleAssignments: readonly JudgeRoleAssignment[] }>
+  // Another Judge or ADMIN changed this role first; nothing was written.
+  | Readonly<{ kind: "CHANGED"; roleAssignments: readonly JudgeRoleAssignment[] }>
+  | Readonly<{ kind: "BALLOT_SUBMITTED" }>
+  | RequestFailure;
+
+function parseRoleAssignments(value: unknown) {
+  if (!isObject(value) || !Array.isArray(value.roleAssignments)) return null;
+  const roleAssignments = value.roleAssignments.map(parseRoleAssignment);
+  return roleAssignments.some((assignment) => !assignment)
+    ? null
+    : (roleAssignments as JudgeRoleAssignment[]);
+}
+
+// Records one participant on the shared Round roster (memberId null clears the
+// role). expectedMemberId is the participant this Judge last saw for the role.
+export async function saveJudgeRosterRole(
+  input: Readonly<{
+    pairingId: string;
+    side: "P" | "D";
+    role: RosterRole;
+    witnessSlot: number | null;
+    memberId: string | null;
+    expectedMemberId: string | null;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<RosterRoleSaveResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/rosters",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      fetchImplementation
+    );
+    const value = await readJson(response);
+    if (response.status === 409 && isObject(value)) {
+      if (value.error === "BALLOT_SUBMITTED") return { kind: "BALLOT_SUBMITTED" };
+      const current = parseRoleAssignments(value);
+      if (value.error === "CONCURRENT_MODIFICATION" && current) {
+        return { kind: "CHANGED", roleAssignments: current };
+      }
+    }
+    if (!response.ok) return failureForStatus(response.status);
+    const roleAssignments = parseRoleAssignments(value);
+    return roleAssignments
+      ? { kind: "OK", roleAssignments }
+      : { kind: "UNAVAILABLE" };
   } catch {
     return { kind: "UNAVAILABLE" };
   }

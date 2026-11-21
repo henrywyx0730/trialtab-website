@@ -14,6 +14,7 @@ import {
 
 import AutoSizeTextarea from "@/components/auto-size-textarea";
 import BallotSubmittedConfirmation from "@/components/ballot-submitted-confirmation";
+import CaseSideMark from "@/components/case-side-mark";
 import JudgeBallotFeedbackRecord from "@/components/judge-ballot-print-record";
 import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import TrialTabBrand from "@/components/trialtab-brand";
@@ -21,6 +22,7 @@ import TournamentOperationsShell from "@/components/tournament-operations-shell"
 import { useTrialTabInterface } from "@/components/trialtab-interface-context";
 import {
   awardCandidates,
+  ballotEditorFingerprint,
   buildAwardFields,
   buildScoreFields,
   calculateBallotPreview,
@@ -28,12 +30,18 @@ import {
   loadAssignedJudgePairings,
   loadJudgeBallot,
   loadJudgeTournaments,
+  findRoleAssignment,
+  rosterRoleForCategory,
   saveJudgeBallot,
+  saveJudgeRosterRole,
   selectAuthorizedJudgeTournament,
   submitJudgeBallot,
   type AwardField,
   type JudgeBallot,
   type JudgePairing,
+  type JudgeRoleAssignment,
+  type JudgeTeamMember,
+  type RosterRole,
   type ScoreField,
   type TournamentOption,
 } from "@/lib/ballots/judge-ballot-portal";
@@ -42,6 +50,7 @@ import {
   feedbackCommentsFromScoreFields,
   type FeedbackSide,
 } from "@/lib/ballots/judge-ballot-feedback";
+import { caseSideLabel, caseSideName } from "@/lib/case-sides";
 import { restoreAuthenticationContext } from "@/lib/identity/authentication-entry-client";
 
 type PageState = "CHECKING" | "SIGNED_OUT" | "READY" | "UNAVAILABLE";
@@ -61,6 +70,30 @@ type PairingEntry = Readonly<{
   ballot: JudgeBallot | null;
   revisionNumber: number | null;
 }>;
+
+// Per-role participant save feedback. "Saved" is shown only after the server
+// confirmed the Round roster write.
+type RosterSaveState = Readonly<{
+  state: "SAVING" | "SAVED" | "ERROR" | "CHANGED" | "LOCKED";
+  pendingMemberId?: string | null;
+  message: string;
+}>;
+
+type ParticipantSelection = (
+  side: "P" | "D",
+  role: RosterRole,
+  witnessSlot: number | null,
+  memberId: string | null
+) => void;
+
+function rosterSaveKey(
+  pairingId: string,
+  side: "P" | "D",
+  role: RosterRole,
+  witnessSlot: number | null
+) {
+  return `${pairingId}|${side}:${role}:${witnessSlot ?? "none"}`;
+}
 
 function teamLabel(team: JudgePairing["prosecutionTeam"]) {
   return `Team ${team.teamNumber}${team.name ? ` · ${team.name}` : ""}`;
@@ -86,7 +119,7 @@ function lifecycleClass(ballot: JudgeBallot | null) {
 function resultLabel(preview: ReturnType<typeof calculateBallotPreview>) {
   if (!preview.complete) return "Scoring incomplete";
   if (preview.winner === "TIE") return "Tie · 0.5 ballot wins each";
-  return preview.winner === "P" ? "Prosecution wins" : "Defense wins";
+  return `${caseSideLabel(preview.winner).full} wins`;
 }
 
 function requestMessage(kind: string) {
@@ -126,6 +159,12 @@ export default function JudgePortal() {
   const [persistedFingerprint, setPersistedFingerprint] = useState("");
   const [notice, setNotice] = useState<Notice | null>(null);
   const [confirmingSubmission, setConfirmingSubmission] = useState(false);
+  const [rosterSaves, setRosterSaves] = useState<
+    Readonly<Record<string, RosterSaveState>>
+  >({});
+  // Round roster saves and refreshes run one at a time so a slower response
+  // never replaces a newer roster.
+  const rosterQueue = useRef<Promise<void>>(Promise.resolve());
   const loadGeneration = useRef(0);
   const editorRequestGeneration = useRef(0);
   const selectedPairingIdRef = useRef("");
@@ -155,7 +194,7 @@ export default function JudgePortal() {
     selectedEntry?.ballot?.lifecycleStatus !== "SUBMITTED";
 
   const currentFingerprint = useMemo(
-    () => JSON.stringify({ scoreFields, awardFields, generalComments }),
+    () => ballotEditorFingerprint({ scoreFields, awardFields, generalComments }),
     [scoreFields, awardFields, generalComments]
   );
   const dirty =
@@ -167,16 +206,16 @@ export default function JudgePortal() {
     [scoreFields]
   );
   // Participant-facing feedback export choices belong to one open Ballot; any
-  // other Ballot starts with no recipient and General Comments excluded.
+  // other Ballot starts with no recipient and General Comments included.
   const [feedbackExport, setFeedbackExport] = useState<Readonly<{
     pairingId: string;
     recipient: FeedbackSide | "";
     includeGeneralComments: boolean;
-  }>>({ pairingId: "", recipient: "", includeGeneralComments: false });
+  }>>({ pairingId: "", recipient: "", includeGeneralComments: true });
   const feedbackChoice =
     feedbackExport.pairingId === selectedPairingId
       ? feedbackExport
-      : { pairingId: selectedPairingId, recipient: "" as const, includeGeneralComments: false };
+      : { pairingId: selectedPairingId, recipient: "" as const, includeGeneralComments: true };
   const feedbackDocument = useMemo(() => {
     if (!selectedTournament || !selectedEntry || !feedbackChoice.recipient) return null;
     return buildJudgeFeedbackDocument(
@@ -232,7 +271,7 @@ export default function JudgePortal() {
       setAwardFields(awards);
       setGeneralComments(comments);
       setPersistedFingerprint(
-        JSON.stringify({
+        ballotEditorFingerprint({
           scoreFields: scores,
           awardFields: awards,
           generalComments: comments,
@@ -240,6 +279,7 @@ export default function JudgePortal() {
       );
       setConfirmingSubmission(false);
       setNotice(null);
+      setRosterSaves({});
     },
     []
   );
@@ -532,7 +572,110 @@ export default function JudgePortal() {
     );
     applyEditor(entry, selectedTournament);
     window.scrollTo(0, 0);
+    refreshRoster(entry.pairing.id);
   }
+
+  function enqueueRosterWork(work: () => Promise<void>) {
+    rosterQueue.current = rosterQueue.current.then(work, work);
+  }
+
+  function applyRoster(
+    pairingId: string,
+    roster: Readonly<{
+      roleAssignments: readonly JudgeRoleAssignment[];
+      teamMembers?: readonly JudgeTeamMember[];
+    }>
+  ) {
+    setEntries((current) =>
+      current.map((entry) =>
+        entry.pairing.id === pairingId
+          ? {
+              ...entry,
+              pairing: {
+                ...entry.pairing,
+                roleAssignments: roster.roleAssignments,
+                teamMembers: roster.teamMembers ?? entry.pairing.teamMembers,
+              },
+            }
+          : entry
+      )
+    );
+  }
+
+  // Picks up participants recorded since the portal loaded (by the other
+  // assigned Judge or the tab room). Scores and drafts are not touched; a
+  // failed refresh keeps the roster already shown.
+  function refreshRoster(pairingId: string) {
+    const tournamentId = selectedTournamentId;
+    if (!tournamentId) return;
+    enqueueRosterWork(async () => {
+      const result = await loadAssignedJudgePairings(tournamentId);
+      if (result.kind !== "OK") return;
+      const pairing = result.pairings.find((candidate) => candidate.id === pairingId);
+      if (pairing) applyRoster(pairingId, pairing);
+    });
+  }
+
+  // Records the participant for one role on the shared Round roster. The
+  // Judge's Ballot (scores, comments, awards, lifecycle) is never involved.
+  const selectParticipant: ParticipantSelection = (side, role, witnessSlot, memberId) => {
+    if (!selectedEntry || !editable) return;
+    const pairingId = selectedEntry.pairing.id;
+    const key = rosterSaveKey(pairingId, side, role, witnessSlot);
+    if (rosterSaves[key]?.state === "SAVING") return;
+    const expectedMemberId =
+      findRoleAssignment(selectedEntry.pairing.roleAssignments, side, role, witnessSlot)
+        ?.memberId ?? null;
+    if (expectedMemberId === memberId) return;
+    const setSave = (save: RosterSaveState) =>
+      setRosterSaves((current) => ({ ...current, [key]: save }));
+    setSave({ state: "SAVING", pendingMemberId: memberId, message: "Saving…" });
+    enqueueRosterWork(async () => {
+      const result = await saveJudgeRosterRole({
+        pairingId,
+        side,
+        role,
+        witnessSlot,
+        memberId,
+        expectedMemberId,
+      });
+      switch (result.kind) {
+        case "OK":
+          applyRoster(pairingId, result);
+          setSave({ state: "SAVED", message: "Saved" });
+          return;
+        case "CHANGED": {
+          applyRoster(pairingId, result);
+          const now = findRoleAssignment(result.roleAssignments, side, role, witnessSlot);
+          setSave({
+            state: "CHANGED",
+            message: `Not saved: another Judge or the tab room changed this first. Now recorded: ${
+              now?.participantName ?? "Unassigned"
+            }. Choose again if needed.`,
+          });
+          return;
+        }
+        case "BALLOT_SUBMITTED":
+          setSave({
+            state: "LOCKED",
+            message:
+              "Not saved: this Ballot is submitted. Ask a tournament administrator to correct participants.",
+          });
+          return;
+        case "AUTHENTICATION_REQUIRED":
+          handleAuthenticationRequired();
+          return;
+        case "FORBIDDEN":
+          handleJudgeAccessRevoked();
+          return;
+        default:
+          setSave({
+            state: "ERROR",
+            message: "Not saved. Check your connection and choose again.",
+          });
+      }
+    });
+  };
 
   function returnToPortal() {
     if (requestState !== "IDLE" || confirmingSubmission) return;
@@ -609,13 +752,12 @@ export default function JudgePortal() {
 
   function updateAward(
     key: string,
-    field: "side" | "studentName",
-    value: string
+    patch: Partial<Pick<AwardField, "side" | "studentName">>
   ) {
     setAwardFields((current) =>
       current.map((award) =>
-        award.key === key ? { ...award, [field]: value } : award
-      ) as AwardField[]
+        award.key === key ? { ...award, ...patch } : award
+      )
     );
   }
 
@@ -790,7 +932,7 @@ export default function JudgePortal() {
     setAwardFields(awards);
     setGeneralComments(comments);
     setPersistedFingerprint(
-      JSON.stringify({
+      ballotEditorFingerprint({
         scoreFields: scores,
         awardFields: awards,
         generalComments: comments,
@@ -849,6 +991,7 @@ export default function JudgePortal() {
       )
     );
     applyEditor(updated, selectedTournament);
+    refreshRoster(pairingId);
   }
 
   function restoreFocusAfterSubmissionDialog() {
@@ -1030,6 +1173,9 @@ export default function JudgePortal() {
                           }
                           disabled={!editable || requestState !== "IDLE"}
                           onChange={updateScore}
+                          participantsEditable={editable}
+                          rosterSaves={rosterSaves}
+                          onSelectParticipant={selectParticipant}
                         />
                       ))}
                     </section>
@@ -1273,8 +1419,8 @@ function JudgeRoundOverview(props: Readonly<{
                           {entry.pairing.room || "Room not assigned"}
                         </span>
                         <span className="mt-0.5 block text-sm text-neutral-600">
-                          Prosecution {teamLabel(entry.pairing.prosecutionTeam)} v. Defense{" "}
-                          {teamLabel(entry.pairing.defenseTeam)}
+                          <CaseSideMark side="P" /> · {teamLabel(entry.pairing.prosecutionTeam)} v.{" "}
+                          <CaseSideMark side="D" /> · {teamLabel(entry.pairing.defenseTeam)}
                         </span>
                       </span>
                       <span className="flex shrink-0 items-center gap-3">
@@ -1364,11 +1510,33 @@ function TeamScoreSheet(props: Readonly<{
   total: number;
   disabled: boolean;
   onChange: (key: string, field: "value" | "comment", value: string) => void;
+  participantsEditable: boolean;
+  rosterSaves: Readonly<Record<string, RosterSaveState>>;
+  onSelectParticipant: ParticipantSelection;
 }>) {
   const team =
     props.side === "P"
       ? props.entry.pairing.prosecutionTeam
       : props.entry.pairing.defenseTeam;
+  const participantFor = (field: ScoreField) => {
+    const role = rosterRoleForCategory(field.category);
+    if (!role) return undefined;
+    const { pairing } = props.entry;
+    const members = pairing.teamMembers.filter(
+      (member) => member.side === field.side && member.id
+    );
+    return {
+      role,
+      team: field.side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam,
+      assignment: findRoleAssignment(pairing.roleAssignments, field.side, role, field.slot),
+      members,
+      // Selection needs member IDs from the server and an open Ballot.
+      selectable:
+        props.participantsEditable &&
+        pairing.teamMembers.some((member) => member.id),
+      save: props.rosterSaves[rosterSaveKey(pairing.id, field.side, role, field.slot)],
+    };
+  };
   const opening = props.fields.find(
     (field) => field.side === props.side && field.category === "opening"
   );
@@ -1388,7 +1556,7 @@ function TeamScoreSheet(props: Readonly<{
             props.side === "P" ? "text-black" : "text-[#0727bd]"
           }`}
         >
-          {props.side === "P" ? "Prosecution" : "Defense"}
+          {caseSideLabel(props.side).full}
         </p>
         <h3 className="mt-1 text-lg font-semibold leading-snug">{teamLabel(team)}</h3>
       </div>
@@ -1398,6 +1566,8 @@ function TeamScoreSheet(props: Readonly<{
             field={opening}
             disabled={props.disabled}
             onChange={props.onChange}
+            participant={participantFor(opening)}
+            onSelectParticipant={props.onSelectParticipant}
           />
         )}
         {Array.from({ length: witnessCount }, (_, index) => index + 1).map(
@@ -1416,7 +1586,7 @@ function TeamScoreSheet(props: Readonly<{
                 className="min-w-0 border-t border-neutral-200 pt-4"
               >
                 <legend className="float-left mb-3 w-full text-sm font-semibold text-black">
-                  {props.side === "P" ? "Prosecution" : "Defense"} Witness {slot}
+                  {caseSideLabel(props.side).full} Witness {slot}
                 </legend>
                 <div className="clear-both grid gap-x-4 gap-y-5 sm:grid-cols-2">
                   {keys.map((key) => {
@@ -1430,6 +1600,8 @@ function TeamScoreSheet(props: Readonly<{
                         witnessSide={props.side}
                         disabled={props.disabled}
                         onChange={props.onChange}
+                        participant={participantFor(field)}
+                        onSelectParticipant={props.onSelectParticipant}
                       />
                     ) : null;
                   })}
@@ -1443,6 +1615,8 @@ function TeamScoreSheet(props: Readonly<{
             field={closing}
             disabled={props.disabled}
             onChange={props.onChange}
+            participant={participantFor(closing)}
+            onSelectParticipant={props.onSelectParticipant}
           />
         )}
       </div>
@@ -1454,48 +1628,69 @@ function TeamScoreSheet(props: Readonly<{
   );
 }
 
+type ParticipantContext = Readonly<{
+  role: RosterRole;
+  team: JudgePairing["prosecutionTeam"];
+  assignment: JudgeRoleAssignment | undefined;
+  members: readonly JudgeTeamMember[];
+  selectable: boolean;
+  save: RosterSaveState | undefined;
+}>;
+
 function ScoreInput(props: Readonly<{
   field: ScoreField;
   witnessSide?: "P" | "D";
   disabled: boolean;
   onChange: (key: string, field: "value" | "comment", value: string) => void;
+  participant?: ParticipantContext;
+  onSelectParticipant: ParticipantSelection;
 }>) {
-  const side = props.field.side === "P" ? "Prosecution" : "Defense";
+  // Accessible names spell the side out ("Plaintiff"); visible labels use π/Δ.
+  const side = caseSideName(props.field.side);
   const witnessContext = props.witnessSide
-    ? ` for ${props.witnessSide === "P" ? "Prosecution" : "Defense"} Witness ${props.field.slot}`
+    ? ` for ${caseSideName(props.witnessSide)} Witness ${props.field.slot}`
     : "";
   const crossSideLabel =
     props.witnessSide && props.field.side !== props.witnessSide
-      ? `${side} score`
+      ? `${caseSideLabel(props.field.side).full} score`
       : null;
   const inputId = `judge-score-${props.field.key.replaceAll(":", "-")}`;
   const commentId = `${inputId}-comment`;
+  const participantName = props.participant
+    ? (props.participant.assignment?.participantName ?? null)
+    : props.field.participantName;
   return (
     <div className="min-w-0 text-sm" data-score-field={props.field.key}>
-      <label htmlFor={inputId} className="block">
-        <span className="block font-semibold text-black">
-          {props.field.label}
-          {crossSideLabel ? (
-            <>
-              <span aria-hidden="true" className="mx-1.5 text-xs font-normal text-neutral-400">·</span>
-              <span className="text-xs font-normal text-neutral-600">{crossSideLabel}</span>
-            </>
-          ) : null}
-        </span>
+      <label htmlFor={inputId} className="block font-semibold text-black">
+        {props.field.label}
+        {crossSideLabel ? (
+          <>
+            <span aria-hidden="true" className="mx-1.5 text-xs font-normal text-neutral-400">·</span>
+            <span className="text-xs font-normal text-neutral-600">{crossSideLabel}</span>
+          </>
+        ) : null}
+      </label>
+      {props.participant?.selectable ? (
+        <ParticipantSelect
+          field={props.field}
+          participant={props.participant}
+          label={`${side} ${props.field.label} participant${witnessContext}`}
+          showTeam={Boolean(crossSideLabel)}
+          onSelect={props.onSelectParticipant}
+        />
+      ) : (
         <span
           className={`mt-1 block text-xs ${
-            props.field.participantName
+            participantName
               ? "font-medium text-black"
               : "font-normal text-amber-800"
           }`}
-          data-participant-state={
-            props.field.participantName ? "assigned" : "unassigned"
-          }
+          data-participant-state={participantName ? "assigned" : "unassigned"}
           data-participant-for={props.field.key}
         >
-          {props.field.participantName ?? "Unassigned participant"}
+          {participantName ?? "Unassigned participant"}
         </span>
-      </label>
+      )}
       <input
         id={inputId}
         aria-label={`${side} ${props.field.label} score${witnessContext}`}
@@ -1536,16 +1731,105 @@ function ScoreInput(props: Readonly<{
   );
 }
 
+// Participant picker beside one score category. Options are the imported
+// members of the team performing this side (for a Crossing Attorney, the
+// crossing team, not the witness's team). The same member may hold several
+// roles. The select shows the pending choice while saving; the recorded roster
+// changes only after the server confirms it.
+function ParticipantSelect(props: Readonly<{
+  field: ScoreField;
+  participant: ParticipantContext;
+  label: string;
+  showTeam: boolean;
+  onSelect: ParticipantSelection;
+}>) {
+  const { field, participant } = props;
+  const saving = participant.save?.state === "SAVING";
+  const recordedId = participant.assignment?.memberId ?? "";
+  const value = saving ? (participant.save?.pendingMemberId ?? "") : recordedId;
+  const listed = participant.members.some((member) => member.id === recordedId);
+  // Visible caption uses π/Δ; the accessible name spells the side out.
+  const teamName = `Team ${participant.team.teamNumber} · ${caseSideLabel(field.side).full}`;
+  const teamAccessibleName = `Team ${participant.team.teamNumber} · ${caseSideName(field.side)}`;
+  const statusId = `judge-participant-${field.key.replaceAll(":", "-")}-status`;
+  const status = participant.save;
+  const statusClass =
+    status?.state === "SAVED"
+      ? "text-green-800"
+      : status?.state === "SAVING"
+        ? "text-neutral-600"
+        : "text-red-700";
+  return (
+    <div className="mt-1">
+      <select
+        aria-label={`${props.label} (${teamAccessibleName})`}
+        aria-describedby={status ? statusId : undefined}
+        value={value}
+        disabled={saving}
+        data-participant-for={field.key}
+        data-participant-state={participant.assignment ? "assigned" : "unassigned"}
+        onChange={(event) =>
+          props.onSelect(
+            field.side,
+            participant.role,
+            field.slot,
+            event.target.value || null
+          )
+        }
+        className={`min-h-9 w-full min-w-0 rounded-md border bg-white px-2 text-xs focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:cursor-wait disabled:bg-neutral-50 ${
+          participant.assignment
+            ? "border-neutral-300 font-medium text-black"
+            : "border-amber-300 text-amber-900"
+        }`}
+      >
+        <option value="">Unassigned participant</option>
+        {participant.assignment && recordedId && !listed ? (
+          <option value={recordedId}>{participant.assignment.participantName}</option>
+        ) : null}
+        {participant.members.map((member) => (
+          <option key={member.id} value={member.id}>
+            {member.name}
+          </option>
+        ))}
+      </select>
+      {props.showTeam || status ? (
+        <div className="mt-0.5 flex flex-wrap items-baseline justify-between gap-x-2 text-xs">
+          {props.showTeam ? (
+            <span className="text-neutral-600">{teamName}</span>
+          ) : (
+            <span />
+          )}
+          {status ? (
+            <span
+              id={statusId}
+              role="status"
+              data-participant-save={status.state}
+              className={statusClass}
+            >
+              {status.message}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+type AwardChange = (
+  key: string,
+  patch: Partial<Pick<AwardField, "side" | "studentName">>
+) => void;
+
 function AwardSection(props: Readonly<{
   pairing: JudgePairing;
   fields: readonly AwardField[];
   disabled: boolean;
-  onChange: (
-    key: string,
-    field: "side" | "studentName",
-    value: string
-  ) => void;
+  onChange: AwardChange;
 }>) {
+  // With imported members, each rank is one student picker and the side
+  // follows the chosen student's team. Only a pairing with no imported
+  // members falls back to a typed name, which still needs its side.
+  const pickFromMembers = props.pairing.teamMembers.length > 0;
   return (
     <section className="border-t border-neutral-300 pt-6">
       <h3 className="text-lg font-semibold">Individual Awards</h3>
@@ -1567,36 +1851,14 @@ function AwardSection(props: Readonly<{
                 .map((award) => (
                   <div
                     key={award.key}
-                    className="grid gap-2 sm:grid-cols-[4rem_6rem_1fr] sm:items-center"
+                    className={`grid gap-2 sm:items-center ${
+                      pickFromMembers
+                        ? "sm:grid-cols-[4rem_1fr]"
+                        : "sm:grid-cols-[4rem_6rem_1fr]"
+                    }`}
                   >
                     <span className="text-sm font-semibold">Rank {award.rank}</span>
-                    <select
-                      aria-label={`${category} rank ${award.rank} side`}
-                      value={award.side}
-                      // With member lists the side follows the chosen student;
-                      // it stays editable only for a saved name not on the list.
-                      disabled={
-                        props.disabled ||
-                        (props.pairing.teamMembers.length > 0 &&
-                          !(
-                            award.studentName &&
-                            !props.pairing.teamMembers.some(
-                              (member) =>
-                                member.side === award.side &&
-                                member.name === award.studentName
-                            )
-                          ))
-                      }
-                      onChange={(event) =>
-                        props.onChange(award.key, "side", event.target.value)
-                      }
-                      className="min-h-11 rounded-lg border border-neutral-300 bg-white px-2 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
-                    >
-                      <option value="">Side</option>
-                      <option value="P">P</option>
-                      <option value="D">D</option>
-                    </select>
-                    {props.pairing.teamMembers.length > 0 ? (
+                    {pickFromMembers ? (
                       <AwardStudentSelect
                         award={award}
                         awards={props.fields}
@@ -1605,16 +1867,33 @@ function AwardSection(props: Readonly<{
                         onChange={props.onChange}
                       />
                     ) : (
-                      <input
-                        aria-label={`${category} rank ${award.rank} student name`}
-                        value={award.studentName}
-                        disabled={props.disabled}
-                        onChange={(event) =>
-                          props.onChange(award.key, "studentName", event.target.value)
-                        }
-                        className="min-h-11 rounded-lg border border-neutral-300 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
-                        placeholder="Student name"
-                      />
+                      <>
+                        <select
+                          aria-label={`${category} rank ${award.rank} side`}
+                          value={award.side}
+                          disabled={props.disabled}
+                          onChange={(event) =>
+                            props.onChange(award.key, {
+                              side: event.target.value as AwardField["side"],
+                            })
+                          }
+                          className="min-h-11 rounded-lg border border-neutral-300 bg-white px-2 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
+                        >
+                          <option value="">Side</option>
+                          <option value="P">P</option>
+                          <option value="D">D</option>
+                        </select>
+                        <input
+                          aria-label={`${category} rank ${award.rank} student name`}
+                          value={award.studentName}
+                          disabled={props.disabled}
+                          onChange={(event) =>
+                            props.onChange(award.key, { studentName: event.target.value })
+                          }
+                          className="min-h-11 rounded-lg border border-neutral-300 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
+                          placeholder="Student name"
+                        />
+                      </>
                     )}
                   </div>
                 ))}
@@ -1627,16 +1906,18 @@ function AwardSection(props: Readonly<{
 }
 
 // Award picker for Judges: candidates are the complete imported TeamMember
-// lists of this pairing's two teams, in both categories. The stored value is
-// the plain student name, exactly as before, so existing Ballots and award
-// tallies are unchanged. A saved name that is no longer in the list stays
-// selectable so reopening a Ballot never silently drops a nomination.
+// lists of this pairing's two teams, in both categories, labelled with the
+// team and side. Choosing a student sets the nomination's side (and so its
+// team) from that student's team; the stored nomination is the same plain
+// name and side as before, so existing Ballots and award tallies are
+// unchanged. A saved name that is no longer in the list stays selectable so
+// reopening a Ballot never silently drops a nomination.
 function AwardStudentSelect(props: Readonly<{
   award: AwardField;
   awards: readonly AwardField[];
   pairing: JudgePairing;
   disabled: boolean;
-  onChange: (key: string, field: "side" | "studentName", value: string) => void;
+  onChange: AwardChange;
 }>) {
   const { award } = props;
   const candidates = awardCandidates(award, props.awards, props.pairing);
@@ -1644,7 +1925,7 @@ function AwardStudentSelect(props: Readonly<{
   const listed = candidates.some((member) => `${member.side}:${member.name}` === value);
   const team = (side: "P" | "D") =>
     `Team ${(side === "P" ? props.pairing.prosecutionTeam : props.pairing.defenseTeam).teamNumber} · ${
-      side === "P" ? "Prosecution" : "Defense"
+      caseSideLabel(side).full
     }`;
   return (
     <select
@@ -1655,21 +1936,22 @@ function AwardStudentSelect(props: Readonly<{
       onChange={(event) => {
         const next = event.target.value;
         if (!next) {
-          props.onChange(award.key, "studentName", "");
-          props.onChange(award.key, "side", "");
+          props.onChange(award.key, { side: "", studentName: "" });
           return;
         }
-        const side = next.slice(0, next.indexOf(":"));
-        const name = next.slice(next.indexOf(":") + 1);
-        // The side always follows the chosen student's team.
-        props.onChange(award.key, "side", side);
-        props.onChange(award.key, "studentName", name);
+        const separator = next.indexOf(":");
+        props.onChange(award.key, {
+          side: next.slice(0, separator) as "P" | "D",
+          studentName: next.slice(separator + 1),
+        });
       }}
       className="min-h-11 w-full min-w-0 rounded-lg border border-neutral-300 bg-white px-3 focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
     >
       <option value="">Select student</option>
       {award.studentName && !listed ? (
-        <option value={value}>{award.studentName}</option>
+        <option value={value}>
+          {award.side ? `${award.studentName} — ${team(award.side)}` : award.studentName}
+        </option>
       ) : null}
       {candidates.map((member) => (
         <option key={`${member.side}:${member.name}`} value={`${member.side}:${member.name}`}>
@@ -1724,13 +2006,13 @@ function SubmissionConfirmation(props: Readonly<{
         </p>
         <dl className="mt-5 grid grid-cols-2 gap-3 border-y border-black py-4 text-sm">
           <div>
-            <dt>Prosecution total</dt>
+            <dt>{caseSideLabel("P").full} total</dt>
             <dd className="text-2xl font-semibold">
               {props.preview.prosecutionTotal}
             </dd>
           </div>
           <div>
-            <dt>Defense total</dt>
+            <dt>{caseSideLabel("D").full} total</dt>
             <dd className="text-2xl font-semibold">
               {props.preview.defenseTotal}
             </dd>

@@ -64,6 +64,9 @@ type JudgePairingRoster = Readonly<{
   defenseId: string;
   tournament: Readonly<{ format: string }>;
   roleAssignments: readonly Readonly<{
+    // Present for Judge and roster-editing reads, which need the selected
+    // TeamMember to preselect it; omitted by comments-only feedback reads.
+    memberId?: string;
     teamId: string;
     side: string;
     role: string;
@@ -114,6 +117,7 @@ export function judgeRosterProjection(pairing: JudgePairingRoster) {
         role: assignment.role,
         witnessSlot: assignment.witnessSlot,
         participantName,
+        ...(assignment.memberId ? { memberId: assignment.memberId } : {}),
       },
     ];
   });
@@ -135,7 +139,12 @@ export function judgeRosterProjection(pairing: JudgePairingRoster) {
 
 function judgeTeamMemberProjection(
   pairing: Readonly<{ prosecutionId: string; defenseId: string }>,
-  members: readonly Readonly<{ teamId: string; name: string; preferredRole: string | null }>[]
+  members: readonly Readonly<{
+    id: string;
+    teamId: string;
+    name: string;
+    preferredRole: string | null;
+  }>[]
 ) {
   const preferredRole = (value: string | null) =>
     value === "Attorney" || value === "Witness" || value === "Both" ? value : null;
@@ -146,7 +155,9 @@ function judgeTeamMemberProjection(
       const name = member.name.trim();
       if (member.teamId !== teamId || !name || seen.has(name)) return [];
       seen.add(name);
-      return [{ side, name, preferredRole: preferredRole(member.preferredRole) }];
+      return [
+        { id: member.id, side, name, preferredRole: preferredRole(member.preferredRole) },
+      ];
     });
   });
 }
@@ -189,6 +200,7 @@ export function createJudgePairingReadHandler(dependencies: Dependencies) {
                 tournament: { select: { format: true } },
                 roleAssignments: {
                   select: {
+                    memberId: true,
                     teamId: true,
                     side: true,
                     role: true,
@@ -229,12 +241,13 @@ export function createJudgePairingReadHandler(dependencies: Dependencies) {
           select: { id: true, teamNumber: true, name: true },
         });
         const teamMap = new Map(teams.map((team) => [team.id, team]));
-        // Award candidates: the imported members of the two teams in each
-        // assigned pairing. Only names and the stated preferred role are
-        // projected; member IDs and notes stay server-side.
+        // Award and participant candidates: the imported members of the two
+        // teams in each assigned pairing. The member ID (needed to record a
+        // Round roster selection), name, and stated preferred role are
+        // projected; notes and every other team's members stay server-side.
         const members = await tx.teamMember.findMany({
           where: { teamId: { in: teamIds }, team: { tournamentId } },
-          select: { teamId: true, name: true, preferredRole: true },
+          select: { id: true, teamId: true, name: true, preferredRole: true },
           orderBy: [{ name: "asc" }],
         });
         if (

@@ -11,3 +11,11 @@ export async function POST(request: Request) {
   );
   return handleRosterSave(request);
 }
+
+// One role at a time: assigned Judges (from their Ballot) and tournament ADMINs.
+export async function PATCH(request: Request) {
+  const { handleRosterRoleSave } = await import(
+    "@/lib/authorization/roster-mutations.server"
+  );
+  return handleRosterRoleSave(request);
+}

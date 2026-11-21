@@ -299,6 +299,18 @@ async function assertRevisionHistory(
   }
 }
 
+// A participant is shown as a selector on an open Ballot and as text on a
+// locked one; either way this reads the participant currently shown.
+async function shownParticipant(page: Page, key: string) {
+  return page
+    .locator(`[data-participant-for="${key}"]`)
+    .evaluate((node) =>
+      node instanceof HTMLSelectElement
+        ? (node.selectedOptions[0]?.textContent ?? "")
+        : (node.textContent ?? "")
+    );
+}
+
 test.describe.configure({ mode: "serial" });
 
 test("Judge Ballot displays assigned participant names and explicit unassigned states", async ({
@@ -310,20 +322,18 @@ test("Judge Ballot displays assigned participant names and explicit unassigned s
     await openAssignedBallot(page);
     // The seeded Prosecution opening is assigned; earlier roster specs may
     // assign more Prosecution roles in the same run, so count by state.
-    await expect(
-      page.locator('[data-participant-for="P:opening:none"]')
-    ).toHaveText("Browser Test Student");
-    await expect(
-      page.locator('[data-participant-for="D:opening:none"]')
-    ).toHaveText("Unassigned participant");
+    await expect
+      .poll(() => shownParticipant(page, "P:opening:none"))
+      .toBe("Browser Test Student");
+    await expect
+      .poll(() => shownParticipant(page, "D:opening:none"))
+      .toBe("Unassigned participant");
     const assigned = await page
       .locator('[data-participant-state="assigned"]')
       .count();
-    await expect(
-      page.locator('[data-participant-state="unassigned"]', {
-        hasText: "Unassigned participant",
-      })
-    ).toHaveCount(20 - assigned);
+    await expect(page.locator('[data-participant-state="unassigned"]')).toHaveCount(
+      20 - assigned
+    );
   } finally {
     await context.close();
   }
@@ -425,7 +435,7 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
       .click();
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
     await page.getByRole("button", { name: /Round 4/ }).click();
-    const comment = page.getByLabel("Prosecution Opening Statement comments");
+    const comment = page.getByLabel("Plaintiff Opening Statement comments");
     await comment.fill("Unsaved browser history feedback");
 
     const ballotUrl = new RegExp(
@@ -456,7 +466,7 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     // The discarded draft is not restored when the Ballot is reopened.
     await page.getByRole("button", { name: /Round 4/ }).click();
     await expect(
-      page.getByLabel("Prosecution Opening Statement comments")
+      page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("");
 
     let unexpectedDialog = false;
@@ -487,7 +497,7 @@ test("Judge Portal reports session expiry without claiming an unsaved draft is r
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
     await page.getByRole("button", { name: /Round 4/ }).click();
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Unsaved session-expiry feedback");
 
     await context.clearCookies();
@@ -497,7 +507,7 @@ test("Judge Portal reports session expiry without claiming an unsaved draft is r
     await expect(page.getByText(/Unsaved changes were not saved/)).toBeVisible();
     await expect(page.getByText("Draft saved.")).toHaveCount(0);
     await expect(
-      page.getByLabel("Prosecution Opening Statement comments")
+      page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveCount(0);
   } finally {
     await context.close();
@@ -515,7 +525,7 @@ test("Judge Portal sign-out uses one confirmation before discarding unsaved work
     const page = await context.newPage();
     await openAssignedBallot(page);
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Unsaved sign-out comment");
 
     const messages: string[] = [];
@@ -551,10 +561,10 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
     await fillScores(page, 9);
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Round 4 delayed request feedback");
-    await expect(page.getByText("Defense score", { exact: true })).toHaveCount(2);
-    await expect(page.getByText("Prosecution score", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("Δ Defendant score", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("π Plaintiff score", { exact: true })).toHaveCount(2);
 
     let syntheticDraft: ReturnType<typeof fakeBallotResponse> | null = null;
     const delayedSave = await holdNextBallotRequest(
@@ -612,7 +622,7 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await delayedRefresh.stop();
 
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Unsaved navigation guard feedback");
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.getByRole("link", { name: "Home", exact: true }).click();
@@ -620,7 +630,7 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
       new RegExp(`/judge\\?tournamentId=${state.tournament.id}(&pairingId=[^&]+)?$`)
     );
     await expect(
-      page.getByLabel("Prosecution Opening Statement comments")
+      page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Unsaved navigation guard feedback");
 
     const reviewButton = page.getByRole("button", { name: "Review & Submit" });
@@ -772,9 +782,9 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
       20
     );
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Judge A opening feedback");
-    await expect(page.getByText("Prosecution wins")).toBeVisible();
+    await expect(page.getByText("π Plaintiff wins")).toBeVisible();
     await expect(page.getByText(/P 81 · D 80 · Differential 1/)).toBeVisible();
 
     await page.getByRole("button", { name: "Save Draft" }).click();
@@ -810,7 +820,7 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
     await openAssignedBallot(page);
     await expect(page.locator('input[type="number"]').first()).toHaveValue("9");
     await expect(
-      page.getByLabel("Prosecution Opening Statement comments")
+      page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Judge A opening feedback");
     await expect(page.getByText(/P 81 · D 80 · Differential 1/)).toBeVisible();
 
@@ -864,7 +874,7 @@ test("scoring Judge owns a separate tied Ballot with equal ranking weight", asyn
     await openAssignedBallot(page);
     await fillScores(page, 8);
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Judge B independent opening feedback");
     await expect(page.getByText("Tie · 0.5 ballot wins each")).toBeVisible();
     await expect(page.getByText(/P 80 · D 80 · Differential 0/)).toBeVisible();
@@ -1021,11 +1031,11 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
     await openAssignedBallot(page);
     await expect(page.getByText("This Ballot was reopened by an administrator.")).toBeVisible();
     await expect(
-      page.getByLabel("Prosecution Opening Statement comments")
+      page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Judge A opening feedback");
     await page.locator('input[type="number"]').first().fill("10");
     await page
-      .getByLabel("Prosecution Opening Statement comments")
+      .getByLabel("Plaintiff Opening Statement comments")
       .fill("Judge A revised opening feedback");
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText("Draft saved.")).toBeVisible();
@@ -1219,7 +1229,7 @@ test("removed JudgeAssignment clears an open Ballot and disappears on the next r
   await judgePage.locator("#judge-tournament").selectOption(state.tournament.id);
   await judgePage.getByRole("button", { name: /Round 4/ }).click();
   await judgePage
-    .getByLabel("Prosecution Opening Statement comments")
+    .getByLabel("Plaintiff Opening Statement comments")
     .fill("Unsaved revoked-assignment feedback");
 
   const adminContext = await authenticatedContext(browser, state.users.admin.token);
@@ -1243,7 +1253,7 @@ test("removed JudgeAssignment clears an open Ballot and disappears on the next r
   ).toBeVisible();
   await expect(judgePage.getByText("Draft saved.")).toHaveCount(0);
   await expect(
-    judgePage.getByLabel("Prosecution Opening Statement comments")
+    judgePage.getByLabel("Plaintiff Opening Statement comments")
   ).toHaveCount(0);
   await judgeContext.close();
 

@@ -18,13 +18,18 @@ import {
   TEAM_MEMBER_SIDES,
   type TeamMemberFieldProblem,
 } from "@/lib/teams/team-roster";
+import { caseSideLabel } from "@/lib/case-sides";
 
 const inputClass =
   "mt-1 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-2.5 py-1.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-100 lg:min-h-9";
 const smallButton =
   "min-h-11 rounded-md px-3 text-xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60 lg:min-h-8";
 
-const SIDE_LABELS: Record<string, string> = { P: "Prosecution", D: "Defense", Either: "Either side" };
+const SIDE_LABELS: Record<string, string> = {
+  P: caseSideLabel("P").full,
+  D: caseSideLabel("D").full,
+  Either: "Either side",
+};
 
 function problemMessage(problem: TeamMemberFieldProblem) {
   switch (problem) {

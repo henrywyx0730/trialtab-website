@@ -8,6 +8,7 @@ import JudgeBallotFeedbackRecord, {
 } from "@/components/judge-ballot-print-record";
 import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import OfficialOperationsHeader from "@/components/official-operations-header";
+import RoundFeedbackExport from "@/components/round-feedback-export";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 import {
@@ -142,7 +143,7 @@ export default function BallotReviewPage() {
       source: null,
       error: null,
       recipient: "",
-      includeGeneralComments: false,
+      includeGeneralComments: true,
     });
     const result = await loadBallotFeedbackSource(ballot.id);
     // A later toggle, tournament change, or close supersedes this response.
@@ -501,6 +502,14 @@ export default function BallotReviewPage() {
           ) : null}
         </section>
 
+        {selectedTournamentId && roundNumbers.length > 0 ? (
+          <RoundFeedbackExport
+            key={selectedTournamentId}
+            tournamentId={selectedTournamentId}
+            roundNumbers={roundNumbers}
+          />
+        ) : null}
+
         <section className="space-y-4" aria-labelledby="ballot-list-heading">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
@@ -629,8 +638,7 @@ export default function BallotReviewPage() {
                           Reopen for Judge
                         </button>
                       )}
-                    {ballot.provenance === "JUDGE_ONLINE" &&
-                      ballot.lifecycleStatus === "SUBMITTED" && (
+                    {ballot.lifecycleStatus === "SUBMITTED" && ballot.submitted && (
                         <button
                           type="button"
                           onClick={() => void toggleFeedback(ballot)}

@@ -226,3 +226,18 @@ export function extractPdfText(pdf: Buffer) {
 export function compactText(text: string) {
   return text.normalize("NFKC").replace(/\s+/g, "");
 }
+
+// Decoded page content streams, in page order (drawing operators included).
+export function extractPdfContentStreams(pdf: Buffer): string[] {
+  const objects = parseObjects(pdf);
+  const streams: string[] = [];
+  for (const object of objects.values()) {
+    if (!/\/Type\s*\/Page\b(?!s)/.test(object.dictionary)) continue;
+    const contents = object.dictionary.match(/\/Contents\s*(\[[^\]]*\]|\d+\s+0\s+R)/)?.[1] ?? "";
+    for (const id of [...contents.matchAll(/(\d+)\s+0\s+R/g)].map((entry) => Number(entry[1]))) {
+      const stream = objects.get(id)?.stream;
+      if (stream) streams.push(stream.toString("latin1"));
+    }
+  }
+  return streams;
+}

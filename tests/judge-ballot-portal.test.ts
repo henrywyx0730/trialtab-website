@@ -496,3 +496,110 @@ test("award pickers exclude duplicates only within the same category", () => {
   const withTwin = { teamMembers: [...pairing.teamMembers, { side: "D" as const, name: "Pat Direct", preferredRole: null }] };
   assert.ok(awardCandidates(attorneyTwo, awards, withTwin).some((member) => member.side === "D" && member.name === "Pat Direct"));
 });
+
+test("participant names never mark the Ballot as having unsaved changes", async () => {
+  const { ballotEditorFingerprint } = await import("../lib/ballots/judge-ballot-portal");
+  const awardFields = buildAwardFields();
+  const withoutRoster = buildScoreFields("4v4", [], []);
+  const withRoster = buildScoreFields("4v4", [], [
+    { side: "P", role: "opening", witnessSlot: null, participantName: "Pat Opening", memberId: "m-1" },
+  ]);
+  assert.equal(withRoster.find((field) => field.key === "P:opening:none")?.participantName, "Pat Opening");
+  assert.equal(
+    ballotEditorFingerprint({ scoreFields: withoutRoster, awardFields, generalComments: "" }),
+    ballotEditorFingerprint({ scoreFields: withRoster, awardFields, generalComments: "" })
+  );
+  // Scores, comments, awards, and General Comments still count.
+  const scored = withRoster.map((field) =>
+    field.key === "P:opening:none" ? { ...field, value: "8" } : field
+  );
+  assert.notEqual(
+    ballotEditorFingerprint({ scoreFields: withRoster, awardFields, generalComments: "" }),
+    ballotEditorFingerprint({ scoreFields: scored, awardFields, generalComments: "" })
+  );
+});
+
+test("every score category maps to the Round roster role its participant performs", async () => {
+  const { rosterRoleForCategory } = await import("../lib/ballots/judge-ballot-portal");
+  assert.deepEqual(
+    ["opening", "direct_exam", "witness_direct", "witness_cross", "cross_exam", "closing", "other"].map(
+      rosterRoleForCategory
+    ),
+    ["opening", "direct_attorney", "witness", "witness", "cross_attorney", "closing", null]
+  );
+});
+
+test("participant selections save one role with CSRF and report conflicts, locks, and failures", async () => {
+  const { saveJudgeRosterRole } = await import("../lib/ballots/judge-ballot-portal");
+  const recorded = {
+    side: "D",
+    role: "cross_attorney",
+    witnessSlot: 1,
+    participantName: "Dana Cross",
+    memberId: "m-dana",
+  };
+  const input = {
+    pairingId: "pairing-1",
+    side: "D" as const,
+    role: "cross_attorney" as const,
+    witnessSlot: 1,
+    memberId: "m-dana",
+    expectedMemberId: null,
+  };
+  const ok = queuedFetch(
+    json({ authenticated: true, csrfToken: "csrf-live" }),
+    json({ roleAssignments: [recorded] })
+  );
+  assert.deepEqual(await saveJudgeRosterRole(input, ok.implementation), {
+    kind: "OK",
+    roleAssignments: [recorded],
+  });
+  const patch = ok.calls[1];
+  assert.equal(String(patch?.input), "/api/rosters");
+  assert.equal(patch?.init?.method, "PATCH");
+  assert.equal(new Headers(patch?.init?.headers).get("x-numt-csrf"), "csrf-live");
+  assert.deepEqual(JSON.parse(String(patch?.init?.body)), input);
+
+  const changed = queuedFetch(
+    json({ authenticated: true, csrfToken: "csrf-live" }),
+    json({ error: "CONCURRENT_MODIFICATION", roleAssignments: [{ ...recorded, participantName: "Other", memberId: "m-other" }] }, 409)
+  );
+  const conflict = await saveJudgeRosterRole(input, changed.implementation);
+  assert.equal(conflict.kind, "CHANGED");
+  assert.equal(conflict.kind === "CHANGED" && conflict.roleAssignments[0]?.participantName, "Other");
+
+  const locked = queuedFetch(
+    json({ authenticated: true, csrfToken: "csrf-live" }),
+    json({ error: "BALLOT_SUBMITTED" }, 409)
+  );
+  assert.deepEqual(await saveJudgeRosterRole(input, locked.implementation), { kind: "BALLOT_SUBMITTED" });
+
+  for (const [status, kind] of [
+    [403, "FORBIDDEN"],
+    [404, "FORBIDDEN"],
+    [400, "INVALID"],
+    [503, "UNAVAILABLE"],
+  ] as const) {
+    const failed = queuedFetch(
+      json({ authenticated: true, csrfToken: "csrf-live" }),
+      json({ error: "X" }, status)
+    );
+    assert.deepEqual(await saveJudgeRosterRole(input, failed.implementation), { kind });
+  }
+  const offline = queuedFetch(json({ authenticated: true, csrfToken: "csrf-live" }), new Error("offline"));
+  assert.deepEqual(await saveJudgeRosterRole(input, offline.implementation), { kind: "UNAVAILABLE" });
+  // A malformed success body is never reported as saved.
+  const malformed = queuedFetch(
+    json({ authenticated: true, csrfToken: "csrf-live" }),
+    json({ roleAssignments: [{ side: "X" }] })
+  );
+  assert.deepEqual(await saveJudgeRosterRole(input, malformed.implementation), { kind: "UNAVAILABLE" });
+});
+
+test("the Judge Ballot offers participant selectors and one student picker per award rank", () => {
+  const source = readFileSync("app/judge/judge-portal.tsx", "utf8");
+  assert.match(source, /function ParticipantSelect\(/);
+  assert.match(source, /saveJudgeRosterRole\(\{/);
+  // The side select survives only for typed names when no members are imported.
+  assert.match(source, /pickFromMembers \? \(\s*<AwardStudentSelect/);
+});
