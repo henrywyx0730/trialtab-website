@@ -301,6 +301,34 @@ async function assertRevisionHistory(
 
 test.describe.configure({ mode: "serial" });
 
+test("Judge Ballot displays assigned participant names and explicit unassigned states", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await openAssignedBallot(page);
+    // The seeded Prosecution opening is assigned; earlier roster specs may
+    // assign more Prosecution roles in the same run, so count by state.
+    await expect(
+      page.locator('[data-participant-for="P:opening:none"]')
+    ).toHaveText("Browser Test Student");
+    await expect(
+      page.locator('[data-participant-for="D:opening:none"]')
+    ).toHaveText("Unassigned participant");
+    const assigned = await page
+      .locator('[data-participant-state="assigned"]')
+      .count();
+    await expect(
+      page.locator('[data-participant-state="unassigned"]', {
+        hasText: "Unassigned participant",
+      })
+    ).toHaveCount(20 - assigned);
+  } finally {
+    await context.close();
+  }
+});
+
 test("Judge Portal distinguishes membership and assignment states across viewports", async ({
   browser,
 }, testInfo) => {
@@ -400,28 +428,32 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
     const comment = page.getByLabel("Prosecution Opening Statement comments");
     await comment.fill("Unsaved browser history feedback");
 
+    const ballotUrl = new RegExp(
+      `/judge\\?tournamentId=${state.tournament.id}&pairingId=${state.additionalPairing.id}$`
+    );
+    const portalUrl = new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`);
+    await expect(page).toHaveURL(ballotUrl);
+
+    // Back from an unsaved Ballot asks first; dismissing keeps the work.
     const canceledTraversal = page.waitForEvent("dialog").then((dialog) =>
       dialog.dismiss()
     );
     await page.evaluate(() => history.back());
     await canceledTraversal;
-    await expect(page).toHaveURL(
-      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
-    );
+    await expect(page).toHaveURL(ballotUrl);
     await expect(comment).toHaveValue("Unsaved browser history feedback");
 
+    // Confirming returns to the Judge Portal landing page.
     const confirmedTraversal = page.waitForEvent("dialog").then((dialog) =>
       dialog.accept()
     );
     await page.evaluate(() => history.back());
     await confirmedTraversal;
-    await expect(page).toHaveURL(/\/$/);
+    await expect(page).toHaveURL(portalUrl);
+    await expect(page.getByRole("heading", { name: "Rounds" })).toBeVisible();
+    await expect(page.locator("[data-back-to-portal]")).toHaveCount(0);
 
-    await page.goForward();
-    await expect(page).toHaveURL(
-      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
-    );
-    await page.locator("#judge-tournament").selectOption(state.tournament.id);
+    // The discarded draft is not restored when the Ballot is reopened.
     await page.getByRole("button", { name: /Round 4/ }).click();
     await expect(
       page.getByLabel("Prosecution Opening Statement comments")
@@ -432,12 +464,13 @@ test("Judge Portal guards unsaved work during browser history traversal", async 
       unexpectedDialog = true;
       await dialog.accept();
     });
+    // A clean Ballot navigates without prompts: Ballot → portal → home and forward again.
+    await page.goBack();
+    await expect(page).toHaveURL(portalUrl);
     await page.goBack();
     await expect(page).toHaveURL(/\/$/);
     await page.goForward();
-    await expect(page).toHaveURL(
-      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
-    );
+    await expect(page).toHaveURL(portalUrl);
     expect(unexpectedDialog).toBe(false);
   } finally {
     await context.close();
@@ -510,7 +543,9 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     const page = await context.newPage();
     await page.goto("/judge");
     await page.locator("#judge-tournament").selectOption(state.tournament.id);
-    const roundOne = page.getByRole("button", { name: /Round 1/ });
+    // The only way out of an open Ballot is "Back to Judge Portal"; it must be
+    // inert while a request is in flight or the submission dialog is open.
+    const leaveBallot = page.locator("[data-back-to-portal]");
     const roundFour = page.getByRole("button", { name: /Round 4/ });
     await roundFour.click();
     await expect(page.getByRole("heading", { name: "Round 4 Ballot" })).toBeVisible();
@@ -543,8 +578,8 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     );
     const saveRequest = page.getByRole("button", { name: "Save Draft" }).click();
     await delayedSave.started;
-    await expect(roundOne).toBeDisabled();
-    await roundOne.evaluate((button) => {
+    await expect(leaveBallot).toBeDisabled();
+    await leaveBallot.evaluate((button) => {
       button.removeAttribute("disabled");
       (button as HTMLButtonElement).click();
     });
@@ -565,8 +600,8 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     );
     const refreshRequest = page.getByRole("button", { name: "Refresh" }).click();
     await delayedRefresh.started;
-    await expect(roundOne).toBeDisabled();
-    await roundOne.evaluate((button) => {
+    await expect(leaveBallot).toBeDisabled();
+    await leaveBallot.evaluate((button) => {
       button.removeAttribute("disabled");
       (button as HTMLButtonElement).click();
     });
@@ -582,7 +617,7 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     page.once("dialog", (dialog) => dialog.dismiss());
     await page.getByRole("link", { name: "Home", exact: true }).click();
     await expect(page).toHaveURL(
-      new RegExp(`/judge\\?tournamentId=${state.tournament.id}$`)
+      new RegExp(`/judge\\?tournamentId=${state.tournament.id}(&pairingId=[^&]+)?$`)
     );
     await expect(
       page.getByLabel("Prosecution Opening Statement comments")
@@ -599,7 +634,7 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await expect(
       dialog.getByRole("button", { name: "Submit Ballot" })
     ).toBeFocused();
-    await roundOne.evaluate((button) => (button as HTMLButtonElement).focus());
+    await leaveBallot.evaluate((button) => (button as HTMLButtonElement).focus());
     await expect(
       dialog.getByRole("button", { name: "Submit Ballot" })
     ).toBeFocused();
@@ -677,10 +712,10 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await delayedSubmit.started;
     await expect(dialog).toBeVisible();
     await expect(continueEditing).toBeDisabled();
-    await expect(roundOne).toBeDisabled();
+    await expect(leaveBallot).toBeDisabled();
     await page.keyboard.press("Escape");
     await expect(dialog).toBeVisible();
-    await roundOne.evaluate((button) => {
+    await leaveBallot.evaluate((button) => {
       button.removeAttribute("disabled");
       (button as HTMLButtonElement).click();
     });

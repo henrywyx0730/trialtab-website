@@ -15,7 +15,11 @@ test("Judge Portal initializes authorized tournament context and scopes assignme
   assert.match(source, /assignmentState === "EMPTY"/);
   assert.match(source, /assignmentState === "ERROR"/);
   assert.match(source, /No current pairings are assigned to you/);
-  assert.match(source, /Select an assigned pairing/);
+  // Judge Portal landing lists rounds; the Ballot opens full width with no sidebar.
+  assert.match(source, /Select the round you are scoring to open its Ballot\./);
+  assert.match(source, /Back to Judge Portal/);
+  assert.match(source, /window\.history\.pushState\(/);
+  assert.doesNotMatch(source, /<aside/);
   assert.doesNotMatch(source, /Select a tournament to view your Pairings/);
   assert.doesNotMatch(source, /localStorage|sessionStorage|numtAccount|accessCode/);
 });
@@ -46,5 +50,5 @@ test("Judge Portal uses an accessible modal and explicit notices", () => {
   assert.match(source, /showModal\(\)/);
   assert.match(source, /aria-live="polite"/);
   assert.match(source, /notice\.kind === "ERROR"/);
-  assert.match(source, /\{entries\.length\} assigned/);
+  assert.match(source, /\{props\.entries\.length\} assigned/);
 });

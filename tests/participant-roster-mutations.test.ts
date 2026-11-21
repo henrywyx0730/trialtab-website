@@ -6,6 +6,7 @@ import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
 import type { PrismaClient } from "../app/generated/prisma/client";
 import { createAuthorizationPolicyService } from "../lib/authorization/authorization-policy";
 import { createAuthenticatedAuthorizationService } from "../lib/authorization/authorization-request";
+import { roundRosterVersion } from "../lib/authorization/round-roster-version";
 import { createSessionCsrfToken, parseCsrfKeyring } from "../lib/identity/csrf";
 import { parseSessionSecurityConfiguration } from "../lib/identity/session-cookie";
 import { createSessionLifecycleService } from "../lib/identity/session-lifecycle";
@@ -34,7 +35,12 @@ type RequestOptions = {
   requestOrigin?: string;
   fetchSite?: string;
   contentType?: string;
+  rosterVersion?: string;
 };
+
+const initialRosterVersion = roundRosterVersion([
+  { memberId: "member-a1-one", role: "opening", witnessSlot: null },
+]);
 
 async function makeFixture() {
   const temporary = createDisposableTestDatabase("numt-participant-roster-");
@@ -47,12 +53,13 @@ async function makeFixture() {
   await database.tournament.createMany({
     data: [
       { id: "tournament-a", name: "Tournament A", rounds: 4, format: "4v4" },
-      { id: "tournament-b", name: "Tournament B", rounds: 4, format: "4v4" },
+      { id: "tournament-b", name: "Tournament B", rounds: 4, format: "6v6" },
     ],
   });
   await database.user.createMany({
     data: [
       { id: "admin-a" },
+      { id: "admin-b" },
       { id: "participant-a" },
       { id: "participant-a-second" },
       { id: "participant-b" },
@@ -63,6 +70,7 @@ async function makeFixture() {
   await database.tournamentMembership.createMany({
     data: [
       { id: "membership-admin-a", userId: "admin-a", tournamentId: "tournament-a", role: "ADMIN" },
+      { id: "membership-admin-b", userId: "admin-b", tournamentId: "tournament-b", role: "ADMIN" },
       { id: "membership-participant-a", userId: "participant-a", tournamentId: "tournament-a", role: "PARTICIPANT" },
       { id: "membership-participant-a-second", userId: "participant-a-second", tournamentId: "tournament-a", role: "PARTICIPANT" },
       { id: "membership-participant-b", userId: "participant-b", tournamentId: "tournament-b", role: "PARTICIPANT" },
@@ -113,6 +121,7 @@ async function makeFixture() {
   const issued = new Map<string, Awaited<ReturnType<typeof sessions.createForUser>>>();
   for (const userId of [
     "admin-a",
+    "admin-b",
     "participant-a",
     "participant-a-second",
     "participant-b",
@@ -147,6 +156,7 @@ async function makeFixture() {
       origin: options.requestOrigin ?? origin,
       "sec-fetch-site": options.fetchSite ?? "same-origin",
       "content-type": options.contentType ?? "application/json",
+      "if-match": options.rosterVersion ?? initialRosterVersion,
     });
     if (options.userId) {
       const session = issued.get(options.userId);
@@ -230,22 +240,128 @@ test("roster writes require modern Session, CSRF, trusted Origin, Fetch Metadata
     assert.deepEqual((await currentRoster(database)).map(({ id }) => id), ["old-a", "opponent-a"]);
   }));
 
-test("any valid participant on a Team may atomically replace only that Team's pairing side", () =>
+test("participants cannot replace a Round roster even for their own Team", () =>
   fixture(async ({ database, handlers, request }) => {
     for (const userId of ["participant-a", "participant-a-second"]) {
       const response = await handlers.saveRoster(request({ userId }));
-      assert.equal(response.status, 200);
-      const saved = (await json(response)) as Array<Record<string, unknown>>;
-      assert.deepEqual(
-        saved.map((assignment) => Object.keys(assignment).sort()),
-        saved.map(() => ["memberId", "role", "witnessSlot"])
-      );
-      assert.equal("teamId" in saved[0], false);
+      assert.equal(response.status, 403);
     }
-    const opponent = await database.roundRoleAssignment.findMany({
-      where: { pairingId: "pairing-a", teamId: "team-a2", side: "D" },
-    });
-    assert.deepEqual(opponent.map(({ id }) => id), ["opponent-a"]);
+    assert.deepEqual((await currentRoster(database)).map(({ id }) => id), [
+      "old-a",
+      "opponent-a",
+    ]);
+  }));
+
+test("a stale roster version is rejected without overwriting the newer selection", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const first = await handlers.saveRoster(
+      request({ userId: "admin-a", rosterVersion: initialRosterVersion })
+    );
+    assert.equal(first.status, 200);
+
+    const stale = await handlers.saveRoster(
+      request({
+        userId: "admin-a",
+        rosterVersion: initialRosterVersion,
+        body: validBody({
+          assignments: [
+            {
+              memberId: "member-a1-two",
+              side: "P",
+              role: "opening",
+              witnessSlot: null,
+            },
+          ],
+        }),
+      })
+    );
+    assert.equal(stale.status, 409);
+    assert.deepEqual(await json(stale), { error: "CONCURRENT_MODIFICATION" });
+    assert.deepEqual(
+      (await currentRoster(database))
+        .filter(({ teamId, side }) => teamId === "team-a1" && side === "P")
+        .map(({ memberId, role, witnessSlot }) => ({ memberId, role, witnessSlot }))
+        .sort((a, b) => a.role.localeCompare(b.role)),
+      [
+        { memberId: "member-a1-one", role: "opening", witnessSlot: null },
+        { memberId: "member-a1-two", role: "witness", witnessSlot: 1 },
+      ]
+    );
+  }));
+
+test("6v6 rosters accept the third witness, directing, and crossing slots", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const response = await handlers.saveRoster(
+      request({
+        userId: "admin-b",
+        rosterVersion: roundRosterVersion([]),
+        body: {
+          pairingId: "pairing-b",
+          teamId: "team-b1",
+          side: "P",
+          assignments: [
+            { memberId: "member-b1", side: "P", role: "witness", witnessSlot: 3 },
+            { memberId: "member-b1", side: "P", role: "direct_attorney", witnessSlot: 3 },
+            { memberId: "member-b1", side: "P", role: "cross_attorney", witnessSlot: 3 },
+          ],
+        },
+      })
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      await database.roundRoleAssignment.findMany({
+        where: { pairingId: "pairing-b", teamId: "team-b1", side: "P" },
+        select: { memberId: true, role: true, witnessSlot: true },
+        orderBy: { role: "asc" },
+      }),
+      [
+        { memberId: "member-b1", role: "cross_attorney", witnessSlot: 3 },
+        { memberId: "member-b1", role: "direct_attorney", witnessSlot: 3 },
+        { memberId: "member-b1", role: "witness", witnessSlot: 3 },
+      ]
+    );
+  }));
+
+test("ADMIN selections remain independent across rounds and pairings", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const response = await handlers.saveRoster(
+      request({
+        userId: "admin-a",
+        rosterVersion: roundRosterVersion([]),
+        body: {
+          pairingId: "pairing-other-a",
+          teamId: "team-a2",
+          side: "P",
+          assignments: [
+            {
+              memberId: "member-a2",
+              side: "P",
+              role: "opening",
+              witnessSlot: null,
+            },
+          ],
+        },
+      })
+    );
+    assert.equal(response.status, 200);
+    assert.deepEqual(
+      await database.roundRoleAssignment.findMany({
+        where: { pairingId: "pairing-other-a" },
+        select: { teamId: true, memberId: true, side: true, role: true },
+      }),
+      [
+        {
+          teamId: "team-a2",
+          memberId: "member-a2",
+          side: "P",
+          role: "opening",
+        },
+      ]
+    );
+    assert.deepEqual((await currentRoster(database)).map(({ id }) => id), [
+      "old-a",
+      "opponent-a",
+    ]);
   }));
 
 test("participant roster writes deny same-tournament horizontal and cross-tournament IDOR", () =>
@@ -301,7 +417,7 @@ test("ADMIN roster override remains independent of participant identity but enfo
     );
   }));
 
-test("participant membership, identity, member, and pairing changes are rechecked inside each write", () =>
+test("participant membership and identity changes never grant roster mutation authority", () =>
   fixture(async ({ database, handlers, request }) => {
     await database.tournamentRoleGrant.delete({
       where: { membershipId_role: { membershipId: "membership-participant-a", role: "PARTICIPANT" } },
@@ -331,7 +447,7 @@ test("participant membership, identity, member, and pairing changes are rechecke
       where: { id: "member-a1-two" },
       data: { teamId: "team-a2" },
     });
-    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 404);
+    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 403);
 
     await database.teamMember.update({
       where: { id: "member-a1-two" },
@@ -341,13 +457,13 @@ test("participant membership, identity, member, and pairing changes are rechecke
       where: { id: "pairing-a" },
       data: { prosecutionId: "team-a3" },
     });
-    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 404);
+    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 403);
 
     await database.pairing.update({
       where: { id: "pairing-a" },
       data: { prosecutionId: "team-a1", defenseId: "team-b1" },
     });
-    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 404);
+    assert.equal((await handlers.saveRoster(request({ userId: "participant-a" }))).status, 403);
   }));
 
 test("malformed and duplicate roster assignments are rejected before replacement", () =>
@@ -356,13 +472,14 @@ test("malformed and duplicate roster assignments are rejected before replacement
       validBody({ side: "X" }),
       validBody({ assignments: "not-an-array" }),
       validBody({ assignments: [{ memberId: "member-a1-one", side: "D", role: "opening", witnessSlot: null }] }),
+      validBody({ assignments: [{ memberId: "member-a1-one", side: "P", role: "witness", witnessSlot: 3 }] }),
       validBody({ assignments: [
         { memberId: "member-a1-one", side: "P", role: "opening", witnessSlot: null },
         { memberId: "member-a1-two", side: "P", role: "opening", witnessSlot: null },
       ] }),
     ];
     for (const body of malformed) {
-      const response = await handlers.saveRoster(request({ userId: "participant-a", body }));
+      const response = await handlers.saveRoster(request({ userId: "admin-a", body }));
       assert.equal(response.status, 400);
     }
     assert.deepEqual((await currentRoster(database)).map(({ id }) => id), ["old-a", "opponent-a"]);
@@ -393,24 +510,24 @@ test("a replacement failure rolls back deletion and returns a bounded error", ()
         return operation(transaction);
       })) as typeof database.$transaction;
 
-    const response = await handlers.saveRoster(request({ userId: "participant-a" }));
+    const response = await handlers.saveRoster(request({ userId: "admin-a" }));
     assert.equal(response.status, 503);
     assert.deepEqual((await currentRoster(database)).map(({ id }) => id), ["old-a", "opponent-a"]);
   }));
 
-test("participant authorization storage failure fails closed before roster mutation", () =>
+test("ADMIN authorization storage failure fails closed before roster mutation", () =>
   fixture(async ({ database, handlers, request }) => {
     const originalTransaction = database.$transaction.bind(database);
     database.$transaction = (async (operation: (tx: object) => Promise<unknown>) =>
       originalTransaction(async (tx) => {
         const transaction = new Proxy(tx, {
           get(target, property, receiver) {
-            if (property !== "tournamentIdentity") {
+            if (property !== "tournamentMembership") {
               return Reflect.get(target, property, receiver);
             }
-            return new Proxy(tx.tournamentIdentity, {
+            return new Proxy(tx.tournamentMembership, {
               get(delegate, method, delegateReceiver) {
-                if (method === "findMany") {
+                if (method === "findUnique") {
                   return async () => {
                     throw new Error("private identity storage failure");
                   };
@@ -423,7 +540,7 @@ test("participant authorization storage failure fails closed before roster mutat
         return operation(transaction);
       })) as typeof database.$transaction;
 
-    const response = await handlers.saveRoster(request({ userId: "participant-a" }));
+    const response = await handlers.saveRoster(request({ userId: "admin-a" }));
     assert.equal(response.status, 503);
     assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });
     assert.deepEqual((await currentRoster(database)).map(({ id }) => id), ["old-a", "opponent-a"]);
@@ -463,7 +580,7 @@ test("pairing, TeamMember, and roster delegate failures never become empty-succe
         })) as typeof database.$transaction;
 
       const response = await handlers.saveRoster(
-        request({ userId: "participant-a" })
+        request({ userId: "admin-a" })
       );
       assert.equal(response.status, 503);
       assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });

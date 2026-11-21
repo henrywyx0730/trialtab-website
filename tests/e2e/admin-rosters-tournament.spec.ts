@@ -140,7 +140,8 @@ test("Official Roster re-selecting the current tournament or pairing keeps the s
     await page.goto(`/rosters?tournamentId=${encodeURIComponent(state.tournament.id)}`);
     await expect(pairingSelect(page).locator(`option[value="${state.pairing.id}"]`)).toHaveCount(1);
     await pairingSelect(page).selectOption(state.pairing.id);
-    const opening = page.locator("form select").nth(2);
+    // Opening is the first roster selector inside the form.
+    const opening = page.locator("form select").first();
     const memberId = await opening
       .locator("option", { hasText: "Browser Test Student" })
       .getAttribute("value");

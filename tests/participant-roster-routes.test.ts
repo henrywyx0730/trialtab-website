@@ -196,6 +196,8 @@ test("production participant Team and roster routes enforce relational scope", a
     const participantMembers = (await participantReads[1].json()) as Array<Record<string, unknown>>;
     const participantPairings = (await participantReads[2].json()) as Array<Record<string, unknown>>;
     const participantRoster = (await participantReads[3].json()) as Array<Record<string, unknown>>;
+    const prosecutionRosterVersion = participantReads[3].headers.get("etag");
+    assert.ok(prosecutionRosterVersion);
     assert.deepEqual(participantTeams.map(({ id }) => id), ["team-a1"]);
     assert.deepEqual(participantMembers.map(({ id }) => id), ["member-a1", "member-a1-second"]);
     assert.deepEqual(participantPairings.map(({ id }) => id), ["pairing-a"]);
@@ -236,14 +238,22 @@ test("production participant Team and roster routes enforce relational scope", a
       rosters.GET(new Request("https://numt.example/api/rosters?pairingId=pairing-a&teamId=team-a2&side=D", { headers: headers("admin-a") })),
     ]);
     adminReads.forEach((response) => assert.equal(response.status, 200));
+    const defenseRosterVersion = adminReads[2].headers.get("etag");
+    assert.ok(defenseRosterVersion);
 
-    function rosterPost(userId: string | undefined, body: unknown, includeCsrf = true) {
+    function rosterPost(
+      userId: string | undefined,
+      body: unknown,
+      includeCsrf = true,
+      rosterVersion: string = prosecutionRosterVersion ?? "missing"
+    ) {
       const requestHeaders = headers(userId, includeCsrf);
       if (!includeCsrf) {
         requestHeaders.set("origin", "https://numt.example");
         requestHeaders.set("sec-fetch-site", "same-origin");
         requestHeaders.set("content-type", "application/json");
       }
+      requestHeaders.set("if-match", rosterVersion);
       return rosters.POST(
         new Request("https://numt.example/api/rosters", {
           method: "POST",
@@ -277,15 +287,27 @@ test("production participant Team and roster routes enforce relational scope", a
     assert.equal((await rosterPost("participant-b", participantBody)).status, 404);
     assert.equal(
       (await rosterPost("participant-a", { ...participantBody, teamId: "team-a2", side: "D", assignments: [{ memberId: "member-a2", side: "D", role: "opening", witnessSlot: null }] })).status,
-      404
+      403
     );
-    assert.equal((await rosterPost("participant-a", participantBody)).status, 200);
-    assert.equal(
-      (await rosterPost("participant-a2", { ...participantBody, teamId: "team-a2", side: "D", assignments: [{ memberId: "member-a2", side: "D", role: "opening", witnessSlot: null }] })).status,
-      200
+    const participantSaved = await rosterPost("participant-a", participantBody);
+    assert.equal(participantSaved.status, 403);
+    const defenseBody = { ...participantBody, teamId: "team-a2", side: "D", assignments: [{ memberId: "member-a2", side: "D", role: "opening", witnessSlot: null }] };
+    const defenseSaved = await rosterPost(
+      "participant-a2",
+      defenseBody,
+      true,
+      defenseRosterVersion
     );
+    assert.equal(defenseSaved.status, 403);
     assert.equal(
-      (await rosterPost("admin-a", { ...participantBody, teamId: "team-a2", side: "D", assignments: [{ memberId: "member-a2", side: "D", role: "opening", witnessSlot: null }] })).status,
+      (
+        await rosterPost(
+          "admin-a",
+          defenseBody,
+          true,
+          defenseRosterVersion
+        )
+      ).status,
       200
     );
 

@@ -16,7 +16,7 @@ export type OfficialRosterSaveInput = Readonly<{
   pairingId: string;
   teamId: string;
   side: OfficialRosterSide;
-  selectedWitnesses: readonly string[];
+  expectedRosterVersion: string;
   assignments: readonly OfficialRosterAssignmentInput[];
 }>;
 
@@ -30,11 +30,13 @@ export type OfficialRosterSaveResult =
   | Readonly<{
       kind: "SUCCESS";
       assignments: readonly SavedOfficialRosterAssignment[];
+      version: string;
     }>
   | Readonly<{ kind: "ANONYMOUS" }>
   | Readonly<{ kind: "FORBIDDEN" }>
   | Readonly<{ kind: "NOT_FOUND" }>
   | Readonly<{ kind: "INVALID" }>
+  | Readonly<{ kind: "CONFLICT" }>
   | Readonly<{ kind: "UNAVAILABLE" }>;
 
 function parseSavedAssignment(value: unknown): SavedOfficialRosterAssignment | null {
@@ -62,6 +64,7 @@ function mapFailure(status: number): OfficialRosterSaveResult {
   if (status === 401) return { kind: "ANONYMOUS" };
   if (status === 403) return { kind: "FORBIDDEN" };
   if (status === 404) return { kind: "NOT_FOUND" };
+  if (status === 409) return { kind: "CONFLICT" };
   if (status === 400 || status === 413) return { kind: "INVALID" };
   return { kind: "UNAVAILABLE" };
 }
@@ -78,8 +81,16 @@ export async function saveOfficialRoster(
       "/api/rosters",
       {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(input),
+        headers: {
+          "Content-Type": "application/json",
+          "If-Match": input.expectedRosterVersion,
+        },
+        body: JSON.stringify({
+          pairingId: input.pairingId,
+          teamId: input.teamId,
+          side: input.side,
+          assignments: input.assignments,
+        }),
       },
       fetchImplementation
     );
@@ -95,9 +106,12 @@ export async function saveOfficialRoster(
     if (assignments.some((assignment) => assignment === null)) {
       return { kind: "UNAVAILABLE" };
     }
+    const version = response.headers.get("etag");
+    if (!version) return { kind: "UNAVAILABLE" };
     return {
       kind: "SUCCESS",
       assignments: assignments as SavedOfficialRosterAssignment[],
+      version,
     };
   } catch {
     return { kind: "UNAVAILABLE" };
@@ -116,6 +130,8 @@ export function officialRosterSaveMessage(result: OfficialRosterSaveResult) {
       return "This pairing, team, or student is no longer available. Reload the page, then try again.";
     case "INVALID":
       return "Check the roster assignments, then try again.";
+    case "CONFLICT":
+      return "This roster changed after you opened it. Reload the roster before saving again.";
     case "UNAVAILABLE":
       return "TrialTab could not save this roster. No change was confirmed. Try again.";
   }

@@ -4,9 +4,17 @@ import {
   authenticationJsonResponse,
   readBoundedJsonObject,
 } from "@/lib/identity/authentication-http-security";
+import {
+  isRetryableSerializableTransactionError,
+  runSerializableTransactionWithRetry,
+} from "@/lib/database/serializable-transaction";
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
+import {
+  readExpectedRoundRosterVersion,
+  roundRosterVersion,
+} from "./round-roster-version";
 
 type AuthenticationContext = Readonly<{
   userId: string;
@@ -31,7 +39,10 @@ type RosterAssignment = Readonly<{
   witnessSlot: number | null;
 }>;
 
-type RosterMutationErrorCode = "INVALID_REQUEST" | "RESOURCE_NOT_FOUND";
+type RosterMutationErrorCode =
+  | "INVALID_REQUEST"
+  | "RESOURCE_NOT_FOUND"
+  | "CONCURRENT_MODIFICATION";
 
 class RosterMutationError extends Error {
   constructor(readonly code: RosterMutationErrorCode) {
@@ -43,9 +54,9 @@ class RosterMutationError extends Error {
 const roleSlots = new Map<string, ReadonlySet<number | null>>([
   ["opening", new Set([null])],
   ["closing", new Set([null])],
-  ["witness", new Set([1, 2])],
-  ["direct_attorney", new Set([1, 2])],
-  ["cross_attorney", new Set([1, 2])],
+  ["witness", new Set([1, 2, 3])],
+  ["direct_attorney", new Set([1, 2, 3])],
+  ["cross_attorney", new Set([1, 2, 3])],
 ]);
 
 function reject(code: RosterMutationErrorCode): never {
@@ -66,7 +77,7 @@ function readSide(value: unknown): RosterSide {
 
 function readWitnessSlot(value: unknown) {
   if (value === null) return null;
-  if (value === 1 || value === 2) return value;
+  if (value === 1 || value === 2 || value === 3) return value;
   reject("INVALID_REQUEST");
 }
 
@@ -122,20 +133,34 @@ function errorResponse(error: unknown) {
     );
   }
   if (error instanceof RosterMutationError) {
+    if (error.code === "CONCURRENT_MODIFICATION") {
+      return authenticationJsonResponse({ error: error.code }, 409);
+    }
     return authenticationJsonResponse(
       { error: error.code },
       error.code === "INVALID_REQUEST" ? 400 : 404
     );
   }
+  if (isRetryableSerializableTransactionError(error)) {
+    return authenticationJsonResponse(
+      { error: "CONCURRENT_MODIFICATION" },
+      409
+    );
+  }
   return authenticationJsonResponse({ error: "SERVICE_UNAVAILABLE" }, 503);
 }
 
-function rosterJsonResponse(body: unknown, status: number) {
+function rosterJsonResponse(
+  body: unknown,
+  status: number,
+  version: string
+) {
   return Response.json(body, {
     status,
     headers: {
       "Cache-Control": "private, no-store",
       Vary: "Origin, Sec-Fetch-Site",
+      ETag: version,
     },
   });
 }
@@ -154,22 +179,36 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
       const teamId = requiredString(input.teamId);
       const side = readSide(input.side);
       const assignments = readAssignments(input.assignments, side);
+      const expectedVersion = readExpectedRoundRosterVersion(request);
+      if (!expectedVersion) reject("INVALID_REQUEST");
 
-      const saved = await dependencies.database.$transaction(async (tx) => {
+      const saved = await runSerializableTransactionWithRetry(
+        dependencies.database,
+        async (tx) => {
         const pairing = await tx.pairing.findUnique({
           where: { id: pairingId },
           select: {
             tournamentId: true,
             prosecutionId: true,
             defenseId: true,
+            tournament: { select: { format: true } },
           },
         });
         if (!pairing) reject("RESOURCE_NOT_FOUND");
 
+        const witnessCount = pairing.tournament.format === "6v6" ? 3 : 2;
+        if (
+          assignments.some(
+            ({ witnessSlot }) =>
+              witnessSlot !== null && witnessSlot > witnessCount
+          )
+        ) {
+          reject("INVALID_REQUEST");
+        }
+
         const policy = createAuthorizationPolicyService({ database: tx });
-        let membership;
         try {
-          membership = await policy.requireTournamentMembership({
+          await policy.requireTournamentAdmin({
             userId: actor.userId,
             tournamentId: pairing.tournamentId,
           });
@@ -178,19 +217,16 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
             error instanceof AuthorizationError &&
             error.code === "FORBIDDEN"
           ) {
-            throw new AuthorizationError("RESOURCE_NOT_FOUND");
+            try {
+              await policy.requireTournamentMembership({
+                userId: actor.userId,
+                tournamentId: pairing.tournamentId,
+              });
+            } catch {
+              throw new AuthorizationError("RESOURCE_NOT_FOUND");
+            }
           }
           throw error;
-        }
-
-        if (membership.roles.includes("PARTICIPANT")) {
-          const participant = await policy.requireTournamentParticipant({
-            userId: actor.userId,
-            tournamentId: pairing.tournamentId,
-          });
-          if (participant.teamId !== teamId) reject("RESOURCE_NOT_FOUND");
-        } else if (!membership.roles.includes("ADMIN")) {
-          throw new AuthorizationError("FORBIDDEN");
         }
 
         const expectedTeamId =
@@ -217,6 +253,14 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
         });
         if (memberCount !== memberIds.length) reject("RESOURCE_NOT_FOUND");
 
+        const currentAssignments = await tx.roundRoleAssignment.findMany({
+          where: { pairingId, teamId, side },
+          select: { memberId: true, role: true, witnessSlot: true },
+        });
+        if (roundRosterVersion(currentAssignments) !== expectedVersion) {
+          reject("CONCURRENT_MODIFICATION");
+        }
+
         await tx.roundRoleAssignment.deleteMany({
           where: { pairingId, teamId, side },
         });
@@ -240,7 +284,7 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
         });
       });
 
-      return rosterJsonResponse(saved, 200);
+      return rosterJsonResponse(saved, 200, roundRosterVersion(saved));
     } catch (error) {
       return errorResponse(error);
     }

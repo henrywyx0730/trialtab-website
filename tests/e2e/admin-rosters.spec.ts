@@ -113,7 +113,8 @@ test("Official Roster ignores a late roster response for a superseded pairing", 
     await selects.nth(0).selectOption(state.tournament.id);
     await expect(selects.nth(1).locator(`option[value="${state.pairing.id}"]`)).toHaveCount(1);
     await selects.nth(1).selectOption(state.pairing.id);
-    const opening = page.locator("form select").nth(2);
+    // Opening is the first roster selector inside the form.
+    const opening = page.locator("form select").first();
     await expect(opening.locator("option", { hasText: "Browser Test Student" })).toHaveCount(1);
     await page.waitForLoadState("networkidle");
     // Visit another pairing (its roster response is delayed), then return

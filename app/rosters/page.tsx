@@ -19,9 +19,6 @@ import {
   saveOfficialRoster,
 } from "@/lib/authorization/admin-roster-client";
 
-const STATE_WITNESSES = ["Morgan Hale", "Taylor Brooks", "Avery Reed, M.D."];
-const DEFENSE_WITNESSES = ["Alex Carter", "Riley Stone, M.D.", "Jordan Miller"];
-
 const TOURNAMENT_UNAVAILABLE =
   "This tournament is unavailable or your ADMIN access has changed.";
 
@@ -113,7 +110,10 @@ function makeKey(side: "P" | "D", role: string, witnessSlot: number | null) {
   return `${side}-${role}-${witnessSlot ?? "none"}`;
 }
 
-function buildRosterRoles(side: "P" | "D"): RosterRole[] {
+function buildRosterRoles(
+  side: "P" | "D",
+  witnessCount: number
+): RosterRole[] {
   return [
     {
       key: makeKey(side, "opening", null),
@@ -123,38 +123,34 @@ function buildRosterRoles(side: "P" | "D"): RosterRole[] {
       label: side === "P" ? "π Opening Attorney" : "Δ Opening Attorney",
       memberId: "",
     },
-    {
-      key: makeKey(side, "witness", 1),
-      side,
-      role: "witness",
-      witnessSlot: 1,
-      label: "Witness 1 Performer",
-      memberId: "",
-    },
-    {
-      key: makeKey(side, "direct_attorney", 1),
-      side,
-      role: "direct_attorney",
-      witnessSlot: 1,
-      label: "Witness 1 Directing Attorney",
-      memberId: "",
-    },
-    {
-      key: makeKey(side, "witness", 2),
-      side,
-      role: "witness",
-      witnessSlot: 2,
-      label: "Witness 2 Performer",
-      memberId: "",
-    },
-    {
-      key: makeKey(side, "direct_attorney", 2),
-      side,
-      role: "direct_attorney",
-      witnessSlot: 2,
-      label: "Witness 2 Directing Attorney",
-      memberId: "",
-    },
+    ...Array.from({ length: witnessCount }, (_, index) => index + 1).flatMap(
+      (slot) => [
+        {
+          key: makeKey(side, "witness", slot),
+          side,
+          role: "witness",
+          witnessSlot: slot,
+          label: `Witness ${slot} Performer`,
+          memberId: "",
+        },
+        {
+          key: makeKey(side, "direct_attorney", slot),
+          side,
+          role: "direct_attorney",
+          witnessSlot: slot,
+          label: `Witness ${slot} Directing Attorney`,
+          memberId: "",
+        },
+        {
+          key: makeKey(side, "cross_attorney", slot),
+          side,
+          role: "cross_attorney",
+          witnessSlot: slot,
+          label: `Opposing Witness ${slot} Crossing Attorney`,
+          memberId: "",
+        },
+      ] satisfies RosterRole[]
+    ),
     {
       key: makeKey(side, "closing", null),
       side,
@@ -183,14 +179,13 @@ export default function RostersPage() {
     teamId: string;
     members: TeamMember[];
   }>({ teamId: "", members: [] });
-  const [witness1, setWitness1] = useState(STATE_WITNESSES[0]);
-  const [witness2, setWitness2] = useState(STATE_WITNESSES[1]);
-  const [roles, setRoles] = useState<RosterRole[]>(buildRosterRoles("P"));
+  const [roles, setRoles] = useState<RosterRole[]>(buildRosterRoles("P", 2));
   const [message, setMessage] = useState("");
   const [saving, setSaving] = useState(false);
   // Key of the pairing/team/side whose saved roster is in the form; Save stays
   // disabled until it matches the current selection.
   const [loadedRosterKey, setLoadedRosterKey] = useState("");
+  const [loadedRosterVersion, setLoadedRosterVersion] = useState("");
 
   const tournaments = access.kind === "AUTHORIZED" ? access.tournaments : [];
   const pairingsStatus =
@@ -204,6 +199,11 @@ export default function RostersPage() {
     () => pairings.find((pairing) => pairing.id === selectedPairingId),
     [pairings, selectedPairingId]
   );
+
+  const selectedTournament = tournaments.find(
+    (tournament) => tournament.id === selectedTournamentId
+  );
+  const witnessCount = selectedTournament?.format === "6v6" ? 3 : 2;
 
   const selectedTeam = useMemo(() => {
     if (!selectedPairing) return null;
@@ -221,9 +221,10 @@ export default function RostersPage() {
     selectedPairing && selectedTeam
       ? rosterKey(selectedPairing.id, selectedTeam.id, side)
       : "";
-  const rosterReady = currentRosterKey !== "" && loadedRosterKey === currentRosterKey;
-
-  const witnessPool = side === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
+  const rosterReady =
+    currentRosterKey !== "" &&
+    loadedRosterKey === currentRosterKey &&
+    loadedRosterVersion !== "";
 
   useEffect(() => {
     let active = true;
@@ -317,7 +318,15 @@ export default function RostersPage() {
       }
       const data = body as SavedAssignment[];
 
-      const nextRoles = buildRosterRoles(side).map((role) => {
+      const version = res.headers.get("etag");
+      if (!version) {
+        setLoadedRosterKey("");
+        setLoadedRosterVersion("");
+        setMessage("The saved roster version could not be verified. Reload the page before saving.");
+        return;
+      }
+
+      const nextRoles = buildRosterRoles(side, witnessCount).map((role) => {
         const saved = data.find(
           (assignment) =>
             assignment.role === role.role &&
@@ -329,13 +338,14 @@ export default function RostersPage() {
 
       setRoles(nextRoles);
       setLoadedRosterKey(key);
+      setLoadedRosterVersion(version);
     }
 
     loadSavedRoster();
     return () => {
       current = false;
     };
-  }, [selectedPairingId, selectedTeam?.id, side]);
+  }, [selectedPairingId, selectedTeam?.id, side, witnessCount]);
 
   function updateRole(key: string, memberId: string) {
     setRoles((current) =>
@@ -355,23 +365,26 @@ export default function RostersPage() {
     setSelectedTournamentId(tournament.id);
     setLoadedPairings({ tournamentId: tournament.id, status: "LOADING", pairings: [] });
     setSelectedPairingId("");
-    setRoles(buildRosterRoles(side));
+    setRoles(buildRosterRoles(side, tournament.format === "6v6" ? 3 : 2));
+    setLoadedRosterKey("");
+    setLoadedRosterVersion("");
     setMessage("");
   }
 
   function selectPairing(id: string) {
     if (id === selectedPairingId) return;
     setSelectedPairingId(id);
-    setRoles(buildRosterRoles(side));
+    setRoles(buildRosterRoles(side, witnessCount));
+    setLoadedRosterKey("");
+    setLoadedRosterVersion("");
     setMessage("");
   }
 
   function changeSide(nextSide: "P" | "D") {
-    const nextPool = nextSide === "P" ? STATE_WITNESSES : DEFENSE_WITNESSES;
     setSide(nextSide);
-    setWitness1(nextPool[0]);
-    setWitness2(nextPool[1]);
-    setRoles(buildRosterRoles(nextSide));
+    setRoles(buildRosterRoles(nextSide, witnessCount));
+    setLoadedRosterKey("");
+    setLoadedRosterVersion("");
     setMessage("");
   }
 
@@ -389,18 +402,13 @@ export default function RostersPage() {
       return;
     }
 
-    if (witness1 === witness2) {
-      setMessage("Witness 1 and Witness 2 cannot be the same.");
-      return;
-    }
-
     setSaving(true);
     try {
       const result = await saveOfficialRoster({
         pairingId: selectedPairing.id,
         teamId: selectedTeam.id,
         side,
-        selectedWitnesses: [witness1, witness2],
+        expectedRosterVersion: loadedRosterVersion,
         assignments: roles.map((role) => ({
           memberId: role.memberId,
           side: role.side,
@@ -408,6 +416,12 @@ export default function RostersPage() {
           witnessSlot: role.witnessSlot,
         })),
       });
+      if (result.kind === "SUCCESS") {
+        setLoadedRosterVersion(result.version);
+      } else if (result.kind === "CONFLICT") {
+        setLoadedRosterKey("");
+        setLoadedRosterVersion("");
+      }
       setMessage(officialRosterSaveMessage(result));
     } finally {
       setSaving(false);
@@ -427,7 +441,7 @@ export default function RostersPage() {
             Official Roster
           </h1>
           <p className="mt-2 text-black">
-            2026 Summer format: each side selects 2 witnesses from a pool of 3, then assigns student roles.
+            Assign the actual participants performing each role for this pairing and round.
           </p>
         </div>
 
@@ -491,7 +505,6 @@ export default function RostersPage() {
               value={side}
               onChange={(e) => changeSide(e.target.value as "P" | "D")}
             >
-              <option value="">--</option>
               <option value="P">
                 π Team {selectedPairing?.prosecutionTeam?.teamNumber || "?"}
               </option>
@@ -508,49 +521,13 @@ export default function RostersPage() {
         >
           <div>
             <h2 className="text-xl font-semibold text-black">
-              {side === "P" ? "π / State" : "Δ / Defense"}
+              {side === "P" ? "π / Prosecution" : "Δ / Defense"}
               {selectedTeam ? ` · Team ${selectedTeam.teamNumber}` : ""}
             </h2>
             <p className="mt-1 text-sm text-black">
-              Select 2 witnesses, then assign opening, each witness performer, each directing attorney, and closing. Cross-examination attorneys are not locked on this roster.
+              Assign opening, closing, witness performers, directing attorneys, and crossing attorneys. Leave a role Unassigned when the roster is not yet complete.
             </p>
           </div>
-
-          <section className="grid gap-5 md:grid-cols-2">
-            <div>
-              <label className="block text-sm font-medium text-black">
-                Witness 1 Selected
-              </label>
-              <select
-                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                value={witness1}
-                onChange={(e) => setWitness1(e.target.value)}
-              >
-                {witnessPool.map((witness) => (
-                  <option key={witness} value={witness}>
-                    {witness}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-black">
-                Witness 2 Selected
-              </label>
-              <select
-                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-                value={witness2}
-                onChange={(e) => setWitness2(e.target.value)}
-              >
-                {witnessPool.map((witness) => (
-                  <option key={witness} value={witness}>
-                    {witness}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </section>
 
           <section className="space-y-4">
             <div className="rounded-xl border border-neutral-300 bg-white p-4">
@@ -564,7 +541,7 @@ export default function RostersPage() {
                   updateRole(makeKey(side, "opening", null), e.target.value)
                 }
               >
-                <option value="">--</option>
+                <option value="">Unassigned</option>
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
@@ -573,14 +550,17 @@ export default function RostersPage() {
               </select>
             </div>
 
-            {[1, 2].map((slot) => {
-              const selectedWitness = slot === 1 ? witness1 : witness2;
+            {Array.from({ length: witnessCount }, (_, index) => index + 1).map((slot) => {
               const witnessRole = roles.find(
                 (role) => role.role === "witness" && role.witnessSlot === slot
               );
               const directAttorneyRole = roles.find(
                 (role) =>
                   role.role === "direct_attorney" && role.witnessSlot === slot
+              );
+              const crossAttorneyRole = roles.find(
+                (role) =>
+                  role.role === "cross_attorney" && role.witnessSlot === slot
               );
 
               return (
@@ -590,14 +570,14 @@ export default function RostersPage() {
                 >
                   <div className="mb-4 border-b border-neutral-300 pb-3">
                     <p className="font-semibold text-black">
-                      Witness {slot}: {selectedWitness}
+                      Witness slot {slot}
                     </p>
                     <p className="mt-1 text-sm text-black">
-                      Assign the student playing this witness and the directing attorney.
+                      Assign this side&apos;s witness performer and directing attorney, plus the attorney crossing the opposing side&apos;s witness in this slot.
                     </p>
                   </div>
 
-                  <div className="grid gap-4 md:grid-cols-2">
+                  <div className="grid gap-4 md:grid-cols-3">
                     <div>
                       <label className="block text-sm font-medium text-black">
                         Witness Performer
@@ -612,7 +592,7 @@ export default function RostersPage() {
                           )
                         }
                       >
-                        <option value="">--</option>
+                        <option value="">Unassigned</option>
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name}
@@ -635,7 +615,30 @@ export default function RostersPage() {
                           )
                         }
                       >
-                        <option value="">--</option>
+                        <option value="">Unassigned</option>
+                        {members.map((member) => (
+                          <option key={member.id} value={member.id}>
+                            {member.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-sm font-medium text-black">
+                        Crossing Attorney
+                      </label>
+                      <select
+                        className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                        value={crossAttorneyRole?.memberId || ""}
+                        onChange={(e) =>
+                          updateRole(
+                            makeKey(side, "cross_attorney", slot),
+                            e.target.value
+                          )
+                        }
+                      >
+                        <option value="">Unassigned</option>
                         {members.map((member) => (
                           <option key={member.id} value={member.id}>
                             {member.name}
@@ -659,7 +662,7 @@ export default function RostersPage() {
                   updateRole(makeKey(side, "closing", null), e.target.value)
                 }
               >
-                <option value="">--</option>
+                <option value="">Unassigned</option>
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name}
@@ -684,19 +687,6 @@ export default function RostersPage() {
           )}
         </form>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <h2 className="text-xl font-semibold text-black">Witness Pools</h2>
-          <div className="mt-4 grid gap-4 md:grid-cols-2">
-            <div className="rounded-xl border border-neutral-300 bg-white p-4">
-              <p className="font-semibold">π / State</p>
-              <p className="mt-2 text-sm">{STATE_WITNESSES.join(", ")}</p>
-            </div>
-            <div className="rounded-xl border border-neutral-300 bg-white p-4">
-              <p className="font-semibold">Δ / Defense</p>
-              <p className="mt-2 text-sm">{DEFENSE_WITNESSES.join(", ")}</p>
-            </div>
-          </div>
-        </section>
           </>
         )}
       </div>

@@ -36,6 +36,27 @@ export type JudgePairing = Readonly<{
   isChampionship: boolean;
   prosecutionTeam: TeamSummary;
   defenseTeam: TeamSummary;
+  roleAssignments: readonly JudgeRoleAssignment[];
+  teamMembers: readonly JudgeTeamMember[];
+}>;
+
+// Imported TeamMember names for a pairing's two teams (award candidates).
+export type JudgeTeamMember = Readonly<{
+  side: "P" | "D";
+  name: string;
+  preferredRole: "Attorney" | "Witness" | "Both" | null;
+}>;
+
+export type JudgeRoleAssignment = Readonly<{
+  side: "P" | "D";
+  role:
+    | "opening"
+    | "closing"
+    | "direct_attorney"
+    | "witness"
+    | "cross_attorney";
+  witnessSlot: number | null;
+  participantName: string;
 }>;
 
 export type SavedBallotScore = Readonly<{
@@ -75,6 +96,7 @@ export type ScoreField = Readonly<{
   category: string;
   slot: number | null;
   label: string;
+  participantName: string | null;
   value: string;
   comment: string;
 }>;
@@ -175,6 +197,47 @@ function parseTeam(value: unknown): TeamSummary | null {
   return { id: value.id, teamNumber: value.teamNumber, name: value.name };
 }
 
+function parseRoleAssignment(value: unknown): JudgeRoleAssignment | null {
+  if (
+    !isObject(value) ||
+    (value.side !== "P" && value.side !== "D") ||
+    !["opening", "closing", "direct_attorney", "witness", "cross_attorney"].includes(
+      String(value.role)
+    ) ||
+    (value.witnessSlot !== null && !Number.isSafeInteger(value.witnessSlot)) ||
+    !stringValue(value.participantName) ||
+    !value.participantName.trim()
+  ) {
+    return null;
+  }
+  return {
+    side: value.side,
+    role: value.role as JudgeRoleAssignment["role"],
+    witnessSlot: value.witnessSlot as number | null,
+    participantName: value.participantName,
+  };
+}
+
+function parseTeamMember(value: unknown): JudgeTeamMember | null {
+  if (
+    !isObject(value) ||
+    (value.side !== "P" && value.side !== "D") ||
+    !stringValue(value.name) ||
+    !value.name.trim() ||
+    (value.preferredRole !== null &&
+      value.preferredRole !== "Attorney" &&
+      value.preferredRole !== "Witness" &&
+      value.preferredRole !== "Both")
+  ) {
+    return null;
+  }
+  return {
+    side: value.side,
+    name: value.name,
+    preferredRole: value.preferredRole as JudgeTeamMember["preferredRole"],
+  };
+}
+
 function parseTournament(value: unknown): TournamentMembershipOption | null {
   if (
     !isObject(value) ||
@@ -203,13 +266,26 @@ function parsePairing(value: unknown): JudgePairing | null {
     !stringValue(value.tournamentId) ||
     !Number.isSafeInteger(value.roundNumber) ||
     !nullableString(value.room) ||
-    typeof value.isChampionship !== "boolean"
+    typeof value.isChampionship !== "boolean" ||
+    !Array.isArray(value.roleAssignments)
   ) {
     return null;
   }
   const prosecutionTeam = parseTeam(value.prosecutionTeam);
   const defenseTeam = parseTeam(value.defenseTeam);
-  if (!prosecutionTeam || !defenseTeam) return null;
+  const roleAssignments = value.roleAssignments.map(parseRoleAssignment);
+  // Older responses without a member list simply offer free-text awards.
+  const teamMembers = Array.isArray(value.teamMembers)
+    ? value.teamMembers.map(parseTeamMember)
+    : [];
+  if (
+    !prosecutionTeam ||
+    !defenseTeam ||
+    roleAssignments.some((assignment) => !assignment) ||
+    teamMembers.some((member) => !member)
+  ) {
+    return null;
+  }
   return {
     id: value.id,
     tournamentId: value.tournamentId,
@@ -218,6 +294,8 @@ function parsePairing(value: unknown): JudgePairing | null {
     isChampionship: value.isChampionship,
     prosecutionTeam,
     defenseTeam,
+    roleAssignments: roleAssignments as JudgeRoleAssignment[],
+    teamMembers: teamMembers as JudgeTeamMember[],
   };
 }
 
@@ -327,7 +405,8 @@ function fieldKey(side: "P" | "D", category: string, slot: number | null) {
 
 export function buildScoreFields(
   format: "4v4" | "6v6",
-  savedScores: readonly SavedBallotScore[] = []
+  savedScores: readonly SavedBallotScore[] = [],
+  roleAssignments: readonly JudgeRoleAssignment[] = []
 ): ScoreField[] {
   const values = new Map(
     savedScores.map((score) => [
@@ -335,7 +414,10 @@ export function buildScoreFields(
       { value: String(score.value), comment: score.comment ?? "" },
     ])
   );
-  const fields: Omit<ScoreField, "key" | "value" | "comment">[] = [
+  const fields: Omit<
+    ScoreField,
+    "key" | "participantName" | "value" | "comment"
+  >[] = [
     { side: "P", category: "opening", slot: null, label: "Opening Statement" },
     { side: "D", category: "opening", slot: null, label: "Opening Statement" },
   ];
@@ -356,9 +438,25 @@ export function buildScoreFields(
   return fields.map((field) => {
     const key = fieldKey(field.side, field.category, field.slot);
     const saved = values.get(key);
+    const role =
+      field.category === "direct_exam"
+        ? "direct_attorney"
+        : field.category === "witness_direct" ||
+            field.category === "witness_cross"
+          ? "witness"
+          : field.category === "cross_exam"
+            ? "cross_attorney"
+            : field.category;
+    const assignment = roleAssignments.find(
+      (candidate) =>
+        candidate.side === field.side &&
+        candidate.role === role &&
+        candidate.witnessSlot === field.slot
+    );
     return {
       ...field,
       key,
+      participantName: assignment?.participantName ?? null,
       value: saved?.value ?? "",
       comment: saved?.comment ?? "",
     };
@@ -389,6 +487,27 @@ export function buildAwardFields(
     }
   }
   return fields;
+}
+
+// Award candidates for one rank: the complete imported rosters of both teams
+// in the pairing, in both categories. Roles are not known in advance (the
+// workbook has no reliable role column), so nothing is filtered by preferred
+// role or Round roster. Only a member already ranked elsewhere in the SAME
+// category is excluded; the same student may be ranked in both categories.
+export function awardCandidates(
+  award: AwardField,
+  awards: readonly AwardField[],
+  pairing: Pick<JudgePairing, "teamMembers">
+): readonly JudgeTeamMember[] {
+  const used = new Set(
+    awards
+      .filter(
+        (item) =>
+          item.category === award.category && item.key !== award.key && item.studentName.trim()
+      )
+      .map((item) => `${item.side}:${item.studentName.trim()}`)
+  );
+  return pairing.teamMembers.filter((member) => !used.has(`${member.side}:${member.name}`));
 }
 
 export function calculateBallotPreview(scoreFields: readonly ScoreField[]) {

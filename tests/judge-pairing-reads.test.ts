@@ -106,6 +106,13 @@ async function makeFixture() {
       { id: "team-b2", tournamentId: "tournament-b", teamNumber: "202", name: "Delta" },
     ],
   });
+  await database.teamMember.createMany({
+    data: [
+      { id: "member-a1-opening", teamId: "team-a1", name: "A Opening" },
+      { id: "member-a1-witness", teamId: "team-a1", name: "A Witness" },
+      { id: "member-a2-cross", teamId: "team-a2", name: "B Crossing" },
+    ],
+  });
   await database.pairing.createMany({
     data: [
       {
@@ -232,6 +239,36 @@ async function makeFixture() {
       },
     ],
   });
+  await database.roundRoleAssignment.createMany({
+    data: [
+      {
+        id: "roster-a1-opening",
+        pairingId: "pairing-a1",
+        teamId: "team-a1",
+        memberId: "member-a1-opening",
+        side: "P",
+        role: "opening",
+      },
+      {
+        id: "roster-a1-witness",
+        pairingId: "pairing-a1",
+        teamId: "team-a1",
+        memberId: "member-a1-witness",
+        side: "P",
+        role: "witness",
+        witnessSlot: 1,
+      },
+      {
+        id: "roster-a2-cross",
+        pairingId: "pairing-a1",
+        teamId: "team-a2",
+        memberId: "member-a2-cross",
+        side: "D",
+        role: "cross_attorney",
+        witnessSlot: 1,
+      },
+    ],
+  });
   await database.ballot.create({
     data: {
       id: "private-ballot",
@@ -331,6 +368,16 @@ test("assigned Judge sees only authoritative relational Pairings with a minimal 
         isChampionship: false,
         prosecutionTeam: { id: "team-a1", teamNumber: "101", name: "Alpha" },
         defenseTeam: { id: "team-a2", teamNumber: "102", name: "Beta" },
+        roleAssignments: [
+          { side: "P", role: "opening", witnessSlot: null, participantName: "A Opening" },
+          { side: "P", role: "witness", witnessSlot: 1, participantName: "A Witness" },
+          { side: "D", role: "cross_attorney", witnessSlot: 1, participantName: "B Crossing" },
+        ],
+        teamMembers: [
+          { side: "P", name: "A Opening", preferredRole: null },
+          { side: "P", name: "A Witness", preferredRole: null },
+          { side: "D", name: "B Crossing", preferredRole: null },
+        ],
       },
       {
         id: "pairing-a3-submitted",
@@ -340,12 +387,73 @@ test("assigned Judge sees only authoritative relational Pairings with a minimal 
         isChampionship: false,
         prosecutionTeam: { id: "team-a1", teamNumber: "101", name: "Alpha" },
         defenseTeam: { id: "team-a2", teamNumber: "102", name: "Beta" },
+        roleAssignments: [],
+        teamMembers: [
+          { side: "P", name: "A Opening", preferredRole: null },
+          { side: "P", name: "A Witness", preferredRole: null },
+          { side: "D", name: "B Crossing", preferredRole: null },
+        ],
       },
     ]);
     assert.doesNotMatch(
       JSON.stringify(body),
       /ballot|score|judgeName|presiding|scoring|accessCode|email|notes|private/i
     );
+  }));
+
+test("corrupt, duplicate, or cross-team Round roster rows are never shown and never block Judges", () =>
+  fixture(async ({ database, handle, request }) => {
+    await database.teamMember.create({
+      data: { id: "member-a1-second", teamId: "team-a1", name: "A Second Witness" },
+    });
+    await database.roundRoleAssignment.createMany({
+      data: [
+        // Cross-team: a Prosecution member stored on the Defense side.
+        {
+          id: "roster-corrupt-cross-team",
+          pairingId: "pairing-a1",
+          teamId: "team-a2",
+          memberId: "member-a1-opening",
+          side: "D",
+          role: "opening",
+        },
+        // Duplicate: a second Prosecution witness in slot 1 makes slot 1 ambiguous.
+        {
+          id: "roster-duplicate-witness",
+          pairingId: "pairing-a1",
+          teamId: "team-a1",
+          memberId: "member-a1-second",
+          side: "P",
+          role: "witness",
+          witnessSlot: 1,
+        },
+        // Out-of-format slot for a 4v4 tournament.
+        {
+          id: "roster-invalid-slot",
+          pairingId: "pairing-a1",
+          teamId: "team-a1",
+          memberId: "member-a1-second",
+          side: "P",
+          role: "direct_attorney",
+          witnessSlot: 3,
+        },
+      ],
+    });
+    const response = await handle(request("judge-user-a"));
+    assert.equal(response.status, 200);
+    const body = (await json(response)) as Array<{
+      id: string;
+      roleAssignments: Array<{ side: string; role: string; witnessSlot: number | null; participantName: string }>;
+    }>;
+    const pairing = body.find((entry) => entry.id === "pairing-a1");
+    assert.deepEqual(pairing?.roleAssignments, [
+      { side: "P", role: "opening", witnessSlot: null, participantName: "A Opening" },
+      { side: "D", role: "cross_attorney", witnessSlot: 1, participantName: "B Crossing" },
+    ]);
+    // The ambiguous roster row is not shown as a role; the member remains an
+    // award candidate because they are on the team.
+    assert.doesNotMatch(JSON.stringify(pairing?.roleAssignments), /A Second Witness/);
+    assert.doesNotMatch(JSON.stringify(body), /member-/);
   }));
 
 test("multiple Judges assigned to one Pairing can each see only their own scope", () =>
@@ -441,3 +549,21 @@ test("storage failure returns a bounded private 503 response", async () => {
   assert.equal(response.headers.get("cache-control"), "private, no-store");
   assert.deepEqual(await json(response), { error: "SERVICE_UNAVAILABLE" });
 });
+
+test("Judges receive only names and preferred roles of their assigned pairings' two teams", () =>
+  fixture(async ({ database, handle, request }) => {
+    const response = await handle(request("judge-user-a"));
+    assert.equal(response.status, 200);
+    const body = (await json(response)) as Array<{
+      id: string;
+      teamMembers: Array<{ side: string; name: string; preferredRole: string | null }>;
+    }>;
+    const pairing = body.find((entry) => entry.id === "pairing-a1")!;
+    assert.deepEqual(pairing.teamMembers, [
+      { side: "P", name: "A Opening", preferredRole: null },
+      { side: "P", name: "A Witness", preferredRole: null },
+      { side: "D", name: "B Crossing", preferredRole: null },
+    ]);
+    assert.doesNotMatch(JSON.stringify(body), /member-|notes|characterName/);
+    assert.ok(await database.teamMember.count() >= 3);
+  }));

@@ -51,6 +51,106 @@ function requiredTournamentId(request: Request) {
   return value;
 }
 
+const rosterRoleOrder = new Map([
+  ["opening", 0],
+  ["witness", 1],
+  ["direct_attorney", 2],
+  ["cross_attorney", 3],
+  ["closing", 4],
+]);
+
+type JudgePairingRoster = Readonly<{
+  prosecutionId: string;
+  defenseId: string;
+  tournament: Readonly<{ format: string }>;
+  roleAssignments: readonly Readonly<{
+    teamId: string;
+    side: string;
+    role: string;
+    witnessSlot: number | null;
+    member: Readonly<{ teamId: string; name: string }>;
+  }>[];
+}>;
+
+// Judges see only participant names that are unambiguous and belong to the
+// correct team for that side. Any invalid row (wrong team or side, bad slot,
+// blank name) and every row of a duplicated role is omitted, so the Ballot
+// shows "Unassigned participant" for that field instead of a guessed or
+// cross-team name. Omitting keeps the Judge's Ballot usable on tournament day;
+// a corrupt roster row never blocks scoring.
+function judgeRosterProjection(pairing: JudgePairingRoster) {
+  if (pairing.tournament.format !== "4v4" && pairing.tournament.format !== "6v6") {
+    return [];
+  }
+  const witnessCount = pairing.tournament.format === "6v6" ? 3 : 2;
+  const valid = pairing.roleAssignments.flatMap((assignment) => {
+    const expectedTeamId =
+      assignment.side === "P"
+        ? pairing.prosecutionId
+        : assignment.side === "D"
+          ? pairing.defenseId
+          : null;
+    const slotValid =
+      assignment.role === "opening" || assignment.role === "closing"
+        ? assignment.witnessSlot === null
+        : Number.isSafeInteger(assignment.witnessSlot) &&
+          assignment.witnessSlot !== null &&
+          assignment.witnessSlot >= 1 &&
+          assignment.witnessSlot <= witnessCount;
+    const participantName = assignment.member.name.trim();
+    if (
+      !expectedTeamId ||
+      assignment.teamId !== expectedTeamId ||
+      assignment.member.teamId !== expectedTeamId ||
+      !rosterRoleOrder.has(assignment.role) ||
+      !slotValid ||
+      !participantName
+    ) {
+      return [];
+    }
+    return [
+      {
+        side: assignment.side as "P" | "D",
+        role: assignment.role,
+        witnessSlot: assignment.witnessSlot,
+        participantName,
+      },
+    ];
+  });
+  const roleKey = (assignment: (typeof valid)[number]) =>
+    `${assignment.side}:${assignment.role}:${assignment.witnessSlot ?? "none"}`;
+  const occurrences = new Map<string, number>();
+  for (const assignment of valid) {
+    occurrences.set(roleKey(assignment), (occurrences.get(roleKey(assignment)) ?? 0) + 1);
+  }
+  return valid
+    .filter((assignment) => occurrences.get(roleKey(assignment)) === 1)
+    .sort(
+      (a, b) =>
+        (a.side === b.side ? 0 : a.side === "P" ? -1 : 1) ||
+        (rosterRoleOrder.get(a.role)! - rosterRoleOrder.get(b.role)!) ||
+        ((a.witnessSlot ?? 0) - (b.witnessSlot ?? 0))
+    );
+}
+
+function judgeTeamMemberProjection(
+  pairing: Readonly<{ prosecutionId: string; defenseId: string }>,
+  members: readonly Readonly<{ teamId: string; name: string; preferredRole: string | null }>[]
+) {
+  const preferredRole = (value: string | null) =>
+    value === "Attorney" || value === "Witness" || value === "Both" ? value : null;
+  return (["P", "D"] as const).flatMap((side) => {
+    const teamId = side === "P" ? pairing.prosecutionId : pairing.defenseId;
+    const seen = new Set<string>();
+    return members.flatMap((member) => {
+      const name = member.name.trim();
+      if (member.teamId !== teamId || !name || seen.has(name)) return [];
+      seen.add(name);
+      return [{ side, name, preferredRole: preferredRole(member.preferredRole) }];
+    });
+  });
+}
+
 export function createJudgePairingReadHandler(dependencies: Dependencies) {
   return async function readJudgePairings(request: Request) {
     try {
@@ -86,6 +186,16 @@ export function createJudgePairingReadHandler(dependencies: Dependencies) {
                 isChampionship: true,
                 prosecutionId: true,
                 defenseId: true,
+                tournament: { select: { format: true } },
+                roleAssignments: {
+                  select: {
+                    teamId: true,
+                    side: true,
+                    role: true,
+                    witnessSlot: true,
+                    member: { select: { teamId: true, name: true } },
+                  },
+                },
               },
             },
           },
@@ -119,6 +229,14 @@ export function createJudgePairingReadHandler(dependencies: Dependencies) {
           select: { id: true, teamNumber: true, name: true },
         });
         const teamMap = new Map(teams.map((team) => [team.id, team]));
+        // Award candidates: the imported members of the two teams in each
+        // assigned pairing. Only names and the stated preferred role are
+        // projected; member IDs and notes stay server-side.
+        const members = await tx.teamMember.findMany({
+          where: { teamId: { in: teamIds }, team: { tournamentId } },
+          select: { teamId: true, name: true, preferredRole: true },
+          orderBy: [{ name: "asc" }],
+        });
         if (
           assignments.some(
             ({ pairing }) =>
@@ -138,6 +256,8 @@ export function createJudgePairingReadHandler(dependencies: Dependencies) {
           isChampionship: pairing.isChampionship,
           prosecutionTeam: teamMap.get(pairing.prosecutionId)!,
           defenseTeam: teamMap.get(pairing.defenseId)!,
+          roleAssignments: judgeRosterProjection(pairing),
+          teamMembers: judgeTeamMemberProjection(pairing, members),
         }));
       });
       return privateJson(pairings);

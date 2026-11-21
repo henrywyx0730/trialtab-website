@@ -5,6 +5,7 @@ import test from "node:test";
 import { pathToFileURL } from "node:url";
 
 import { createSessionCsrfToken, parseCsrfKeyring } from "../lib/identity/csrf";
+import { roundRosterVersion } from "../lib/authorization/round-roster-version";
 import { parseSessionSecurityConfiguration } from "../lib/identity/session-cookie";
 import { createSessionLifecycleService } from "../lib/identity/session-lifecycle";
 import {
@@ -31,21 +32,22 @@ const registerModuleHooks = (
 ).registerHooks;
 
 // The Official Roster page's save body: every role slot is sent, unassigned
-// slots carry an empty memberId, and selectedWitnesses rides along.
+// slots carry an empty memberId.
 function officialRosterBody(assigned: Partial<Record<string, string>>) {
   const slots: Array<[string, number | null]> = [
     ["opening", null],
     ["witness", 1],
     ["direct_attorney", 1],
+    ["cross_attorney", 1],
     ["witness", 2],
     ["direct_attorney", 2],
+    ["cross_attorney", 2],
     ["closing", null],
   ];
   return {
     pairingId: "pairing-a",
     teamId: "team-a1",
     side: "P",
-    selectedWitnesses: ["Morgan Hale", "Taylor Brooks"],
     assignments: slots.map(([role, witnessSlot]) => ({
       memberId: assigned[`${role}:${witnessSlot ?? "none"}`] ?? "",
       side: "P",
@@ -151,7 +153,15 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
     const csrfKeyring = parseCsrfKeyring({ activeKeyVersion: "test", encodedKeys: `test:${csrfKey}` });
 
     type Csrf = "valid" | "missing" | "garbage" | "other-session";
-    function rosterPost(userId: string, body: unknown, csrf: Csrf = "valid") {
+    const initialVersion = roundRosterVersion([
+      { memberId: "member-1", role: "opening", witnessSlot: null },
+    ]);
+    function rosterPost(
+      userId: string,
+      body: unknown,
+      csrf: Csrf = "valid",
+      rosterVersion = initialVersion
+    ) {
       const session = sessionMap.get(userId);
       assert.ok(session);
       const headers = new Headers({
@@ -169,6 +179,7 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
         assert.ok(other);
         headers.set("x-numt-csrf", createSessionCsrfToken(other.session.id, csrfKeyring));
       }
+      headers.set("if-match", rosterVersion);
       return rosters.POST(
         new Request("https://numt.example/api/rosters", {
           method: "POST",
@@ -245,6 +256,8 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
     // The otherwise identical request with the Session CSRF token succeeds.
     const saved = await rosterPost("admin-a", pageBody);
     assert.equal(saved.status, 200);
+    const savedVersion = saved.headers.get("etag");
+    assert.ok(savedVersion);
     const expected = [
       { memberId: "member-2", role: "closing", witnessSlot: null },
       { memberId: "member-1", role: "opening", witnessSlot: null },
@@ -254,7 +267,13 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
     assert.deepEqual(await persisted(), expected);
 
     // Retrying the same save replaces rather than duplicates.
-    assert.equal((await rosterPost("admin-a", pageBody)).status, 200);
+    const retried = await rosterPost(
+      "admin-a",
+      pageBody,
+      "valid",
+      savedVersion
+    );
+    assert.equal(retried.status, 200);
     assert.deepEqual(await persisted(), expected);
 
     // A legitimate correction replaces the side's roster; clearing a slot removes it.
@@ -262,7 +281,13 @@ test("Official Roster ADMIN saves require the Session CSRF token and replace ato
       "opening:none": "member-2",
       "direct_attorney:2": "member-1",
     });
-    assert.equal((await rosterPost("admin-a", corrected)).status, 200);
+    const correctedResponse = await rosterPost(
+      "admin-a",
+      corrected,
+      "valid",
+      retried.headers.get("etag") ?? "missing"
+    );
+    assert.equal(correctedResponse.status, 200);
     assert.deepEqual(await persisted(), [
       { memberId: "member-1", role: "direct_attorney", witnessSlot: 2 },
       { memberId: "member-2", role: "opening", witnessSlot: null },

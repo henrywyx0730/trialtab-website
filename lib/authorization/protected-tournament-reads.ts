@@ -12,6 +12,7 @@ import {
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
+import { roundRosterVersion } from "./round-roster-version";
 
 type AuthenticatedRead = (request: Request, now?: Date) => Promise<{
   userId: string;
@@ -854,7 +855,12 @@ export function createProtectedTournamentReadHandlers(options: {
         },
         orderBy: [{ witnessSlot: "asc" }, { role: "asc" }],
       });
-      return privateJson(assignments);
+      return Response.json(assignments, {
+        headers: {
+          ...privateHeaders,
+          ETag: roundRosterVersion(assignments),
+        },
+      });
     });
   }
 

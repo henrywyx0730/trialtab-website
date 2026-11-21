@@ -13,7 +13,9 @@ import {
   saveJudgeBallot,
   selectAuthorizedJudgeTournament,
   submitJudgeBallot,
+  type JudgePairing,
 } from "../lib/ballots/judge-ballot-portal";
+import { awardCandidates } from "../lib/ballots/judge-ballot-portal";
 
 type FetchCall = {
   input: RequestInfo | URL;
@@ -54,7 +56,21 @@ const pairing = {
   isChampionship: false,
   prosecutionTeam: { id: "team-p", teamNumber: "101", name: "P Team" },
   defenseTeam: { id: "team-d", teamNumber: "202", name: "D Team" },
-};
+  roleAssignments: [
+    { side: "P" as const, role: "opening", witnessSlot: null, participantName: "Pat Opening" },
+    { side: "P" as const, role: "direct_attorney", witnessSlot: 1, participantName: "Pat Direct" },
+    { side: "P" as const, role: "witness", witnessSlot: 1, participantName: "Pat Witness" },
+    { side: "D" as const, role: "cross_attorney", witnessSlot: 1, participantName: "Dana Cross" },
+  ],
+  teamMembers: [
+    { side: "P" as const, name: "Pat Direct", preferredRole: "Attorney" as const },
+    { side: "P" as const, name: "Pat Opening", preferredRole: "Both" as const },
+    { side: "P" as const, name: "Pat Spare", preferredRole: "Attorney" as const },
+    { side: "P" as const, name: "Pat Witness", preferredRole: "Witness" as const },
+    { side: "D" as const, name: "Dana Cross", preferredRole: null },
+    { side: "D" as const, name: "Dana Witness", preferredRole: "Witness" as const },
+  ],
+} satisfies JudgePairing;
 
 test("official score fields preserve 4v4 and 6v6 scoring structures", () => {
   const four = buildScoreFields("4v4");
@@ -78,6 +94,35 @@ test("official score fields preserve 4v4 and 6v6 scoring structures", () => {
   assert.equal(
     six.filter((field) => field.slot === 3).length,
     8
+  );
+});
+
+test("score fields map every performance category to the explicit Round roster participant", () => {
+  const fields = buildScoreFields("4v4", [], pairing.roleAssignments);
+
+  assert.equal(
+    fields.find((field) => field.key === "P:opening:none")?.participantName,
+    "Pat Opening"
+  );
+  assert.equal(
+    fields.find((field) => field.key === "P:direct_exam:1")?.participantName,
+    "Pat Direct"
+  );
+  assert.equal(
+    fields.find((field) => field.key === "P:witness_direct:1")?.participantName,
+    "Pat Witness"
+  );
+  assert.equal(
+    fields.find((field) => field.key === "P:witness_cross:1")?.participantName,
+    "Pat Witness"
+  );
+  assert.equal(
+    fields.find((field) => field.key === "D:cross_exam:1")?.participantName,
+    "Dana Cross"
+  );
+  assert.equal(
+    fields.find((field) => field.key === "D:closing:none")?.participantName,
+    null
   );
 });
 
@@ -404,8 +449,50 @@ test("Judge portal restores modern sessions and contains no legacy or browser-st
   assert.match(source, /SubmissionConfirmation/);
   assert.match(source, /lifecycleStatus === "SUBMITTED"/);
   assert.match(source, /lifecycleStatus === "REOPENED"/);
+  assert.match(source, /field\.participantName/);
+  assert.match(source, /Unassigned participant/);
   assert.doesNotMatch(
     source,
     /localStorage|sessionStorage|numtAccount|accessCode|\/api\/login|judgeId|identityId|console\.(log|error)/
   );
+});
+
+test("both award pickers expose the complete combined rosters regardless of preferred role or Round roster", () => {
+  const awards = buildAwardFields([]);
+  const everyone = pairing.teamMembers.map((member) => `${member.side}:${member.name}`);
+  for (const key of ["attorney:1", "attorney:4", "witness:1", "witness:4"]) {
+    const award = awards.find((item) => item.key === key)!;
+    // No side chosen and with a side chosen: still both full rosters.
+    assert.deepEqual(
+      awardCandidates(award, awards, pairing).map((member) => `${member.side}:${member.name}`),
+      everyone,
+      key
+    );
+    assert.deepEqual(
+      awardCandidates({ ...award, side: "D" }, awards, pairing).map((member) => `${member.side}:${member.name}`),
+      everyone,
+      `${key} with side`
+    );
+  }
+  // A Witness-preferred member is an attorney candidate and vice versa.
+  const attorneyNames = awardCandidates(awards[0]!, awards, pairing).map((member) => member.name);
+  assert.ok(attorneyNames.includes("Pat Witness") && attorneyNames.includes("Dana Witness"));
+  const witness = awards.find((item) => item.key === "witness:1")!;
+  assert.ok(awardCandidates(witness, awards, pairing).some((member) => member.name === "Pat Spare"));
+});
+
+test("award pickers exclude duplicates only within the same category", () => {
+  const awards = buildAwardFields([
+    { category: "attorney", side: "P", rank: 1, studentName: "Pat Direct" },
+  ]);
+  const attorneyTwo = awards.find((item) => item.key === "attorney:2")!;
+  const witnessOne = awards.find((item) => item.key === "witness:1")!;
+  const attorneyOne = awards.find((item) => item.key === "attorney:1")!;
+  assert.ok(!awardCandidates(attorneyTwo, awards, pairing).some((member) => member.name === "Pat Direct"));
+  // The same student can still be ranked as a witness, and rank 1 keeps its own choice.
+  assert.ok(awardCandidates(witnessOne, awards, pairing).some((member) => member.name === "Pat Direct"));
+  assert.ok(awardCandidates(attorneyOne, awards, pairing).some((member) => member.name === "Pat Direct"));
+  // Same name on the other team is a different student.
+  const withTwin = { teamMembers: [...pairing.teamMembers, { side: "D" as const, name: "Pat Direct", preferredRole: null }] };
+  assert.ok(awardCandidates(attorneyTwo, awards, withTwin).some((member) => member.side === "D" && member.name === "Pat Direct"));
 });

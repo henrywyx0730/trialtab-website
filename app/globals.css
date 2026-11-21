@@ -80,3 +80,178 @@ body {
     display: none;
   }
 }
+
+/* Judge Ballot print/PDF record (components/judge-ballot-print-record.tsx).
+   Never shown on screen. While a record exists, printing shows only it, so
+   the printout contains plain-text scores, comments, and award rankings
+   instead of browser form controls. Pages without a record print normally. */
+.ballot-print-record {
+  display: none;
+}
+
+@media print {
+  @page {
+    margin: 0.5in;
+  }
+
+  body:has(> [data-ballot-print-record]) > *:not([data-ballot-print-record]) {
+    display: none !important;
+  }
+
+  .ballot-print-record {
+    display: block;
+    color: #000;
+    background: #fff;
+    font-size: 10pt;
+    line-height: 1.35;
+  }
+
+  .ballot-print-record h1 {
+    margin: 0.1rem 0 0.5rem;
+    font-size: 15pt;
+    font-weight: 700;
+  }
+
+  .ballot-print-record h2,
+  .ballot-print-record h3 {
+    break-after: avoid;
+  }
+
+  .ballot-print-record h2 {
+    margin: 0 0 0.35rem;
+    font-size: 11.5pt;
+    font-weight: 700;
+  }
+
+  .ballot-print-record h3 {
+    margin: 0 0 0.3rem;
+    font-size: 10.5pt;
+    font-weight: 700;
+  }
+
+  .ballot-print-brand {
+    font-size: 9pt;
+    font-weight: 600;
+    color: #333;
+  }
+
+  .ballot-print-record header dl {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.15rem 1.5rem;
+    margin: 0;
+  }
+
+  .ballot-print-record header dl > div {
+    display: flex;
+    gap: 0.4rem;
+  }
+
+  .ballot-print-record header dt {
+    min-width: 5.5rem;
+    color: #444;
+  }
+
+  .ballot-print-record header dd {
+    margin: 0;
+    font-weight: 600;
+  }
+
+  .ballot-print-warning {
+    margin-top: 0.5rem;
+    border: 1.5px solid #000;
+    padding: 0.3rem 0.5rem;
+    font-weight: 700;
+  }
+
+  .ballot-print-section {
+    margin-top: 0.9rem;
+  }
+
+  .ballot-print-record table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+  }
+
+  /* Identical column widths for the Prosecution and Defense tables. */
+  .ballot-print-section th:nth-child(1) {
+    width: 38%;
+  }
+
+  .ballot-print-section th:nth-child(2) {
+    width: 22%;
+  }
+
+  .ballot-print-awards th:nth-child(1),
+  .ballot-print-awards th:nth-child(2) {
+    width: 3.5rem;
+  }
+
+  .ballot-print-awards th:nth-child(3) {
+    width: auto;
+  }
+
+  .ballot-print-record th,
+  .ballot-print-record td {
+    border-bottom: 0.75px solid #bbb;
+    padding: 0.2rem 0.35rem;
+    text-align: left;
+    vertical-align: top;
+  }
+
+  .ballot-print-record thead th {
+    border-bottom: 1.25px solid #000;
+    font-size: 8.5pt;
+    font-weight: 700;
+  }
+
+  .ballot-print-record tbody th {
+    font-weight: 600;
+  }
+
+  .ballot-print-record tfoot th,
+  .ballot-print-record tfoot td {
+    border-bottom: none;
+    border-top: 1.25px solid #000;
+    font-weight: 700;
+  }
+
+  .ballot-print-record tr {
+    break-inside: avoid;
+  }
+
+  .ballot-print-record thead {
+    display: table-header-group;
+  }
+
+  .ballot-print-score {
+    width: 5.5rem;
+    white-space: nowrap;
+    text-align: right !important;
+    font-variant-numeric: tabular-nums;
+    font-weight: 700;
+  }
+
+  .ballot-print-comment {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .ballot-print-muted {
+    color: #555;
+    font-weight: 400;
+    font-style: italic;
+  }
+
+  .ballot-print-awards {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 1rem;
+  }
+
+  .ballot-print-award,
+  [data-print-awards] {
+    break-inside: avoid;
+  }
+}

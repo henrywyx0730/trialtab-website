@@ -533,8 +533,9 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
     });
     await pairingsPage.setViewportSize({ width: 1440, height: 1000 });
 
+    // Refresh reopens the Ballot that was open (its pairingId is in the URL).
     await judgePage.reload();
-    await judgePage.getByRole("button", { name: /Round 2/ }).click();
+    await expect(judgePage.getByRole("heading", { name: "Round 2 Ballot" })).toBeVisible({ timeout: 15000 });
     await expect(judgePage.locator('input[type="number"]').first()).toHaveValue("8");
     await expect(
       judgePage.getByLabel("Prosecution Opening Statement comments")
