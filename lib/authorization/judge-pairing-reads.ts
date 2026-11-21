@@ -78,7 +78,7 @@ type JudgePairingRoster = Readonly<{
 // shows "Unassigned participant" for that field instead of a guessed or
 // cross-team name. Omitting keeps the Judge's Ballot usable on tournament day;
 // a corrupt roster row never blocks scoring.
-function judgeRosterProjection(pairing: JudgePairingRoster) {
+export function judgeRosterProjection(pairing: JudgePairingRoster) {
   if (pairing.tournament.format !== "4v4" && pairing.tournament.format !== "6v6") {
     return [];
   }

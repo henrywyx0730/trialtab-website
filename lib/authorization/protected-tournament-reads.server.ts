@@ -15,6 +15,7 @@ export const handleTeamList = handlers.listTeams;
 export const handleTeamMemberList = handlers.listTeamMembers;
 export const handlePairingList = handlers.listPairings;
 export const handleBallotRead = handlers.listBallots;
+export const handleBallotFeedbackRead = handlers.getBallotFeedback;
 export const handleStandingsRead = handlers.getStandings;
 export const handleAwardsRead = handlers.getAwards;
 export const handleBallotExport = handlers.exportBallots;

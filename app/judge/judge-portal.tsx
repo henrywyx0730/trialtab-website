@@ -9,11 +9,13 @@ import {
   useState,
   type ComponentProps,
   type FormEvent,
+  type ReactNode,
 } from "react";
 
 import AutoSizeTextarea from "@/components/auto-size-textarea";
 import BallotSubmittedConfirmation from "@/components/ballot-submitted-confirmation";
-import JudgeBallotPrintRecord from "@/components/judge-ballot-print-record";
+import JudgeBallotFeedbackRecord from "@/components/judge-ballot-print-record";
+import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import TrialTabBrand from "@/components/trialtab-brand";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useTrialTabInterface } from "@/components/trialtab-interface-context";
@@ -35,6 +37,11 @@ import {
   type ScoreField,
   type TournamentOption,
 } from "@/lib/ballots/judge-ballot-portal";
+import {
+  buildJudgeFeedbackDocument,
+  feedbackCommentsFromScoreFields,
+  type FeedbackSide,
+} from "@/lib/ballots/judge-ballot-feedback";
 import { restoreAuthenticationContext } from "@/lib/identity/authentication-entry-client";
 
 type PageState = "CHECKING" | "SIGNED_OUT" | "READY" | "UNAVAILABLE";
@@ -159,6 +166,46 @@ export default function JudgePortal() {
     () => calculateBallotPreview(scoreFields),
     [scoreFields]
   );
+  // Participant-facing feedback export choices belong to one open Ballot; any
+  // other Ballot starts with no recipient and General Comments excluded.
+  const [feedbackExport, setFeedbackExport] = useState<Readonly<{
+    pairingId: string;
+    recipient: FeedbackSide | "";
+    includeGeneralComments: boolean;
+  }>>({ pairingId: "", recipient: "", includeGeneralComments: false });
+  const feedbackChoice =
+    feedbackExport.pairingId === selectedPairingId
+      ? feedbackExport
+      : { pairingId: selectedPairingId, recipient: "" as const, includeGeneralComments: false };
+  const feedbackDocument = useMemo(() => {
+    if (!selectedTournament || !selectedEntry || !feedbackChoice.recipient) return null;
+    return buildJudgeFeedbackDocument(
+      {
+        tournamentName: selectedTournament.name,
+        format: selectedTournament.format,
+        roundNumber: selectedEntry.pairing.roundNumber,
+        isChampionship: selectedEntry.pairing.isChampionship,
+        prosecutionTeam: selectedEntry.pairing.prosecutionTeam,
+        defenseTeam: selectedEntry.pairing.defenseTeam,
+        judgeName: selectedEntry.ballot?.judgeName ?? null,
+        lifecycleStatus: selectedEntry.ballot?.lifecycleStatus ?? null,
+        roleAssignments: selectedEntry.pairing.roleAssignments,
+        comments: feedbackCommentsFromScoreFields(scoreFields),
+        generalComments,
+      },
+      {
+        recipient: feedbackChoice.recipient,
+        includeGeneralComments: feedbackChoice.includeGeneralComments,
+      }
+    );
+  }, [
+    feedbackChoice.includeGeneralComments,
+    feedbackChoice.recipient,
+    generalComments,
+    scoreFields,
+    selectedEntry,
+    selectedTournament,
+  ]);
 
   const applyEditor = useCallback(
     (entry: PairingEntry | null, tournament: TournamentOption | undefined) => {
@@ -942,28 +989,30 @@ export default function JudgePortal() {
             >
               <span aria-hidden="true">←</span> Back to Judge Portal
             </button>
-                  <form onSubmit={saveDraft} className="space-y-8">
+                  <form onSubmit={saveDraft} className="space-y-8" data-confidential-scoring="">
                     <BallotHeading
                       entry={selectedEntry}
                       requestState={requestState}
                       onRefresh={() => void refreshSelectedBallot()}
-                      onPrint={() => window.print()}
-                    />
-                    <JudgeBallotPrintRecord
-                      tournamentName={selectedTournament.name}
-                      format={selectedTournament.format}
-                      pairing={selectedEntry.pairing}
-                      judgeName={selectedEntry.ballot?.judgeName ?? null}
-                      statusLabel={lifecycleLabel(selectedEntry.ballot)}
-                      revisionNumber={selectedEntry.revisionNumber}
+                    >
+                      <JudgeFeedbackExportControls
+                        prosecutionTeam={selectedEntry.pairing.prosecutionTeam}
+                        defenseTeam={selectedEntry.pairing.defenseTeam}
+                        recipient={feedbackChoice.recipient}
+                        onRecipientChange={(recipient) =>
+                          setFeedbackExport({ ...feedbackChoice, recipient })
+                        }
+                        includeGeneralComments={feedbackChoice.includeGeneralComments}
+                        onIncludeGeneralCommentsChange={(includeGeneralComments) =>
+                          setFeedbackExport({ ...feedbackChoice, includeGeneralComments })
+                        }
+                        hasGeneralComments={generalComments.trim() !== ""}
+                        onPrint={() => window.print()}
+                      />
+                    </BallotHeading>
+                    <JudgeBallotFeedbackRecord
+                      document={feedbackDocument}
                       unsavedChanges={dirty}
-                      scoreFields={scoreFields}
-                      awardFields={awardFields}
-                      generalComments={generalComments}
-                      prosecutionTotal={preview.prosecutionTotal}
-                      defenseTotal={preview.defenseTotal}
-                      resultLabel={resultLabel(preview)}
-                      differential={preview.differential}
                     />
 
                     <section className="grid gap-8 xl:grid-cols-2">
@@ -1256,7 +1305,7 @@ function BallotHeading(props: Readonly<{
   entry: PairingEntry;
   requestState: RequestState;
   onRefresh: () => void;
-  onPrint: () => void;
+  children?: ReactNode;
 }>) {
   return (
     <section className="border-b border-neutral-300 pb-5">
@@ -1294,13 +1343,6 @@ function BallotHeading(props: Readonly<{
         <div className="flex gap-2">
           <button
             type="button"
-            onClick={props.onPrint}
-            className="min-h-11 rounded-lg border border-neutral-300 px-4 py-2 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
-          >
-            Print / Save PDF
-          </button>
-          <button
-            type="button"
             onClick={props.onRefresh}
             disabled={props.requestState !== "IDLE"}
             className="min-h-11 rounded-lg border border-black px-4 py-2 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
@@ -1309,6 +1351,7 @@ function BallotHeading(props: Readonly<{
           </button>
         </div>
       </div>
+      {props.children ? <div className="mt-4">{props.children}</div> : null}
     </section>
   );
 }

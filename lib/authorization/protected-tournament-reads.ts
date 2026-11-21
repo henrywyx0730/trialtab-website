@@ -12,6 +12,7 @@ import {
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
+import { judgeRosterProjection } from "./judge-pairing-reads";
 import { roundRosterVersion } from "./round-roster-version";
 
 type AuthenticatedRead = (request: Request, now?: Date) => Promise<{
@@ -864,12 +865,110 @@ export function createProtectedTournamentReadHandlers(options: {
     });
   }
 
+  // Participant-facing Judge feedback source for one submitted Ballot. ADMIN of
+  // the Ballot's tournament only. The projection is comments-only by
+  // construction: score values, totals, winner, margin, and award nominations
+  // are never selected, so no response can carry them. The recipient team is
+  // chosen client-side from this projection and is not an authorization input.
+  function getBallotFeedback(request: Request) {
+    return handle(request, async (userId) => {
+      const ballotId = requiredParameter(new URL(request.url).searchParams, "id");
+      await policy.requireResourceTournamentAdmin({
+        userId,
+        resource: { type: "BALLOT", id: ballotId },
+      });
+      const ballot = await database.ballot.findUnique({
+        where: { id: ballotId },
+        select: {
+          id: true,
+          judgeName: true,
+          lifecycleStatus: true,
+          submitted: true,
+          generalComments: true,
+          scores: { select: { side: true, category: true, slot: true, comment: true } },
+          pairing: {
+            select: {
+              tournamentId: true,
+              roundNumber: true,
+              isChampionship: true,
+              prosecutionId: true,
+              defenseId: true,
+              tournament: { select: { name: true, format: true } },
+              roleAssignments: {
+                select: {
+                  teamId: true,
+                  side: true,
+                  role: true,
+                  witnessSlot: true,
+                  member: { select: { teamId: true, name: true } },
+                },
+              },
+            },
+          },
+        },
+      });
+      if (!ballot) throw new ProtectedReadRequestError(404, "NOT_FOUND");
+      // Feedback is distributed only from final Ballots.
+      if (ballot.lifecycleStatus !== "SUBMITTED" || !ballot.submitted) {
+        throw new ProtectedReadRequestError(409, "BALLOT_NOT_SUBMITTED");
+      }
+      const { pairing } = ballot;
+      const format = pairing.tournament.format;
+      if (format !== "4v4" && format !== "6v6") {
+        throw new ProtectedReadRequestError(409, "UNSUPPORTED_FORMAT");
+      }
+      const teams = await database.team.findMany({
+        where: {
+          id: { in: [pairing.prosecutionId, pairing.defenseId] },
+          tournamentId: pairing.tournamentId,
+        },
+        select: { id: true, teamNumber: true, name: true },
+      });
+      const prosecutionTeam = teams.find((team) => team.id === pairing.prosecutionId);
+      const defenseTeam = teams.find((team) => team.id === pairing.defenseId);
+      if (!prosecutionTeam || !defenseTeam || prosecutionTeam.id === defenseTeam.id) {
+        throw new ProtectedReadRequestError(409, "DATA_CONFLICT");
+      }
+      return privateJson({
+        tournamentName: pairing.tournament.name,
+        format,
+        roundNumber: pairing.roundNumber,
+        isChampionship: pairing.isChampionship,
+        prosecutionTeam,
+        defenseTeam,
+        judgeName: ballot.judgeName,
+        lifecycleStatus: ballot.lifecycleStatus,
+        roleAssignments: judgeRosterProjection({
+          prosecutionId: pairing.prosecutionId,
+          defenseId: pairing.defenseId,
+          tournament: { format },
+          roleAssignments: pairing.roleAssignments,
+        }),
+        comments: ballot.scores
+          .filter(
+            (score) =>
+              (score.side === "P" || score.side === "D") &&
+              typeof score.comment === "string" &&
+              score.comment.trim() !== ""
+          )
+          .map((score) => ({
+            side: score.side,
+            category: score.category,
+            slot: score.slot,
+            comment: score.comment,
+          })),
+        generalComments: ballot.generalComments ?? "",
+      });
+    });
+  }
+
   return {
     listTournaments,
     listTeams,
     listTeamMembers,
     listPairings,
     listBallots,
+    getBallotFeedback,
     getStandings,
     getAwards,
     exportBallots,

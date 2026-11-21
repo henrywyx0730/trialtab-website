@@ -3,6 +3,10 @@
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import JudgeBallotFeedbackRecord, {
+  AdministrativePrintNotice,
+} from "@/components/judge-ballot-print-record";
+import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import OfficialOperationsHeader from "@/components/official-operations-header";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
@@ -12,6 +16,13 @@ import {
   ballotReviewLifecycleLabel,
   ballotReviewSourceLabel,
 } from "@/lib/ballots/ballot-review-errors";
+import {
+  buildJudgeFeedbackDocument,
+  feedbackSourceErrorMessage,
+  loadBallotFeedbackSource,
+  type FeedbackSide,
+  type JudgeFeedbackSource,
+} from "@/lib/ballots/judge-ballot-feedback";
 
 type Tournament = {
   id: string;
@@ -59,6 +70,17 @@ type BallotNotice = Readonly<{
   text: string;
 }>;
 
+// Participant-facing feedback export for one submitted Ballot. The source is
+// comments-only (no scores, totals, results, or award nominations).
+type FeedbackPanel = Readonly<{
+  ballotId: string;
+  state: "LOADING" | "READY" | "ERROR";
+  source: JudgeFeedbackSource | null;
+  error: string | null;
+  recipient: FeedbackSide | "";
+  includeGeneralComments: boolean;
+}>;
+
 async function readError(response: Response) {
   try {
     const body = (await response.json()) as unknown;
@@ -92,6 +114,47 @@ export default function BallotReviewPage() {
   >({});
   const ballotListHeading = useRef<HTMLHeadingElement>(null);
   const ballotCards = useRef(new Map<string, HTMLDivElement>());
+  const [feedbackPanel, setFeedbackPanel] = useState<FeedbackPanel | null>(null);
+  const feedbackRequest = useRef("");
+
+  const feedbackDocument = useMemo(() => {
+    if (!feedbackPanel?.source || !feedbackPanel.recipient) return null;
+    return buildJudgeFeedbackDocument(feedbackPanel.source, {
+      recipient: feedbackPanel.recipient,
+      includeGeneralComments: feedbackPanel.includeGeneralComments,
+    });
+  }, [feedbackPanel]);
+
+  function closeFeedback() {
+    feedbackRequest.current = "";
+    setFeedbackPanel(null);
+  }
+
+  async function toggleFeedback(ballot: Ballot) {
+    if (feedbackPanel?.ballotId === ballot.id) {
+      closeFeedback();
+      return;
+    }
+    feedbackRequest.current = ballot.id;
+    setFeedbackPanel({
+      ballotId: ballot.id,
+      state: "LOADING",
+      source: null,
+      error: null,
+      recipient: "",
+      includeGeneralComments: false,
+    });
+    const result = await loadBallotFeedbackSource(ballot.id);
+    // A later toggle, tournament change, or close supersedes this response.
+    if (feedbackRequest.current !== ballot.id) return;
+    setFeedbackPanel((current) =>
+      current?.ballotId !== ballot.id
+        ? current
+        : result.kind === "OK"
+          ? { ...current, state: "READY", source: result.source }
+          : { ...current, state: "ERROR", error: feedbackSourceErrorMessage(result.kind) }
+    );
+  }
 
   const pairingMap = useMemo(() => {
     return new Map(pairings.map((pairing) => [pairing.id, pairing]));
@@ -201,6 +264,8 @@ export default function BallotReviewPage() {
       setPairingFilter("ALL");
       setListNotice(null);
       setBallotNotices({});
+      feedbackRequest.current = "";
+      setFeedbackPanel(null);
     }
 
     loadData();
@@ -299,6 +364,7 @@ export default function BallotReviewPage() {
       }),
     });
     if (res.ok) {
+      if (feedbackRequest.current === ballot.id) closeFeedback();
       const data = (await res.json()) as { revisionNumber: number };
       setBallots((current) =>
         current.map((item) =>
@@ -344,7 +410,7 @@ export default function BallotReviewPage() {
   return (
     <>
     <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-5 text-black sm:p-10">
+    <main className="min-h-screen bg-white p-5 text-black sm:p-10" data-confidential-scoring="">
       <div className="mx-auto max-w-6xl space-y-8">
         <div>
           <Link href={backHref} className="text-sm text-black hover:underline">
@@ -563,6 +629,18 @@ export default function BallotReviewPage() {
                           Reopen for Judge
                         </button>
                       )}
+                    {ballot.provenance === "JUDGE_ONLINE" &&
+                      ballot.lifecycleStatus === "SUBMITTED" && (
+                        <button
+                          type="button"
+                          onClick={() => void toggleFeedback(ballot)}
+                          aria-expanded={feedbackPanel?.ballotId === ballot.id}
+                          aria-controls={`feedback-panel-${ballot.id}`}
+                          className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                        >
+                          Feedback PDF
+                        </button>
+                      )}
                     {canDelete ? (
                       <button
                         onClick={(event) =>
@@ -580,6 +658,42 @@ export default function BallotReviewPage() {
                     )}
                   </div>
                 </div>
+                {feedbackPanel?.ballotId === ballot.id && pairing?.prosecutionTeam && pairing.defenseTeam ? (
+                  <div
+                    id={`feedback-panel-${ballot.id}`}
+                    className="mt-4 border-t border-neutral-200 pt-4"
+                    data-feedback-panel={ballot.id}
+                  >
+                    <h3 className="text-sm font-semibold">Participant feedback PDF</h3>
+                    {feedbackPanel.state === "LOADING" ? (
+                      <p role="status" className="mt-2 text-sm text-neutral-600">
+                        Loading feedback…
+                      </p>
+                    ) : feedbackPanel.state === "ERROR" || !feedbackPanel.source ? (
+                      <p role="alert" className="mt-2 border-l-4 border-red-700 pl-3 text-sm font-medium text-red-800">
+                        {feedbackPanel.error}
+                      </p>
+                    ) : (
+                      <div className="mt-2">
+                        <JudgeFeedbackExportControls
+                          prosecutionTeam={feedbackPanel.source.prosecutionTeam}
+                          defenseTeam={feedbackPanel.source.defenseTeam}
+                          recipient={feedbackPanel.recipient}
+                          onRecipientChange={(recipient) =>
+                            setFeedbackPanel((current) => current && { ...current, recipient })
+                          }
+                          includeGeneralComments={feedbackPanel.includeGeneralComments}
+                          onIncludeGeneralCommentsChange={(includeGeneralComments) =>
+                            setFeedbackPanel((current) => current && { ...current, includeGeneralComments })
+                          }
+                          hasGeneralComments={feedbackPanel.source.generalComments.trim() !== ""}
+                          generalCommentsPreview={feedbackPanel.source.generalComments}
+                          onPrint={() => window.print()}
+                        />
+                      </div>
+                    )}
+                  </div>
+                ) : null}
                 {notice ? (
                   <p
                     role={notice.kind === "ERROR" ? "alert" : "status"}
@@ -598,6 +712,13 @@ export default function BallotReviewPage() {
         </section>
       </div>
     </main>
+    {/* Printing shows only a prepared team-specific Feedback PDF, or otherwise
+        a notice that this administrative page is not printable. */}
+    {feedbackPanel?.state === "READY" ? (
+      <JudgeBallotFeedbackRecord document={feedbackDocument} />
+    ) : (
+      <AdministrativePrintNotice />
+    )}
     </>
   );
 }

@@ -856,3 +856,83 @@ test("authentication, membership, resource, and data failures return bounded 503
       database.roundRoleAssignment.findMany = originalAssignments;
     }
   }));
+
+test("Ballot feedback read is ADMIN-only, comments-only, submitted-only, and read-only", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const path = "/api/ballots/feedback?id=ballot-a";
+    // Defense comment, an unassigned historical-style field, and a draft Ballot.
+    await database.score.createMany({
+      data: [
+        { id: "score-a-d", ballotId: "ballot-a", side: "D", category: "closing", value: 6, comment: "defense closing 中文 note" },
+        { id: "score-a-empty", ballotId: "ballot-a", side: "P", category: "closing", value: 9, comment: "  " },
+      ],
+    });
+    await database.ballot.create({
+      data: { id: "draft-a", pairingId: "pairing-a", judgeName: "Draft Judge", prosecutionTotal: 40, defenseTotal: 41, lifecycleStatus: "DRAFT", submitted: false, generalComments: "draft general" },
+    });
+    const snapshot = async () =>
+      JSON.stringify(
+        await database.ballot.findMany({
+          orderBy: { id: "asc" },
+          include: { scores: { orderBy: { id: "asc" } }, awardNominations: { orderBy: { id: "asc" } }, revisions: true },
+        })
+      );
+    const before = await snapshot();
+
+    const unauthenticated = await handlers.getBallotFeedback(request(path));
+    assert.equal(unauthenticated.status, 401);
+    assertPrivate(unauthenticated);
+
+    for (const userId of ["admin-b", "judge-a", "participant-a", "outsider"]) {
+      const denied = await handlers.getBallotFeedback(request(path, userId));
+      assert.ok([403, 404].includes(denied.status), `${userId}: ${denied.status}`);
+      assertPrivate(denied);
+      assert.doesNotMatch(await denied.text(), /private score note|private comment a|Judge A|Alpha/);
+    }
+
+    const response = await handlers.getBallotFeedback(request(path, "admin-a"));
+    assert.equal(response.status, 200);
+    assertPrivate(response);
+    const text = await response.text();
+    const body = JSON.parse(text) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(body).sort(), [
+      "comments",
+      "defenseTeam",
+      "format",
+      "generalComments",
+      "isChampionship",
+      "judgeName",
+      "lifecycleStatus",
+      "prosecutionTeam",
+      "roleAssignments",
+      "roundNumber",
+      "tournamentName",
+    ]);
+    // Scores, totals, winner, margin, and award nominations are never selected.
+    assert.doesNotMatch(text, /"value"|Total|winner|margin|award|Student A|"rank"|"points"/i);
+    // Whitespace-only comments are omitted; order is not significant.
+    const comments = (body.comments as Array<{ side: string; category: string }>)
+      .slice()
+      .sort((a, b) => `${a.side}:${a.category}`.localeCompare(`${b.side}:${b.category}`));
+    assert.deepEqual(comments, [
+      { side: "D", category: "closing", slot: null, comment: "defense closing 中文 note" },
+      { side: "P", category: "opening", slot: null, comment: "private score note" },
+    ]);
+    assert.deepEqual(body.roleAssignments, [
+      { side: "P", role: "opening", witnessSlot: null, participantName: "Member A" },
+    ]);
+    assert.equal(body.generalComments, "private comment a");
+    assert.equal(body.tournamentName, "Tournament A");
+    assert.deepEqual(body.prosecutionTeam, { id: "team-a1", teamNumber: "101", name: "Alpha" });
+
+    const draft = await handlers.getBallotFeedback(request("/api/ballots/feedback?id=draft-a", "admin-a"));
+    assert.equal(draft.status, 409);
+    assert.deepEqual(await draft.json(), { error: "BALLOT_NOT_SUBMITTED" });
+
+    const missingId = await handlers.getBallotFeedback(request("/api/ballots/feedback", "admin-a"));
+    assert.equal(missingId.status, 400);
+    const unknown = await handlers.getBallotFeedback(request("/api/ballots/feedback?id=missing", "admin-a"));
+    assert.ok([403, 404].includes(unknown.status));
+
+    assert.equal(await snapshot(), before);
+  }));

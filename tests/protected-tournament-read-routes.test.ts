@@ -72,6 +72,7 @@ test("production protected GET routes enforce the shared modern Session boundary
       standingsExport,
       championship,
       rosters,
+      ballotFeedback,
     ] = await Promise.all([
       import("../app/api/tournaments/route"),
       import("../app/api/teams/route"),
@@ -84,6 +85,7 @@ test("production protected GET routes enforce the shared modern Session boundary
       import("../app/api/export/standings/route"),
       import("../app/api/championship/route"),
       import("../app/api/rosters/route"),
+      import("../app/api/ballots/feedback/route"),
     ]);
 
     const requests: Array<Promise<Response>> = [
@@ -135,6 +137,9 @@ test("production protected GET routes enforce the shared modern Session boundary
         new Request(
           "https://numt.example/api/rosters?pairingId=pairing-a&teamId=team-a&side=P"
         )
+      ),
+      ballotFeedback.GET(
+        new Request("https://numt.example/api/ballots/feedback?id=ballot-a")
       ),
     ];
 
@@ -288,6 +293,11 @@ test("production protected GET routes enforce the shared modern Session boundary
             "https://numt.example/api/rosters?pairingId=pairing-a&teamId=team-a1&side=P",
             { headers }
           )
+        ),
+        ballotFeedback.GET(
+          new Request("https://numt.example/api/ballots/feedback?id=ballot-a", {
+            headers,
+          })
         ),
       ]);
       for (const response of denied) {

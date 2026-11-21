@@ -1,12 +1,15 @@
 import { readFileSync } from "node:fs";
 
-import { expect, test, type Browser, type Page } from "@playwright/test";
+import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
+import { compactText, extractPdfPages } from "./support/pdf-text";
 import type { BrowserTestState } from "./support/seed";
 
 // Runs after judge-ballot-smoke.spec.ts (alphabetical, single worker). It only
 // writes Judge A's Round 4 Ballot, which the runner's final database
 // verification does not inspect; Round 1 is read only (already submitted).
+// Feedback PDFs are inspected through their extractable text, never through
+// CSS visibility alone.
 
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
 if (!statePath) throw new Error("TrialTab E2E fixture state is required.");
@@ -68,38 +71,88 @@ async function savedBallot(page: Page, pairingId: string) {
   }, pairingId);
 }
 
-function scoreKey(score: Pick<SavedScore, "side" | "category" | "slot">) {
-  return `${score.side}:${score.category}:${score.slot ?? "none"}`;
+async function adminPage(browser: Browser) {
+  const context = await browser.newContext({ viewport: desktop });
+  await context.addCookies([
+    {
+      name: state.cookieName,
+      value: state.users.admin.token,
+      url: state.baseURL,
+      httpOnly: true,
+      secure: false,
+      sameSite: "Lax",
+    },
+  ]);
+  return { context, page: await context.newPage() };
 }
 
-// Compares every printed score row with the server's saved Ballot.
-async function expectRecordMatchesSaved(page: Page, ballot: SavedBallot) {
+// Saves the PDF Chromium produces for the current print view and returns its
+// extractable text: what a recipient could select, search, or copy.
+async function feedbackPdf(page: Page, testInfo: TestInfo, name: string) {
+  const path = testInfo.outputPath(`${name}.pdf`);
+  const pdf = await page.pdf({ path, format: "Letter", printBackground: true });
+  await testInfo.attach(name, { body: pdf, contentType: "application/pdf" });
+  const pages = extractPdfPages(pdf);
+  return { pages, text: pages.join("\n"), compact: compactText(pages.join("")) };
+}
+
+// Labels that legitimately contain numerals in a feedback document.
+function allowedNumerals(extra: readonly string[] = []) {
+  return [
+    state.tournament.name,
+    `Team ${state.teams.prosecution.teamNumber}`,
+    `Team ${state.teams.defense.teamNumber}`,
+    "Round 1",
+    "Round 4",
+    "Witness 1",
+    "Witness 2",
+    ...extra,
+  ].sort((a, b) => b.length - a.length);
+}
+
+// No score, total, differential, rank, or award text may be extractable from
+// the PDF. Chromium splits text into short positioned runs, so every check runs
+// on whitespace-free text (stricter: "T otal" is still caught). Numerals are
+// allowed only inside known labels and comment text.
+function expectNoConfidentialText(text: string, extraAllowed: readonly string[] = []) {
+  const compact = compactText(text);
+  let remaining = compact;
+  for (const allowed of allowedNumerals(extraAllowed).map(compactText).sort((a, b) => b.length - a.length)) {
+    remaining = remaining.split(allowed).join("|");
+  }
+  const leaked = [...remaining.matchAll(/.{0,30}\d.{0,30}/g)].map((match) => match[0]);
+  expect(leaked, "PDF text contains a numeral outside allowed labels").toEqual([]);
+  for (const pattern of [/score/i, /total/i, /individualawards/i, /outstanding/i, /rank/i, /(prosecution|defense)wins/i, /differential/i, /margin/i, /winner/i, /result/i]) {
+    expect(compact, `PDF text matches ${pattern}`).not.toMatch(pattern);
+  }
+}
+
+// Direct printing of an administrative page: the PDF holds only the notice.
+// The whole administrative interface (scores, totals, winners, margins,
+// General Comments preview) is absent from the rendered pages and the text.
+async function expectDirectPrintBlocked(page: Page, testInfo: TestInfo, name: string) {
+  await page.emulateMedia({ media: "print" });
   const record = page.locator("[data-ballot-print-record]");
-  const rows = record.locator("[data-print-score-key]");
-  await expect(rows).toHaveCount(20);
-  const saved = new Map(ballot.scores.map((score) => [scoreKey(score), score]));
-  for (let index = 0; index < 20; index += 1) {
-    const row = rows.nth(index);
-    const key = (await row.getAttribute("data-print-score-key"))!;
-    const cell = row.locator("[data-print-score-state]");
-    const score = saved.get(key);
-    if (score) {
-      await expect(cell).toHaveAttribute("data-print-score-state", "scored");
-      await expect(cell).toHaveText(String(score.value));
-      if (score.comment) await expect(row.locator(".ballot-print-comment")).toHaveText(score.comment);
-    } else {
-      await expect(cell).toHaveAttribute("data-print-score-state", "not-scored");
-      await expect(cell).toHaveText("Not scored");
-    }
+  await expect(record).toHaveCount(1);
+  await expect(record).toHaveAttribute("data-admin-print-notice", "");
+  await expect(record).toHaveText(`TrialTab${ADMINISTRATIVE_NOTICE}`);
+  await expect(page.locator("main")).toBeHidden();
+  const pdf = await feedbackPdf(page, testInfo, name);
+  expect(pdf.pages).toHaveLength(1);
+  expect(pdf.compact).toBe(compactText(`TrialTab ${ADMINISTRATIVE_NOTICE}`));
+  expectNoConfidentialText(pdf.text);
+  for (const forbidden of ["Ballot Review", "Winner", "Margin", "π", "Δ", "DEFENSE-ONLY", "Strong roadmap", "GENERAL-BOTH-TEAMS", "Presiding Judge"]) {
+    expectLacksCompact(pdf.compact, forbidden);
   }
-  for (const award of ballot.awardNominations) {
-    const row = record.locator(`[data-print-award-key="${award.category}:${award.rank}"]`);
-    await expect(row).toContainText(award.side);
-    await expect(row).toContainText(award.studentName);
-  }
-  if (ballot.generalComments) {
-    await expect(record.locator("[data-print-general-comments]")).toHaveText(ballot.generalComments);
-  }
+  await page.emulateMedia({ media: "screen" });
+}
+
+function expectContainsCompact(compact: string, expected: string) {
+  expect(compact.includes(compactText(expected)), `PDF text is missing: ${expected.slice(0, 60)}`).toBe(true);
+}
+
+function expectLacksCompact(compact: string, forbidden: string) {
+  expect(compact.includes(compactText(forbidden)), `PDF text leaked: ${forbidden.slice(0, 60)}`).toBe(false);
 }
 
 test.describe.configure({ mode: "serial" });
@@ -310,104 +363,162 @@ test("Judge Ballot comments grow with typed, pasted, and reopened text without i
   }
 });
 
-test("printed Judge Ballot contains every saved score, zero vs unscored, awards, and full comments", async ({ browser }, testInfo) => {
+const ADMINISTRATIVE_NOTICE =
+  "This administrative page is not printable. Use Feedback PDF to generate a confidential team-specific feedback report.";
+const longFeedback = Array.from(
+  { length: 45 },
+  (_, line) => `Feedback paragraph ${line + 1}: steady foundation, clear transitions, and confident delivery.`
+).join("\n");
+const chineseFeedback = "开场陈述很有说服力，逻辑清晰。\n建议：放慢语速！\n\nMixed 中英文 feedback — “quotes” & (parentheses).";
+const generalFeedback = "GENERAL-BOTH-TEAMS: both teams were well prepared.\n双方表现都很好。";
+const longLines = Array.from({ length: 45 }, (_, line) => `Feedback paragraph ${line + 1}:`);
+
+test("Judge feedback PDF omits scores and awards, keeps every comment, and isolates each team", async ({ browser }, testInfo) => {
   const { context, page } = await judgePage(browser);
   try {
     await openRound(page, 4);
     const scores = page.locator('input[type="number"]');
     await expect(scores).toHaveCount(20);
-    const unfilledKey = await scores.nth(5).getAttribute("data-score-key");
-    const zeroKey = await scores.nth(1).getAttribute("data-score-key");
+    // Distinctive scores, including 10 and 0, so any leak is detectable.
+    const values = new Map<string, string>();
     for (let index = 0; index < 20; index += 1) {
-      await scores.nth(index).fill(index === 5 ? "" : index === 1 ? "0" : String(6 + (index % 4)));
+      const value = String((index * 7 + 3) % 11);
+      await scores.nth(index).fill(value);
+      values.set((await scores.nth(index).getAttribute("data-score-key"))!, value);
     }
-    await page.locator('textarea[data-score-comment-key="P:opening:none"]').fill("Strong roadmap.\nGood eye contact.");
-    // Both award pickers list the complete rosters of both teams, with the
-    // team shown, regardless of preferred role.
+    const comments = {
+      "P:opening:none": "Strong roadmap.\nGood eye contact.",
+      "P:direct_exam:1": longFeedback,
+      "P:witness_direct:1": chineseFeedback,
+      "D:opening:none": "DEFENSE-ONLY opening feedback.",
+      "D:cross_exam:1": "DEFENSE-ONLY cross of the prosecution witness.",
+    } as const;
+    for (const [key, comment] of Object.entries(comments)) {
+      await page.locator(`textarea[data-score-comment-key="${key}"]`).fill(comment);
+    }
+    await page.locator('textarea[data-score-comment-key="P:closing:none"]').fill("");
     const prosecutionLabel = `Browser Test Student — Team ${state.teams.prosecution.teamNumber} · Prosecution`;
     const defenseLabel = `Defense Witness Member — Team ${state.teams.defense.teamNumber} · Defense`;
-    for (const picker of ["attorney rank 1 student name", "witness rank 1 student name"]) {
-      const options = await page.getByLabel(picker).locator("option").allTextContents();
-      expect(options).toEqual(["Select student", prosecutionLabel, defenseLabel]);
-    }
-    // Choosing a student fills in (and locks) the side.
     await page.getByLabel("attorney rank 1 student name").selectOption({ label: prosecutionLabel });
-    await expect(page.getByLabel("attorney rank 1 side")).toHaveValue("P");
-    await expect(page.getByLabel("attorney rank 1 side")).toBeDisabled();
-    // The Witness-preferred Defense member is an attorney candidate.
     await page.getByLabel("attorney rank 2 student name").selectOption({ label: defenseLabel });
-    await expect(page.getByLabel("attorney rank 2 side")).toHaveValue("D");
-    // No duplicate within a category: rank 3 no longer offers either chosen student.
-    expect(await page.getByLabel("attorney rank 3 student name").locator("option").allTextContents()).toEqual(["Select student"]);
-    // No cross-category exclusion: the Attorney-preferred member can be a witness.
+    await page.getByLabel("witness rank 1 student name").selectOption({ label: defenseLabel });
     await page.getByLabel("witness rank 2 student name").selectOption({ label: prosecutionLabel });
-    await expect(page.getByLabel("witness rank 2 side")).toHaveValue("P");
-    const general = Array.from({ length: 14 }, (_, line) => `General comment line ${line + 1}: detailed feedback.`).join("\n");
-    await page.locator("#judge-comments").fill(general);
+    await page.locator("#judge-comments").fill(generalFeedback);
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText("Draft saved.")).toBeVisible();
 
     await page.reload();
     await openRound(page, 4);
-    const record = page.locator("[data-ballot-print-record]");
-    await expect(record).toHaveCount(0);
-    await page.emulateMedia({ media: "print" });
-    await expect(record).toBeVisible();
-    await expect(page.locator("form")).toBeHidden();
-    await expect(record.locator("[data-print-status]")).toHaveText(/^Draft · revision \d+$/);
-    await expect(record.locator("[data-print-unsaved]")).toHaveCount(0);
+    // The interactive Ballot keeps scores, totals, and Individual Awards.
+    for (const [key, value] of values) {
+      await expect(page.locator(`input[data-score-key="${key}"]`), key).toHaveValue(value);
+    }
+    await expect(page.getByRole("heading", { name: "Individual Awards" })).toBeVisible();
+    await expect(page.getByLabel("attorney rank 2 side")).toHaveValue("D");
+    await expect(page.locator('[data-score-sheet="P"]')).toContainText("Total");
 
     const saved = await savedBallot(page, state.additionalPairing.id);
-    expect(saved.ballot?.scores).toHaveLength(19);
-    await expectRecordMatchesSaved(page, saved.ballot!);
-    await expect(record.locator(`[data-print-score-key="${zeroKey}"] [data-print-score-state]`)).toHaveText("0");
-    await expect(record.locator(`[data-print-score-key="${zeroKey}"] [data-print-score-state]`)).toHaveAttribute("data-print-score-state", "scored");
-    await expect(record.locator(`[data-print-score-key="${unfilledKey}"] [data-print-score-state]`)).toHaveText("Not scored");
-    await expect(record.locator('[data-print-award-key="attorney:1"]')).toContainText("Browser Test Student");
-    await expect(record.locator('[data-print-award-key="attorney:2"]')).toContainText("Defense Witness Member");
-    await expect(record.locator('[data-print-award-key="witness:2"]')).toContainText("Browser Test Student");
-    await expect(record.locator('[data-print-award-key="attorney:3"]')).toContainText("Not ranked");
-    await expect(record.locator("[data-print-general-comments]")).toHaveText(general);
-    await expect(record).toContainText("General comment line 14: detailed feedback.");
-    await expect(record).toContainText("Courtroom 4");
-    await expect(record).toContainText(`Team ${state.teams.prosecution.teamNumber}`);
+    expect(saved.ballot?.scores).toHaveLength(20);
+    expect(saved.ballot?.awardNominations).toHaveLength(4);
+    const savedBefore = JSON.stringify(saved.ballot);
 
-    await page.pdf({ path: testInfo.outputPath("judge-ballot-draft.pdf"), format: "Letter", printBackground: true });
-    await testInfo.attach("judge-ballot-print-draft", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
+    // No recipient chosen: printing yields only an instruction.
+    const record = page.locator("[data-ballot-print-record]");
+    const printButton = page.getByRole("button", { name: "Print Feedback / Save PDF" });
+    await expect(printButton).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Print / Save PDF" })).toHaveCount(0);
+    await page.emulateMedia({ media: "print" });
+    await expect(record).toHaveAttribute("data-feedback-record", "unselected");
+    await expect(page.locator("form")).toBeHidden();
+    await expect(record).not.toContainText("Strong roadmap");
+    const unselected = await feedbackPdf(page, testInfo, "feedback-unselected");
+    expect(unselected.compact).not.toContain(compactText("Strong roadmap."));
+    expectNoConfidentialText(unselected.text);
+
+    // Prosecution report: only Prosecution comments; General Comments excluded by default.
+    await page.emulateMedia({ media: "screen" });
+    await page.getByLabel("Feedback for").selectOption("P");
+    await expect(printButton).toBeEnabled();
+    await page.emulateMedia({ media: "print" });
+    await expect(record).toHaveAttribute("data-feedback-record", "P");
+    await expect(record.locator("[data-feedback-draft]")).toBeVisible();
+    // Round 4 has no Round Roster rows (like historical Round 1 Ballots): a
+    // neutral placeholder, never a guessed name.
+    await expect(record.locator('[data-feedback-participant="assigned"]')).toHaveCount(0);
+    await expect(record.locator('[data-feedback-key="P:opening:none"] [data-feedback-participant]')).toHaveText("Participant not recorded");
+    await expect(record.locator('[data-feedback-key="P:closing:none"] [data-feedback-comment]')).toHaveText("No written comments.");
+    await expect(record.locator("[data-print-general-comments]")).toHaveCount(0);
+    const prosecution = await feedbackPdf(page, testInfo, "feedback-prosecution-draft");
+    expect(prosecution.pages.length, "long feedback continues onto later pages").toBeGreaterThan(1);
+    for (const comment of [comments["P:opening:none"], comments["P:direct_exam:1"], comments["P:witness_direct:1"]]) {
+      expectContainsCompact(prosecution.compact, comment);
+    }
+    expectContainsCompact(prosecution.compact, "Feedback paragraph 45: steady foundation, clear transitions, and confident delivery.");
+    for (const forbidden of [comments["D:opening:none"], comments["D:cross_exam:1"], generalFeedback, "Defense Witness Member", "Defense Institute"]) {
+      expectLacksCompact(prosecution.compact, forbidden);
+    }
+    expectNoConfidentialText(prosecution.text, longLines);
+    await testInfo.attach("feedback-prosecution-print-view", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
+
+    // Defense report with General Comments explicitly approved.
+    await page.emulateMedia({ media: "screen" });
+    await page.getByLabel("Feedback for").selectOption("D");
+    await page.getByLabel("Include General Comments").check();
+    await page.emulateMedia({ media: "print" });
+    await expect(record).toHaveAttribute("data-feedback-record", "D");
+    await expect(record.locator("[data-print-general-comments]")).toHaveText(generalFeedback);
+    await expect(record.locator('[data-feedback-key="D:opening:none"] [data-feedback-participant]')).toHaveText("Participant not recorded");
+    const defense = await feedbackPdf(page, testInfo, "feedback-defense-draft");
+    for (const comment of [comments["D:opening:none"], comments["D:cross_exam:1"], generalFeedback]) {
+      expectContainsCompact(defense.compact, comment);
+    }
+    for (const forbidden of ["Strong roadmap.", "Feedback paragraph 1:", "开场陈述", "Browser Test Student", "Defense Witness Member", "Prosecution Academy"]) {
+      expectLacksCompact(defense.compact, forbidden);
+    }
+    expectNoConfidentialText(defense.text);
 
     // Unsaved edits are labelled, never presented as the saved Ballot.
     await page.emulateMedia({ media: "screen" });
-    await scores.nth(5).fill("4");
+    await page.locator('textarea[data-score-comment-key="D:opening:none"]').fill("Unsaved defense note");
     await page.emulateMedia({ media: "print" });
     await expect(record.locator("[data-print-unsaved]")).toBeVisible();
     await page.emulateMedia({ media: "screen" });
-    await scores.nth(5).fill("");
+    await page.locator('textarea[data-score-comment-key="D:opening:none"]').fill(comments["D:opening:none"]);
     await expect(page.getByText("Unsaved changes")).toHaveCount(0);
+
+    // Printing wrote nothing.
+    expect(JSON.stringify((await savedBallot(page, state.additionalPairing.id)).ballot)).toBe(savedBefore);
   } finally {
     await context.close();
   }
 });
 
-test("printed record of submitted Ballots matches the saved, locked Ballot", async ({ browser }, testInfo) => {
+test("submitted Ballots print team feedback without scores and stay locked", async ({ browser }, testInfo) => {
   const { context, page } = await judgePage(browser);
   try {
-    // Round 1 was submitted by the smoke suite: read only here.
+    // Round 1 was submitted by the smoke suite (Prosecution 82, Defense 80): read only here.
     await openRound(page, 1);
-    await page.emulateMedia({ media: "print" });
-    const record = page.locator("[data-ballot-print-record]");
-    await expect(record.locator("[data-print-status]")).toHaveText(/^Submitted · revision \d+$/);
     const roundOne = await savedBallot(page, state.pairing.id);
     expect(roundOne.ballot?.lifecycleStatus).toBe("SUBMITTED");
-    await expectRecordMatchesSaved(page, roundOne.ballot!);
-    await expect(record.locator('[data-print-total="P"]')).toHaveText("82");
-    await expect(record.locator('[data-print-total="D"]')).toHaveText("80");
+    await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+    await expect(page.locator('input[type="number"]').first()).not.toHaveValue("");
+    await page.getByLabel("Feedback for").selectOption("P");
+    await page.emulateMedia({ media: "print" });
+    const record = page.locator("[data-ballot-print-record]");
+    await expect(record).toHaveAttribute("data-feedback-record", "P");
+    await expect(record.locator("[data-feedback-draft]")).toHaveCount(0);
+    // Round 1 has a Round Roster assignment for the Prosecution opening.
+    await expect(record.locator('[data-feedback-key="P:opening:none"] [data-feedback-participant]')).toHaveText("Browser Test Student");
+    await expect(record).not.toContainText("82");
+    await expect(record).not.toContainText("80");
+    const roundOnePdf = await feedbackPdf(page, testInfo, "feedback-round-1-submitted");
+    expectContainsCompact(roundOnePdf.compact, "Round 1 — Judge Feedback");
+    expectNoConfidentialText(roundOnePdf.text);
+    expect(JSON.stringify((await savedBallot(page, state.pairing.id)).ballot)).toBe(JSON.stringify(roundOne.ballot));
 
-    // Submit Round 4 and confirm the locked Ballot prints the same values.
+    // Submit Round 4; the locked Ballot prints the same team-only feedback.
     await page.emulateMedia({ media: "screen" });
     await openRound(page, 4);
-    await page.locator('input[data-score-key]').nth(5).fill("7");
-    await page.getByRole("button", { name: "Save Draft" }).click();
-    await expect(page.getByText("Draft saved.")).toBeVisible();
     await page.getByRole("button", { name: "Review & Submit" }).click();
     const dialog = page.getByRole("dialog", { name: "Submit this Ballot?" });
     await dialog.getByRole("button", { name: "Submit Ballot" }).click();
@@ -415,13 +526,107 @@ test("printed record of submitted Ballots matches the saved, locked Ballot", asy
     await page.reload();
     await openRound(page, 4);
     await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
-    await page.emulateMedia({ media: "print" });
-    await expect(record.locator("[data-print-status]")).toHaveText(/^Submitted · revision \d+$/);
+    await expect(page.getByRole("heading", { name: "Individual Awards" })).toBeVisible();
     const roundFour = await savedBallot(page, state.additionalPairing.id);
     expect(roundFour.ballot?.lifecycleStatus).toBe("SUBMITTED");
-    expect(roundFour.ballot?.scores).toHaveLength(20);
-    await expectRecordMatchesSaved(page, roundFour.ballot!);
-    await page.pdf({ path: testInfo.outputPath("judge-ballot-submitted.pdf"), format: "Letter", printBackground: true });
+    await page.getByLabel("Feedback for").selectOption("P");
+    await page.emulateMedia({ media: "print" });
+    await expect(record.locator("[data-feedback-draft]")).toHaveCount(0);
+    const submitted = await feedbackPdf(page, testInfo, "feedback-prosecution-submitted");
+    expectContainsCompact(submitted.compact, longFeedback);
+    expectContainsCompact(submitted.compact, chineseFeedback);
+    expectLacksCompact(submitted.compact, "DEFENSE-ONLY");
+    expectNoConfidentialText(submitted.text, longLines);
+    expect(JSON.stringify((await savedBallot(page, state.additionalPairing.id)).ballot)).toBe(JSON.stringify(roundFour.ballot));
+  } finally {
+    await context.close();
+  }
+});
+
+test("ADMIN Ballot Review prints recipient-specific feedback from a comments-only source", async ({ browser }, testInfo) => {
+  const { context, page } = await adminPage(browser);
+  try {
+    await page.goto(`/ballot-review?tournamentId=${encodeURIComponent(state.tournament.id)}`);
+    const card = page.locator("[data-ballot-id]").filter({ hasText: "Round 4" }).filter({
+      has: page.getByRole("button", { name: "Feedback PDF" }),
+    });
+    await expect(card).toHaveCount(1, { timeout: 15000 });
+    // Test A: direct (accidental) printing of Ballot Review. The screen shows
+    // confidential scoring; the printed PDF shows only the notice.
+    await expect(card).toContainText("π Total");
+    await expect(card).toContainText(/Winner: .*Margin/);
+    await expectDirectPrintBlocked(page, testInfo, "admin-direct-print-before-feedback");
+
+    const feedbackResponse = page.waitForResponse((response) => response.url().includes("/api/ballots/feedback"));
+    await card.getByRole("button", { name: "Feedback PDF" }).click();
+    const response = await feedbackResponse;
+    expect(response.status()).toBe(200);
+    const body = await response.text();
+    expect(body).not.toMatch(/"value"|Total|winner|margin|award|Defense Witness Member/i);
+
+    const panel = card.locator("[data-feedback-panel]");
+    await expect(panel.getByRole("button", { name: "Print Feedback / Save PDF" })).toBeDisabled();
+    await expect(panel.locator("[data-feedback-general-preview]")).toHaveText(generalFeedback);
+    await panel.getByLabel("Feedback for").selectOption("D");
+    await page.emulateMedia({ media: "print" });
+    const record = page.locator("[data-ballot-print-record]");
+    await expect(record).toHaveAttribute("data-feedback-record", "D");
+    await expect(record.locator("[data-print-general-comments]")).toHaveCount(0);
+    const defense = await feedbackPdf(page, testInfo, "admin-feedback-defense");
+    expectContainsCompact(defense.compact, "DEFENSE-ONLY opening feedback.");
+    expectContainsCompact(defense.compact, "DEFENSE-ONLY cross of the prosecution witness.");
+    expectLacksCompact(defense.compact, "Strong roadmap.");
+    expectLacksCompact(defense.compact, "GENERAL-BOTH-TEAMS");
+    expectNoConfidentialText(defense.text);
+
+    await page.emulateMedia({ media: "screen" });
+    await panel.getByLabel("Feedback for").selectOption("P");
+    await panel.getByLabel("Include General Comments").check();
+    await page.emulateMedia({ media: "print" });
+    await expect(record).toHaveAttribute("data-feedback-record", "P");
+    const prosecution = await feedbackPdf(page, testInfo, "admin-feedback-prosecution");
+    expectContainsCompact(prosecution.compact, longFeedback);
+    expectContainsCompact(prosecution.compact, chineseFeedback);
+    expectContainsCompact(prosecution.compact, generalFeedback);
+    expectLacksCompact(prosecution.compact, "DEFENSE-ONLY");
+    expectNoConfidentialText(prosecution.text, longLines);
+    await testInfo.attach("admin-feedback-panel", { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });
+
+    // Closing the panel removes the prepared document: direct printing is
+    // blocked again, and the screen is unchanged.
+    await page.emulateMedia({ media: "screen" });
+    await card.getByRole("button", { name: "Feedback PDF" }).click();
+    await expect(card.locator("[data-feedback-panel]")).toHaveCount(0);
+    await expect(card).toContainText("π Total");
+    await expectDirectPrintBlocked(page, testInfo, "admin-direct-print-after-feedback");
+
+    // A panel that failed to load prepares nothing, so printing stays blocked.
+    await page.route("**/api/ballots/feedback*", (route) => route.fulfill({ status: 503, json: { error: "SERVICE_UNAVAILABLE" } }));
+    await card.getByRole("button", { name: "Feedback PDF" }).click();
+    await expect(card.locator("[data-feedback-panel] [role=alert]")).toBeVisible();
+    await expectDirectPrintBlocked(page, testInfo, "admin-direct-print-feedback-error");
+    await page.unroute("**/api/ballots/feedback*");
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judges cannot read the ADMIN feedback source", async ({ browser }) => {
+  const { context, page } = await judgePage(browser);
+  try {
+    await page.goto("/judge");
+    const ballotIds = await page.evaluate(async (pairingId) => {
+      const response = await fetch(`/api/judge/ballots?pairingId=${encodeURIComponent(pairingId)}`, { cache: "no-store" });
+      const body = (await response.json()) as { ballot?: { id: string } | null };
+      return body.ballot?.id ?? null;
+    }, state.pairing.id);
+    expect(ballotIds).not.toBeNull();
+    const result = await page.evaluate(async (id) => {
+      const response = await fetch(`/api/ballots/feedback?id=${encodeURIComponent(id!)}`, { cache: "no-store" });
+      return { status: response.status, body: await response.text() };
+    }, ballotIds);
+    expect([403, 404]).toContain(result.status);
+    expect(result.body).not.toMatch(/comment|Judge|Team/);
   } finally {
     await context.close();
   }

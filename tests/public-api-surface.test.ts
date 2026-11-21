@@ -36,6 +36,8 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
     PUT: ["ADMIN"],
     DELETE: ["ADMIN"],
   },
+  // Comments-only source for participant-facing Judge feedback PDFs.
+  "ballots/feedback": { GET: ["ADMIN"] },
   championship: {
     GET: ["ADMIN"],
     POST: ["ADMIN"],
