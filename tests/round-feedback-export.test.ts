@@ -21,7 +21,7 @@ import { createSessionLifecycleService } from "../lib/identity/session-lifecycle
 import { createSessionRequestService } from "../lib/identity/session-request";
 import { compactText, extractPdfContentStreams, extractPdfPages } from "./e2e/support/pdf-text";
 import { createDisposableTestDatabase, deployCommittedMigrations } from "./database-test-utils";
-import { readZip } from "./feedback-archive-test-utils";
+import { readNestedZip } from "./feedback-archive-test-utils";
 import { backfillFixtureRoleGrants } from "./tournament-role-test-utils";
 
 // ---------------------------------------------------------------- planning
@@ -65,9 +65,14 @@ test("one submitted Ballot produces two team-specific PDFs with predictable path
   assert.deepEqual(
     result.documents.map((document) => [document.path, document.side]),
     [
-      ["Round-1/Team-9/Round-1-P-Team-9-Henry-Wu.pdf", "P"],
-      ["Round-1/Team-1/Round-1-D-Team-1-Henry-Wu.pdf", "D"],
+      ["Team-9-Round-1-Feedback.zip/Round-1-P-Team-9-Henry-Wu.pdf", "P"],
+      ["Team-1-Round-1-Feedback.zip/Round-1-D-Team-1-Henry-Wu.pdf", "D"],
     ]
+  );
+  // Team ZIPs are listed in team-number order.
+  assert.deepEqual(
+    result.teamArchives.map((archive) => archive.name),
+    ["Team-1-Round-1-Feedback.zip", "Team-9-Round-1-Feedback.zip"]
   );
 });
 
@@ -84,10 +89,19 @@ test("two Judges on one pairing produce four PDFs; a five-pairing round produces
   assert.equal(full.eligibleBallots, 10);
   assert.equal(full.documents.length, 20);
   assert.equal(new Set(full.documents.map((document) => document.path)).size, 20);
-  // Every team folder holds only that team's PDFs, one per Judge.
+  // Ten team ZIPs, Team 1 … Team 10, each holding only that team's PDFs.
+  assert.deepEqual(
+    full.teamArchives.map((archive) => archive.name),
+    Array.from({ length: 10 }, (_, index) => `Team-${index + 1}-Round-1-Feedback.zip`)
+  );
   for (const document of full.documents) {
-    const teamNumber = document.side === "P" ? document.source.prosecutionTeam.teamNumber : document.source.defenseTeam.teamNumber;
-    assert.match(document.path, new RegExp(`^Round-1/Team-${teamNumber}/Round-1-${document.side === "P" ? "P" : "D"}-Team-${teamNumber}-`));
+    const team = document.side === "P" ? document.source.prosecutionTeam : document.source.defenseTeam;
+    assert.equal(document.teamId, team.id);
+    assert.equal(document.teamArchive, `Team-${team.teamNumber}-Round-1-Feedback.zip`);
+    assert.match(document.fileName, new RegExp(`^Round-1-${document.side}-Team-${team.teamNumber}-`));
+  }
+  for (const archive of full.teamArchives) {
+    assert.equal(full.documents.filter((document) => document.teamArchive === archive.name).length, 2);
   }
 });
 
@@ -119,12 +133,12 @@ test("duplicate and unsafe names never collide or escape their folder", () => {
   ]);
   const paths = result.documents.map((document) => document.path);
   assert.equal(new Set(paths).size, paths.length);
-  assert.ok(paths.includes("Round-1/Team-9/Round-1-P-Team-9-Judge-Same.pdf"));
-  assert.ok(paths.includes("Round-1/Team-9/Round-1-P-Team-9-Judge-Same-2.pdf"));
-  assert.ok(paths.includes("Round-1/Team-9/Round-1-P-Team-9-etc-passwd.pdf"));
-  assert.ok(paths.includes("Round-1/Team-1/Round-1-D-Team-1-王-法官.pdf"));
+  assert.ok(paths.includes("Team-9-Round-1-Feedback.zip/Round-1-P-Team-9-Judge-Same.pdf"));
+  assert.ok(paths.includes("Team-9-Round-1-Feedback.zip/Round-1-P-Team-9-Judge-Same-2.pdf"));
+  assert.ok(paths.includes("Team-9-Round-1-Feedback.zip/Round-1-P-Team-9-etc-passwd.pdf"));
+  assert.ok(paths.includes("Team-1-Round-1-Feedback.zip/Round-1-D-Team-1-王-法官.pdf"));
   for (const path of paths) {
-    assert.equal(path.split("/").length, 3);
+    assert.equal(path.split("/").length, 2);
     assert.ok(!path.includes(".."));
     assert.doesNotMatch(path, /[\\:*?"<>|]/);
   }
@@ -133,7 +147,7 @@ test("duplicate and unsafe names never collide or escape their folder", () => {
 
 test("case-side labels: civil by default, criminal available, P/D unchanged", () => {
   assert.deepEqual(caseSideLabel("P"), { side: "P", symbol: "π", ascii: "P", name: "Plaintiff", full: "π Plaintiff" });
-  assert.deepEqual(caseSideLabel("D"), { side: "D", symbol: "Δ", ascii: "D", name: "Defendant", full: "Δ Defendant" });
+  assert.deepEqual(caseSideLabel("D"), { side: "D", symbol: "Δ", ascii: "D", name: "Defense", full: "Δ Defense" });
   assert.equal(caseSideLabel("P", "criminal").name, "Prosecution");
   assert.equal(caseSideLabel("D", "criminal").full, "Δ Defense");
 });
@@ -363,6 +377,7 @@ test("review summary counts eligible Ballots, lists exclusions, and holds Genera
     const body = JSON.parse(text) as {
       eligibleBallots: number;
       documentCount: number;
+      teamArchiveCount: number;
       archiveName: string;
       files: string[];
       skipped: { judgeName: string | null; reason: string }[];
@@ -372,6 +387,7 @@ test("review summary counts eligible Ballots, lists exclusions, and holds Genera
     assert.equal(body.documentCount, 20);
     assert.equal(body.archiveName, "NUMT-2026-Fall-Round-1-Feedback.zip");
     assert.equal(body.files.length, 20);
+    assert.equal(body.teamArchiveCount, 10);
     assert.deepEqual(
       body.skipped.map((item) => [item.judgeName, item.reason]).sort(),
       [["Draft Judge", "Draft — not submitted"], ["Reopened Judge", "Reopened — awaiting resubmission"]]
@@ -383,15 +399,19 @@ test("review summary counts eligible Ballots, lists exclusions, and holds Genera
     assert.equal(empty.skipped.length, 1);
   }));
 
-test("a full round exports twenty confidential, team-specific PDFs in one ZIP without writing anything", () =>
+test("a full round exports ten team ZIPs of confidential, team-only PDFs in one ZIP without writing anything", () =>
   fixture(async ({ database, post }) => {
     const before = await snapshot(database);
     const response = await post(
       {
         tournamentId: "t-a",
         roundNumber: 1,
-        // Approve one Judge's General Comments for the π team only.
-        generalComments: [{ ballotId: "r1-0-henry", sides: ["P"] }],
+        // One Judge's General Comments approved for the π team only; another
+        // Judge's approved for both teams of that pairing.
+        generalComments: [
+          { ballotId: "r1-0-henry", sides: ["P"] },
+          { ballotId: "r1-1-shelley", sides: ["P", "D"] },
+        ],
       },
       "admin-a"
     );
@@ -400,17 +420,36 @@ test("a full round exports twenty confidential, team-specific PDFs in one ZIP wi
     assert.equal(response.headers.get("cache-control"), "private, no-store");
     assert.match(response.headers.get("content-disposition") ?? "", /filename="NUMT-2026-Fall-Round-1-Feedback\.zip"/);
     const archive = Buffer.from(await response.arrayBuffer());
-    const { entries, archiveComment } = readZip(archive);
+    const { teams, files: entries, archiveComment } = readNestedZip(archive);
     assert.equal(archiveComment, 0);
+    // The round ZIP holds only the ten team ZIPs, in team-number order, stored
+    // (each team ZIP is itself compressed). No loose PDFs, folders, or extras.
+    assert.deepEqual(
+      teams.map((team) => team.name),
+      Array.from({ length: 10 }, (_, index) => `Team-${index + 1}-Round-1-Feedback.zip`)
+    );
+    assert.ok(teams.every((team) => team.method === 0 && team.extraLength === 0 && team.commentLength === 0 && team.utf8));
+    assert.ok(teams.every((team) => team.inner.archiveComment === 0));
+    assert.ok(teams.every((team) => team.inner.entries.every((entry) => entry.method === 8)));
+    // Recipient isolation: each team ZIP holds exactly that team's two PDFs
+    // (one per Judge) and nothing addressed to any other team.
+    for (const team of teams) {
+      const teamNumber = /^Team-(\d+)-/.exec(team.name)?.[1];
+      assert.deepEqual(
+        team.inner.entries.map((entry) => entry.name.replace(/-(Henry-Wu|Shelley-Wang)\.pdf$/, "")).sort(),
+        [`Round-1-${["9", "2", "4", "6", "8"].includes(teamNumber ?? "") ? "P" : "D"}-Team-${teamNumber}`, `Round-1-${["9", "2", "4", "6", "8"].includes(teamNumber ?? "") ? "P" : "D"}-Team-${teamNumber}`],
+        team.name
+      );
+    }
     assert.equal(entries.length, 20);
     assert.ok(entries.every((entry) => entry.extraLength === 0 && entry.commentLength === 0 && entry.utf8));
-    assert.ok(entries.every((entry) => /^Round-1\/Team-\d+\/Round-1-(P|D)-Team-\d+-(Henry-Wu|Shelley-Wang)\.pdf$/.test(entry.name)));
+    assert.ok(entries.every((entry) => /^Team-(\d+)-Round-1-Feedback\.zip\/Round-1-(P|D)-Team-\1-(Henry-Wu|Shelley-Wang)\.pdf$/.test(entry.name)));
     // Raw archive bytes: no score values, totals, or nominee names anywhere.
     assert.ok(!archive.includes(Buffer.from("Nominee")));
 
     const pairings = [["9", "1"], ["2", "3"], ["4", "5"], ["6", "7"], ["8", "10"]];
     for (const entry of entries) {
-      const [, , file] = entry.name.split("/");
+      const [, file] = entry.name.split("/");
       const [, , sideAscii, , teamNumber, ...judgeParts] = file.replace(/\.pdf$/, "").split("-");
       const side = sideAscii === "P" ? "P" : "D";
       const judge = judgeParts.join(" ");
@@ -436,9 +475,10 @@ test("a full round exports twenty confidential, team-specific PDFs in one ZIP wi
       assert.ok(!compact.includes(compactText(opponent)), `${context}: opponent comment leaked`);
       if (side === "D") assert.ok(compact.includes(compactText(`DCROSS ${ballotId}`)), context);
       else assert.ok(!compact.includes("DCROSS"), context);
-      // General Comments only where approved (r1-0-henry → π only).
+      // General Comments only where approved (r1-0-henry → π only;
+      // r1-1-shelley → both teams).
       const general = compact.includes(compactText(`GENERAL ${ballotId}`));
-      assert.equal(general, ballotId === "r1-0-henry" && side === "P", `${context}: general comments`);
+      assert.equal(general, (ballotId === "r1-0-henry" && side === "P") || ballotId === "r1-1-shelley", `${context}: general comments`);
       assert.ok(!compact.includes("DRAFT"), context);
       assertConfidential(text, context);
       // Participant names from the Round Roster only.

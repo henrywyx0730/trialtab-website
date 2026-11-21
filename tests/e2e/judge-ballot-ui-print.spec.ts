@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
 
-import { readZip } from "../feedback-archive-test-utils";
+import { readNestedZip } from "../feedback-archive-test-utils";
 import { compactText, extractPdfPages } from "./support/pdf-text";
 import type { BrowserTestState } from "./support/seed";
 
@@ -411,7 +411,7 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
     }
     await page.locator('textarea[data-score-comment-key="P:closing:none"]').fill("");
     const prosecutionLabel = `Browser Test Student — Team ${state.teams.prosecution.teamNumber} · π Plaintiff`;
-    const defenseLabel = `Defense Witness Member — Team ${state.teams.defense.teamNumber} · Δ Defendant`;
+    const defenseLabel = `Defense Witness Member — Team ${state.teams.defense.teamNumber} · Δ Defense`;
     await page.getByLabel("attorney rank 1 student name").selectOption({ label: prosecutionLabel });
     await page.getByLabel("attorney rank 2 student name").selectOption({ label: defenseLabel });
     await page.getByLabel("witness rank 1 student name").selectOption({ label: defenseLabel });
@@ -633,7 +633,7 @@ test("ADMIN Ballot Review prints recipient-specific feedback from a comments-onl
   }
 });
 
-test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific PDFs", async ({ browser }, testInfo) => {
+test("ADMIN exports a round's feedback as one ZIP of team ZIPs holding score-free, team-only PDFs", async ({ browser }, testInfo) => {
   const { context, page } = await adminPage(browser);
   try {
     await page.goto(`/ballot-review?tournamentId=${encodeURIComponent(state.tournament.id)}`);
@@ -642,12 +642,12 @@ test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific P
     await exporter.getByLabel("Round").selectOption("4");
     await exporter.getByRole("button", { name: "Review Round" }).click();
     // Round 4: Judge A's submitted Ballot → one PDF per recipient team.
-    await expect(exporter.locator("[data-round-feedback-summary]")).toHaveText("Round 4: 1 submitted Ballot → 2 feedback PDFs");
+    await expect(exporter.locator("[data-round-feedback-summary]")).toHaveText("Round 4: 1 submitted Ballot → 2 feedback PDFs in 2 team ZIPs");
     const review = exporter.locator("[data-general-review]");
     await expect(review).toHaveCount(1);
     await expect(review).toContainText("GENERAL-BOTH-TEAMS");
     // General Comments are included for both teams by default; exclude the π team.
-    await expect(review.getByLabel(`Include for Δ Defendant · Team ${state.teams.defense.teamNumber}`)).toBeChecked();
+    await expect(review.getByLabel(`Include for Δ Defense · Team ${state.teams.defense.teamNumber}`)).toBeChecked();
     await review.getByLabel(`Include for π Plaintiff · Team ${state.teams.prosecution.teamNumber}`).uncheck();
     await testInfo.attach("round-feedback-review", { body: await page.screenshot({ fullPage: false }), contentType: "image/png" });
 
@@ -657,17 +657,25 @@ test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific P
     const zipPath = testInfo.outputPath(download.suggestedFilename());
     await download.saveAs(zipPath);
     expect(download.suggestedFilename()).toBe("TrialTab-E2E-Invitational-Round-4-Feedback.zip");
-    await expect(exporter.getByRole("status")).toContainText("2 feedback PDFs");
+    await expect(exporter.getByRole("status")).toContainText("2 feedback PDFs in 2 team ZIPs");
 
     const archive = readFileSync(zipPath);
-    const { entries, archiveComment } = readZip(archive);
+    const { teams, files: entries, archiveComment } = readNestedZip(archive);
     expect(archiveComment).toBe(0);
     const p = state.teams.prosecution.teamNumber;
     const d = state.teams.defense.teamNumber;
+    // One ZIP per team, each holding only that team's PDF.
+    expect(teams.map((team) => team.name).sort()).toEqual(
+      [`Team-${d}-Round-4-Feedback.zip`, `Team-${p}-Round-4-Feedback.zip`].sort()
+    );
+    for (const team of teams) {
+      const own = team.name.startsWith(`Team-${p}-`) ? `Round-4-P-Team-${p}-Presiding-Judge.pdf` : `Round-4-D-Team-${d}-Presiding-Judge.pdf`;
+      expect(team.inner.entries.map((entry) => entry.name)).toEqual([own]);
+    }
     expect(entries.map((entry) => entry.name).sort()).toEqual(
       [
-        `Round-4/Team-${d}/Round-4-D-Team-${d}-Presiding-Judge.pdf`,
-        `Round-4/Team-${p}/Round-4-P-Team-${p}-Presiding-Judge.pdf`,
+        `Team-${d}-Round-4-Feedback.zip/Round-4-D-Team-${d}-Presiding-Judge.pdf`,
+        `Team-${p}-Round-4-Feedback.zip/Round-4-P-Team-${p}-Presiding-Judge.pdf`,
       ].sort()
     );
     expect(archive.includes(Buffer.from("Defense Witness Member"))).toBe(false);
@@ -679,7 +687,8 @@ test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific P
       const isPi = entry.name.includes("-P-Team-");
       expectContainsCompact(compact, `Round 4 ${isPi ? "π" : "Δ"} Team ${isPi ? p : d}`);
       expectContainsCompact(compact, "Judge: Presiding Judge");
-      expectContainsCompact(compact, isPi ? "Plaintiff" : "Defendant");
+      expectContainsCompact(compact, isPi ? "Plaintiff" : "Defense");
+      expectLacksCompact(compact, "Defendant");
       if (isPi) {
         expect(pages.length, "long feedback flows across pages").toBeGreaterThan(1);
         // Every line is present, in order; a page break inserts a running
@@ -717,6 +726,7 @@ test("ADMIN exports a round's feedback as one ZIP of score-free, team-specific P
           archiveName: "TrialTab-E2E-Invitational-Round-2-Feedback.zip",
           eligibleBallots: 0,
           documentCount: 0,
+          teamArchiveCount: 0,
           files: [],
           skipped: [{ pairingLabel: "π Team 1 v. Δ Team 2", judgeName: "Draft Judge", reason: "Draft — not submitted" }],
           generalComments: [],

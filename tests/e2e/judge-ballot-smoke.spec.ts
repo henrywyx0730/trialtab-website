@@ -611,7 +611,7 @@ test("Judge Portal isolates delayed Ballot requests and keeps submission keyboar
     await page
       .getByLabel("Plaintiff Opening Statement comments")
       .fill("Round 4 delayed request feedback");
-    await expect(page.getByText("Δ Defendant score", { exact: true })).toHaveCount(2);
+    await expect(page.getByText("Δ Defense score", { exact: true })).toHaveCount(2);
     await expect(page.getByText("π Plaintiff score", { exact: true })).toHaveCount(2);
 
     let syntheticDraft: ReturnType<typeof fakeBallotResponse> | null = null;

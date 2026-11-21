@@ -4,7 +4,7 @@ import { crc32 } from "../lib/feedback-pdf/zip";
 
 // Test-side ZIP reader: parses the central directory and inflates every entry,
 // verifying CRC and sizes, and reports any extra (non-entry) archive fields.
-export type ArchiveEntry = Readonly<{ name: string; data: Buffer; utf8: boolean; extraLength: number; commentLength: number }>;
+export type ArchiveEntry = Readonly<{ name: string; data: Buffer; method: number; utf8: boolean; extraLength: number; commentLength: number }>;
 
 export function readZip(archive: Buffer) {
   const endAt = archive.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
@@ -32,8 +32,23 @@ export function readZip(archive: Buffer) {
     const compressed = archive.subarray(dataStart, dataStart + compressedSize);
     const data = method === 8 ? inflateRawSync(compressed) : Buffer.from(compressed);
     if (data.length !== size || crc32(data) !== crc) throw new Error(`Corrupt entry ${name}.`);
-    entries.push({ name, data, utf8: (flags & 0x0800) !== 0, extraLength: extraLength + localExtra, commentLength });
+    entries.push({ name, data, method, utf8: (flags & 0x0800) !== 0, extraLength: extraLength + localExtra, commentLength });
     position += 46 + nameLength + extraLength + commentLength;
   }
   return { entries, archiveComment };
+}
+
+// Reads a round archive of team ZIPs: every outer entry must be a ZIP, and
+// each inner entry is returned as "<team ZIP>/<PDF>".
+export function readNestedZip(archive: Buffer) {
+  const outer = readZip(archive);
+  const teams = outer.entries.map((entry) => {
+    if (entry.data.readUInt32LE(0) !== 0x04034b50) throw new Error(`${entry.name} is not a ZIP.`);
+    const inner = readZip(entry.data);
+    return { ...entry, inner };
+  });
+  const files = teams.flatMap((team) =>
+    team.inner.entries.map((entry) => ({ ...entry, name: `${team.name}/${entry.name}` }))
+  );
+  return { archiveComment: outer.archiveComment, teams, files };
 }

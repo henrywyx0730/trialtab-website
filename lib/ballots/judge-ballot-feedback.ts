@@ -53,7 +53,7 @@ export type JudgeFeedbackDocument = Readonly<{
   roundLabel: string;
   team: TeamSummary;
   side: FeedbackSide;
-  // "π" / "Δ" and the spelled-out case side ("Plaintiff" / "Defendant").
+  // "π" / "Δ" and the spelled-out case side ("Plaintiff" / "Defense").
   sideSymbol: "π" | "Δ";
   sideName: string;
   judgeName: string | null;

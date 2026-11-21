@@ -259,10 +259,10 @@ test("D. each recipient report contains only that team's feedback", () => {
   assert.match(prosecution.text, /Plaintiff · Lincoln Academy/);
   assert.ok(!prosecution.text.includes("Riverside High"));
   assert.match(defense.text, /Round 1 · Δ · Team 202/);
-  assert.match(defense.text, /Defendant · Riverside High/);
+  assert.match(defense.text, /Defense · Riverside High/);
   assert.ok(!defense.text.includes("Lincoln Academy"));
-  // Civil case: no criminal side labels (the fixture participant "Dana Defense" aside).
-  assert.doesNotMatch((prosecution.text + defense.text).replaceAll("Dana Defense", ""), /Prosecution|Defense\b/);
+  // Civil case: π Plaintiff / Δ Defense; never "Defendant" or "Prosecution".
+  assert.doesNotMatch(prosecution.text + defense.text, /Prosecution|Defendant/);
   assert.match(prosecution.markup, /data-feedback-record="P"/);
   assert.match(defense.markup, /data-feedback-record="D"/);
   // The Defense team's cross-examination of Prosecution witness 1 belongs to

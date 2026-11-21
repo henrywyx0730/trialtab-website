@@ -34,7 +34,17 @@ function dosDateTime(date: Date) {
   };
 }
 
-export function createZip(entries: readonly ZipEntry[], modified: Date = new Date()): Buffer {
+// "store" keeps entries uncompressed; used for the outer round archive, whose
+// entries are team ZIPs that are already compressed.
+export type ZipOptions = Readonly<{ method?: "deflate" | "store" }>;
+
+export function createZip(
+  entries: readonly ZipEntry[],
+  modified: Date = new Date(),
+  options: ZipOptions = {}
+): Buffer {
+  const store = options.method === "store";
+  const method = store ? 0 : 8;
   const { time, date } = dosDateTime(modified);
   const locals: Buffer[] = [];
   const centrals: Buffer[] = [];
@@ -44,14 +54,14 @@ export function createZip(entries: readonly ZipEntry[], modified: Date = new Dat
     if (names.has(entry.name)) throw new Error("Duplicate ZIP entry name.");
     names.add(entry.name);
     const name = Buffer.from(entry.name, "utf8");
-    const compressed = deflateRawSync(entry.data, { level: 9 });
+    const compressed = store ? Buffer.from(entry.data) : deflateRawSync(entry.data, { level: 9 });
     const checksum = crc32(entry.data);
 
     const local = Buffer.alloc(30);
     local.writeUInt32LE(0x04034b50, 0);
     local.writeUInt16LE(20, 4); // version needed
     local.writeUInt16LE(0x0800, 6); // UTF-8 names
-    local.writeUInt16LE(8, 8); // DEFLATE
+    local.writeUInt16LE(method, 8); // 8 = DEFLATE, 0 = stored
     local.writeUInt16LE(time, 10);
     local.writeUInt16LE(date, 12);
     local.writeUInt32LE(checksum, 14);
@@ -66,7 +76,7 @@ export function createZip(entries: readonly ZipEntry[], modified: Date = new Dat
     central.writeUInt16LE(20, 4); // version made by
     central.writeUInt16LE(20, 6); // version needed
     central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(8, 10);
+    central.writeUInt16LE(method, 10);
     central.writeUInt16LE(time, 12);
     central.writeUInt16LE(date, 14);
     central.writeUInt32LE(checksum, 16);

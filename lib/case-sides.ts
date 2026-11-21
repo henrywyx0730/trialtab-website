@@ -2,9 +2,8 @@
 //
 // Ballots, scores, rosters, and APIs identify sides only as "P" (the side that
 // brings the case) and "D" (the side that answers it). Those identifiers never
-// change. What a side is called depends on the case: a civil case has a
-// Plaintiff and a Defendant; a criminal case has a Prosecution and a Defense.
-// Mock trial marks both with π and Δ.
+// change. What a side is called depends on the case: NUMT labels a civil case
+// π Plaintiff / Δ Defense and a criminal case π Prosecution / Δ Defense.
 //
 // TrialTab does not yet store a case type per tournament. TOURNAMENT_CASE_TYPE
 // is the single setting every case-side label reads; NUMT 2026 Fall argues a
@@ -17,7 +16,7 @@ export type CaseType = "civil" | "criminal";
 export const TOURNAMENT_CASE_TYPE: CaseType = "civil";
 
 const names: Record<CaseType, Record<CaseSide, string>> = {
-  civil: { P: "Plaintiff", D: "Defendant" },
+  civil: { P: "Plaintiff", D: "Defense" },
   criminal: { P: "Prosecution", D: "Defense" },
 };
 
@@ -29,7 +28,7 @@ export type CaseSideLabel = Readonly<{
   side: CaseSide;
   symbol: "π" | "Δ";
   ascii: "P" | "D";
-  // Accessible, spelled-out name: "Plaintiff" / "Defendant" (civil).
+  // Accessible, spelled-out name: "Plaintiff" / "Defense" (civil).
   name: string;
   // Compact visible label: "π Plaintiff".
   full: string;

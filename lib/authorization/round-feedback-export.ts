@@ -208,6 +208,7 @@ export function createRoundFeedbackExportHandlers(options: {
       archiveName: plan.archiveName,
       eligibleBallots: plan.eligibleBallots,
       documentCount: plan.documents.length,
+      teamArchiveCount: plan.teamArchives.length,
       files: plan.documents.map((document) => document.path),
       skipped: plan.skipped,
       generalComments: plan.generalComments.map((review) => ({
@@ -253,15 +254,23 @@ export function createRoundFeedbackExportHandlers(options: {
       }
       const font = options.loadFont();
       const now = options.now?.() ?? new Date();
-      const entries = [];
-      for (const planned of plan.documents) {
-        const document = buildJudgeFeedbackDocument(planned.source, {
-          recipient: planned.side,
-          includeGeneralComments: approvals.get(planned.ballotId)?.has(planned.side) ?? false,
-        });
-        entries.push({ name: planned.path, data: await renderFeedbackPdf(document, font, { now }) });
+      // One compressed ZIP per recipient team, holding only the PDFs addressed
+      // to that team; the round archive holds only those team ZIPs. Everything
+      // is built in memory and streamed back once; nothing is written to disk.
+      const teamZips = [];
+      for (const team of plan.teamArchives) {
+        const pdfs = [];
+        for (const planned of plan.documents) {
+          if (planned.teamId !== team.teamId) continue;
+          const document = buildJudgeFeedbackDocument(planned.source, {
+            recipient: planned.side,
+            includeGeneralComments: approvals.get(planned.ballotId)?.has(planned.side) ?? false,
+          });
+          pdfs.push({ name: planned.fileName, data: await renderFeedbackPdf(document, font, { now }) });
+        }
+        teamZips.push({ name: team.name, data: createZip(pdfs, now) });
       }
-      const archive = createZip(entries, now);
+      const archive = createZip(teamZips, now, { method: "store" });
       return new Response(new Uint8Array(archive), {
         headers: {
           ...privateHeaders,

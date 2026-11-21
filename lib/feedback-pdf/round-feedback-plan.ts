@@ -7,7 +7,9 @@ import {
 import type { JudgeRoleAssignment, TeamSummary } from "@/lib/ballots/judge-ballot-portal";
 import { caseSideLabel } from "@/lib/case-sides";
 
-// Plans a round's feedback export: one PDF per Ballot × recipient team. Only
+// Plans a round's feedback export: one PDF per Ballot × recipient team, grouped
+// into one ZIP per recipient team (the outer archive holds only team ZIPs, so a
+// team's ZIP can be forwarded without touching any other team's feedback). Only
 // submitted (locked) Ballots are eligible; drafts and reopened Ballots are
 // reported, never exported as final feedback. Inputs carry comments only (no
 // score values, totals, results, or award nominations).
@@ -34,8 +36,19 @@ export type RoundPairingRecord = Readonly<{
 export type PlannedDocument = Readonly<{
   ballotId: string;
   side: FeedbackSide;
+  // Recipient team; its PDFs go only into that team's ZIP.
+  teamId: string;
+  teamArchive: string;
+  fileName: string;
+  // Display path: "<team ZIP>/<PDF>".
   path: string;
   source: JudgeFeedbackSource;
+}>;
+
+export type TeamArchive = Readonly<{
+  teamId: string;
+  teamNumber: string;
+  name: string;
 }>;
 
 export type SkippedBallot = Readonly<{
@@ -57,6 +70,8 @@ export type RoundFeedbackPlan = Readonly<{
   roundLabel: string;
   archiveName: string;
   eligibleBallots: number;
+  // One entry per recipient team, in team-number order.
+  teamArchives: readonly TeamArchive[];
   documents: readonly PlannedDocument[];
   skipped: readonly SkippedBallot[];
   generalComments: readonly GeneralCommentsReview[];
@@ -111,7 +126,21 @@ export function planRoundFeedback(input: Readonly<{
   const skipped: SkippedBallot[] = [];
   const generalComments: GeneralCommentsReview[] = [];
   const usedPaths = new Set<string>();
+  const teamArchives = new Map<string, TeamArchive>();
+  const usedArchiveNames = new Set<string>();
   let eligibleBallots = 0;
+
+  function teamArchiveFor(team: TeamSummary) {
+    const existing = teamArchives.get(team.id);
+    if (existing) return existing;
+    const base = `Team-${fileSegment(team.teamNumber, "Unnumbered")}-${roundSegment}-Feedback`;
+    let name = `${base}.zip`;
+    for (let copy = 2; usedArchiveNames.has(name.toLowerCase()); copy += 1) name = `${base}-${copy}.zip`;
+    usedArchiveNames.add(name.toLowerCase());
+    const archive = { teamId: team.id, teamNumber: team.teamNumber, name };
+    teamArchives.set(team.id, archive);
+    return archive;
+  }
 
   const pairings = [...input.pairings].sort((a, b) => compareTeams(a.prosecutionTeam, b.prosecutionTeam));
   for (const pairing of pairings) {
@@ -155,15 +184,28 @@ export function planRoundFeedback(input: Readonly<{
         const team = side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam;
         const teamSegment = `Team-${fileSegment(team.teamNumber, "Unnumbered")}`;
         const judgeSegment = fileSegment(ballot.judgeName.replace(/\s+/g, "-"), "Judge");
-        const base = `${roundSegment}/${teamSegment}/${roundSegment}-${caseSideLabel(side).ascii}-${teamSegment}-${judgeSegment}`;
-        let path = `${base}.pdf`;
-        for (let copy = 2; usedPaths.has(path.toLowerCase()); copy += 1) {
-          path = `${base}-${copy}.pdf`;
+        const teamArchive = teamArchiveFor(team).name;
+        const base = `${roundSegment}-${caseSideLabel(side).ascii}-${teamSegment}-${judgeSegment}`;
+        let fileName = `${base}.pdf`;
+        for (let copy = 2; usedPaths.has(`${teamArchive}/${fileName}`.toLowerCase()); copy += 1) {
+          fileName = `${base}-${copy}.pdf`;
         }
+        const path = `${teamArchive}/${fileName}`;
         usedPaths.add(path.toLowerCase());
-        documents.push({ ballotId: ballot.id, side, path, source });
+        documents.push({ ballotId: ballot.id, side, teamId: team.id, teamArchive, fileName, path, source });
       }
     }
   }
-  return { roundLabel, archiveName, eligibleBallots, documents, skipped, generalComments };
+  const orderedTeamArchives = [...teamArchives.values()].sort((a, b) =>
+    compareTeams({ id: a.teamId, teamNumber: a.teamNumber, name: null }, { id: b.teamId, teamNumber: b.teamNumber, name: null })
+  );
+  return {
+    roundLabel,
+    archiveName,
+    eligibleBallots,
+    teamArchives: orderedTeamArchives,
+    documents,
+    skipped,
+    generalComments,
+  };
 }

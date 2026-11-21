@@ -12,6 +12,7 @@ type Preview = Readonly<{
   archiveName: string;
   eligibleBallots: number;
   documentCount: number;
+  teamArchiveCount: number;
   files: readonly string[];
   skipped: readonly Readonly<{ pairingLabel: string; judgeName: string | null; reason: string }>[];
   generalComments: readonly Readonly<{
@@ -134,7 +135,7 @@ export default function RoundFeedbackExport(props: Readonly<{
       setTimeout(() => URL.revokeObjectURL(url), 60_000);
       setNotice({
         kind: "SUCCESS",
-        text: `Downloaded ${shown.archiveName} (${shown.documentCount} feedback PDFs).`,
+        text: `Downloaded ${shown.archiveName} (${shown.documentCount} feedback PDFs in ${shown.teamArchiveCount} team ${shown.teamArchiveCount === 1 ? "ZIP" : "ZIPs"}).`,
       });
     } catch {
       setNotice({ kind: "ERROR", text: errorText(null, 0) });
@@ -153,8 +154,9 @@ export default function RoundFeedbackExport(props: Readonly<{
     >
       <h2 id={`${id}-title`} className="text-xl font-semibold">Export Round Feedback</h2>
       <p className="mt-1 text-sm text-neutral-700">
-        Download every submitted Ballot&apos;s written feedback for a round as one ZIP: one PDF per
-        Judge and recipient team. Scores, totals, results, and Individual Awards are never included.
+        Download every submitted Ballot&apos;s written feedback for a round as one ZIP containing a
+        separate ZIP for each team, with only that team&apos;s PDFs (one per Judge). Scores, totals,
+        results, and Individual Awards are never included.
       </p>
       <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end">
         <label htmlFor={`${id}-round`} className="block text-sm font-medium sm:w-56">
@@ -190,7 +192,8 @@ export default function RoundFeedbackExport(props: Readonly<{
         <div className="mt-5 space-y-4" data-round-feedback-review="">
           <p className="text-sm font-medium" data-round-feedback-summary="">
             {shown.roundLabel}: {shown.eligibleBallots} submitted{" "}
-            {shown.eligibleBallots === 1 ? "Ballot" : "Ballots"} → {shown.documentCount} feedback PDFs
+            {shown.eligibleBallots === 1 ? "Ballot" : "Ballots"} → {shown.documentCount} feedback PDFs in{" "}
+            {shown.teamArchiveCount} team {shown.teamArchiveCount === 1 ? "ZIP" : "ZIPs"}
           </p>
           {shown.skipped.length > 0 ? (
             <div>

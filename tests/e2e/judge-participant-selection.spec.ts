@@ -132,10 +132,10 @@ test("a Judge records participants on an empty roster without touching the Ballo
     expect(await optionLabels(page, "P:opening:none")).toEqual(["Unassigned participant", "Avery Advocate", "Blake Witness"]);
     expect(await optionLabels(page, "D:cross_exam:1")).toEqual(["Unassigned participant", "Dana Defender", "Emery Expert"]);
     const crossField = page.locator('[data-score-field="D:cross_exam:1"]');
-    await expect(crossField).toContainText("Δ Defendant score");
-    await expect(crossField).toContainText(`Team ${defense.teamNumber} · Δ Defendant`);
+    await expect(crossField).toContainText("Δ Defense score");
+    await expect(crossField).toContainText(`Team ${defense.teamNumber} · Δ Defense`);
     await expect(participantSelect(page, "D:cross_exam:1")).toHaveAccessibleName(
-      `Defendant Crossing Attorney participant for Plaintiff Witness 1 (Team ${defense.teamNumber} · Defendant)`
+      `Defense Crossing Attorney participant for Plaintiff Witness 1 (Team ${defense.teamNumber} · Defense)`
     );
 
     // A saved draft score and comment, before any participant is chosen.
@@ -318,14 +318,14 @@ test("Individual Awards use one student picker per rank; side and team follow th
         await expect(page.getByLabel(`${category} rank ${rank} side`)).toHaveCount(0);
       }
     }
-    const danaLabel = `Dana Defender — Team ${defense.teamNumber} · Δ Defendant`;
+    const danaLabel = `Dana Defender — Team ${defense.teamNumber} · Δ Defense`;
     const blakeLabel = `Blake Witness — Team ${prosecution.teamNumber} · π Plaintiff`;
     await expect(page.getByLabel("attorney rank 1 student name").locator("option")).toHaveText([
       "Select student",
       `Avery Advocate — Team ${prosecution.teamNumber} · π Plaintiff`,
       blakeLabel,
       danaLabel,
-      `Emery Expert — Team ${defense.teamNumber} · Δ Defendant`,
+      `Emery Expert — Team ${defense.teamNumber} · Δ Defense`,
     ]);
     await page.getByLabel("attorney rank 1 student name").selectOption({ label: danaLabel });
     // No duplicate within a category; the same student stays available in the other.

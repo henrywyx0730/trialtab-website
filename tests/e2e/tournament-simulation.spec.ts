@@ -241,7 +241,7 @@ async function fillTotals(page: Page, prosecution: number, defense: number) {
   for (const [side, total] of [
     // Judge Portal accessible names spell out the civil case sides.
     ["Plaintiff", prosecution],
-    ["Defendant", defense],
+    ["Defense", defense],
   ] as const) {
     const inputs = page.locator(`input[data-score-key][aria-label^="${side} "]`);
     await expect(inputs).toHaveCount(10);
