@@ -148,3 +148,68 @@ test("Pairings workspace blocks creation without teams on mobile", async ({
     await context.close();
   }
 });
+
+test("Pairings keeps the selected round across refresh, history, and shared links", async ({
+  browser,
+}) => {
+  const context = await authenticatedAdminContext(browser, { width: 1280, height: 900 });
+  try {
+    const page = await context.newPage();
+    const rounds = page.getByRole("navigation", { name: "Tournament rounds" });
+    const selected = rounds.locator('button[aria-current="page"]');
+    const tournament = encodeURIComponent(state.tournament.id);
+    const expectRound = async (round: number) => {
+      await expect(selected).toHaveCount(1);
+      await expect(selected).toContainText(`Round ${round}`);
+    };
+
+    // A shared link opens that round, even one without pairings.
+    await page.goto(`/pairings?tournamentId=${tournament}&view=keep&round=3`);
+    await expectRound(3);
+    await expect(page.getByRole("heading", { name: "No Round 3 pairings yet" })).toBeVisible();
+
+    // Selecting a round updates the URL and keeps unrelated parameters.
+    await rounds.getByRole("button", { name: /Round 4/ }).click();
+    await expectRound(4);
+    await expect(page).toHaveURL(new RegExp(`\\?tournamentId=${tournament}&view=keep&round=4$`));
+
+    // Refresh stays on the selected round.
+    await page.reload();
+    await expectRound(4);
+
+    // Back and Forward move between the selected rounds.
+    await page.goBack();
+    await expectRound(3);
+    await expect(page).toHaveURL(/round=3$/);
+    await page.goForward();
+    await expectRound(4);
+
+    await rounds.getByRole("button", { name: /Round 2/ }).click();
+    await expect(page).toHaveURL(/round=2$/);
+    await page.reload();
+    await expectRound(2);
+    await rounds.getByRole("button", { name: /Round 1/ }).click();
+    await expect(page).toHaveURL(/round=1$/);
+    await page.reload();
+    await expectRound(1);
+
+    // Malformed or out-of-range values fall back to Round 1 and are dropped.
+    for (const value of ["abc", "9", "0", "-1"]) {
+      await page.goto(`/pairings?tournamentId=${tournament}&round=${value}`);
+      await expectRound(1);
+      await expect(page).toHaveURL(new RegExp(`\\?tournamentId=${tournament}$`));
+    }
+
+    // Switching tournaments returns to Round 1 and keeps the URL on the new tournament.
+    await page.goto(`/pairings?tournamentId=${tournament}&round=4`);
+    await expectRound(4);
+    await page.getByRole("combobox", { name: "Selected tournament" }).selectOption(state.sixBySix.tournament.id);
+    await expectRound(1);
+    await expect(page).toHaveURL(new RegExp(`\\?tournamentId=${encodeURIComponent(state.sixBySix.tournament.id)}$`));
+    await page.reload();
+    await expect(page.getByRole("combobox", { name: "Selected tournament" })).toHaveValue(state.sixBySix.tournament.id);
+    await expectRound(1);
+  } finally {
+    await context.close();
+  }
+});

@@ -44,6 +44,7 @@ import {
   downloadPairingsRoundImage,
   pairingsRoundImageRows,
 } from "@/lib/pairings/pairings-round-image";
+import { parseRoundParameter, withRoundParameter } from "@/lib/pairings/round-url";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 type WorkspaceState =
@@ -399,6 +400,16 @@ export default function PairingsPage() {
         return;
       }
       setSelectedTournamentId(selected.id);
+      // Restore the round from the URL (refresh, shared link). Without a valid
+      // `round`, keep the existing Round 1 default and drop a stale value.
+      const requestedRound = new URLSearchParams(window.location.search).get("round");
+      const round = parseRoundParameter(requestedRound, selected.rounds);
+      if (round !== null) {
+        setSelectedRound(round);
+        setFormRoundNumber(round);
+      } else if (requestedRound !== null) {
+        window.history.replaceState(window.history.state, "", withRoundParameter(window.location, null));
+      }
       rememberTournament(selected);
       void loadWorkspace(selected.id);
     });
@@ -439,17 +450,49 @@ export default function PairingsPage() {
     setSelectedRound(1);
     setFormRoundNumber(1);
     setCreateOpen(classicLayout);
+    // A round from another tournament is not carried over; the URL follows
+    // the selected tournament so a refresh reopens it.
+    const url = new URL(withRoundParameter(window.location, null), window.location.origin);
+    url.searchParams.set("tournamentId", tournament.id);
+    window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
     rememberTournament(tournament);
     void loadWorkspace(tournament.id);
   }
 
-  function selectRound(round: number) {
+  function applyRound(round: number) {
     navigationVersion.current += 1;
     setSelectedRound(round);
     setFormRoundNumber(round);
     setCreateOpen(classicLayout);
     setNotice(null);
   }
+
+  // Selecting a round adds a history entry with `?round=N`, so refresh keeps
+  // the round and browser Back/Forward move between rounds without refetching.
+  function selectRound(round: number) {
+    applyRound(round);
+    if (parseRoundParameter(new URLSearchParams(window.location.search).get("round"), Infinity) !== round) {
+      window.history.pushState(window.history.state, "", withRoundParameter(window.location, round));
+    }
+  }
+
+  const applyRoundRef = useRef(applyRound);
+  useEffect(() => {
+    applyRoundRef.current = applyRound;
+  });
+  const roundCount = selectedTournament?.rounds ?? 0;
+  useEffect(() => {
+    if (!roundCount) return;
+    const restore = () => {
+      const round = parseRoundParameter(
+        new URLSearchParams(window.location.search).get("round"),
+        roundCount
+      );
+      applyRoundRef.current(round ?? 1);
+    };
+    window.addEventListener("popstate", restore);
+    return () => window.removeEventListener("popstate", restore);
+  }, [roundCount]);
 
   function openCreateForm() {
     setCreateOpen(true);
@@ -541,6 +584,7 @@ export default function PairingsPage() {
     }
 
     setSelectedRound(formRoundNumber);
+    window.history.replaceState(window.history.state, "", withRoundParameter(window.location, formRoundNumber));
     setFormRoom("");
     setCreateOpen(classicLayout);
     await loadWorkspace(selectedTournament.id);
