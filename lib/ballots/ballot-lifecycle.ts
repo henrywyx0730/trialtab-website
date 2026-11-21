@@ -12,7 +12,8 @@ export type BallotScoreInput = Readonly<{
   side: "P" | "D";
   category: string;
   slot: number | null;
-  value: number;
+  // null only in a draft: a Comment saved before its score is entered.
+  value: number | null;
   comment?: string | null;
 }>;
 
@@ -168,15 +169,17 @@ function normalizeScores(
   if (!Array.isArray(values)) reject("INVALID_SCORING");
   const expected = expectedScoreKeys(format);
   const seen = new Set<string>();
-  const scores = values.map((value) => {
+  const scores = values.flatMap((value) => {
     if (
       !value ||
       (value.side !== "P" && value.side !== "D") ||
       typeof value.category !== "string" ||
       (value.slot !== null && !Number.isSafeInteger(value.slot)) ||
-      !Number.isSafeInteger(value.value) ||
-      value.value < 0 ||
-      value.value > 10 ||
+      // A missing score is an explicit null, never zero, and is allowed only
+      // in a draft. Submission and every ADMIN path require all scores.
+      (value.value === null
+        ? requireComplete
+        : !Number.isSafeInteger(value.value) || value.value < 0 || value.value > 10) ||
       (value.comment !== undefined &&
         value.comment !== null &&
         typeof value.comment !== "string")
@@ -186,18 +189,31 @@ function normalizeScores(
     const key = scoreKey(value);
     if (!expected.has(key) || seen.has(key)) reject("INVALID_SCORING");
     seen.add(key);
-    return {
-      side: value.side,
-      category: value.category,
-      slot: value.slot,
-      value: value.value,
-      comment: value.comment?.trim() || null,
-    };
+    const comment = value.comment?.trim() || null;
+    // A draft row with neither a score nor a Comment holds nothing.
+    if (value.value === null && comment === null) return [];
+    return [
+      {
+        side: value.side,
+        category: value.category,
+        slot: value.slot,
+        value: value.value,
+        comment,
+      },
+    ];
   });
   if (requireComplete && seen.size !== expected.size) {
     reject("INVALID_SCORING");
   }
   return scores;
+}
+
+// Scored rows only. Draft totals are never stored, and a missing score is
+// never counted as zero toward any total or winner.
+function scoredRows(scores: ReturnType<typeof normalizeScores>) {
+  return scores.flatMap((score) =>
+    score.value === null ? [] : [{ ...score, value: score.value }]
+  );
 }
 
 // Both Ballot UIs offer one slot per category and rank (1-4) and never list the
@@ -239,7 +255,7 @@ function calculateFacts(
   scores: ReturnType<typeof normalizeScores>
 ) {
   const { prosecutionTotal, defenseTotal, winnerSide, margin } =
-    calculateBallotResult(scores);
+    calculateBallotResult(scoredRows(scores));
   return {
     prosecutionTotal,
     defenseTotal,

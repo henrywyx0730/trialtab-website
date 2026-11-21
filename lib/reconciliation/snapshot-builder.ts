@@ -194,6 +194,9 @@ export function buildReconciliationSnapshot(
     const ballots: SnapshotBallot[] = pairing.ballots.map((ballot) => {
       const seen = new Set<string>();
       const scores = ballot.scores
+        // A draft row may hold a Comment before its score (value NULL); it is
+        // not a score, so the portable snapshot carries scored rows only.
+        .flatMap((score) => (score.value === null ? [] : [{ ...score, value: score.value }]))
         .map((score) => ({ ...score, key: `${score.side}:${score.category}:${score.slot ?? "none"}` }))
         // Only fields in the enforced score structure are portable. Each field
         // appears at most once, as the Ballot lifecycle guarantees.

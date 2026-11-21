@@ -57,6 +57,7 @@ import {
 const CHECKSUM_0001 = "75c25d40a7e62a640a894cb3af78caa00c6c55333d9289c5afe28cf901ed9fef";
 const CHECKSUM_0002 = "144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e";
 const CHECKSUM_0003 = "8c88df226ba468f5b9128e431436b2e0c3798ffaaeac2a4b336639864a01cde1";
+const CHECKSUM_0004 = "1a808604370912fd360ed5cd88919a2b715bb851cb2d90b9ed68aa7a1265e79b";
 const TABLES_0001 = [
   "Tournament", "User", "Session", "UserEmail", "AuthenticationChallenge",
   "AdminBootstrapGrant", "TournamentMembership", "TournamentIdentity",
@@ -79,10 +80,10 @@ function expectRegistryError(code: PostgresqlMigrationRegistryErrorCode, action:
 }
 
 // ---------------------------------------------------------------------------
-// The reviewed history is exactly 0001, 0002, and the alter-only 0003
+// The reviewed history is exactly 0001, 0002, and the alter-only 0003 and 0004
 // ---------------------------------------------------------------------------
 
-test("the registry is exactly the reviewed 0001, 0002, and 0003 history", () => {
+test("the registry is exactly the reviewed 0001 through 0004 history", () => {
   assert.deepEqual(
     APPROVED_POSTGRESQL_MIGRATIONS.map((migration) => ({ ...migration, introducedTables: [...migration.introducedTables], catalogAfter: { ...migration.catalogAfter } })),
     [
@@ -106,9 +107,16 @@ test("the registry is exactly the reviewed 0001, 0002, and 0003 history", () => 
         introducedTables: [],
         catalogAfter: { tables: 24, application_index_count: 54, foreign_key_count: 31, enum_count: 17, check_count: 38 },
       },
+      {
+        // Drops NOT NULL on Score.value: the catalog totals are unchanged.
+        name: "0004_allow_draft_score_without_value",
+        checksum: CHECKSUM_0004,
+        introducedTables: [],
+        catalogAfter: { tables: 24, application_index_count: 54, foreign_key_count: 31, enum_count: 17, check_count: 38 },
+      },
     ]
   );
-  assert.equal(LATEST_APPROVED_POSTGRESQL_MIGRATION.name, "0003_add_judge_identity_retirement");
+  assert.equal(LATEST_APPROVED_POSTGRESQL_MIGRATION.name, "0004_allow_draft_score_without_value");
   assert.ok(Object.isFrozen(APPROVED_POSTGRESQL_MIGRATIONS));
   for (const migration of APPROVED_POSTGRESQL_MIGRATIONS) {
     assert.ok(Object.isFrozen(migration));
@@ -130,6 +138,7 @@ test("registry checksums are the committed migration.sql digests and the reposit
     ["0001_complete_foundation", CHECKSUM_0001],
     ["0002_add_tournament_role_grants", CHECKSUM_0002],
     ["0003_add_judge_identity_retirement", CHECKSUM_0003],
+    ["0004_allow_draft_score_without_value", CHECKSUM_0004],
   ]);
 });
 
@@ -313,9 +322,11 @@ const applied = (name: string, checksum: string, overrides: Partial<AppliedPostg
 const ROW_0001 = applied("0001_complete_foundation", CHECKSUM_0001);
 const ROW_0002 = applied("0002_add_tournament_role_grants", CHECKSUM_0002);
 const ROW_0003 = applied("0003_add_judge_identity_retirement", CHECKSUM_0003);
+const ROW_0004 = applied("0004_allow_draft_score_without_value", CHECKSUM_0004);
 
 test("applied history must be exactly the approved prefix, in order", () => {
-  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003], { through: "0003_add_judge_identity_retirement" }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002], { through: "0002_add_tournament_role_grants" }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001], { through: "0001_complete_foundation" }));
   // Pre-deploy: a database that is behind is an approved prefix (Official and
@@ -323,13 +334,16 @@ test("applied history must be exactly the approved prefix, in order", () => {
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([], { exact: false }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001], { exact: false }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002], { exact: false }));
+  // Official and Persistent Beta are at 0003 until 0004 is deployed.
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003], { exact: false }));
   // Idempotent.
-  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004]));
 
+  expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003]), "0004_allow_draft_score_without_value");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002]), "0003_add_judge_identity_retirement");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001]), "0002_add_tournament_role_grants");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([]), "0001_complete_foundation");
-  expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, applied("0004_add_official_roster_witnesses", "a".repeat(64))]), "0004_add_official_roster_witnesses");
+  expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004, applied("0005_add_official_roster_witnesses", "a".repeat(64))]), "0005_add_official_roster_witnesses");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, applied("0004_x", "a".repeat(64))], { exact: false }), "0004_x");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, applied("0003_other", CHECKSUM_0003)]), "0003_other");
   expectRegistryError("CHECKSUM_MISMATCH", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, { ...ROW_0003, checksum: "c".repeat(64) }]), "0003_add_judge_identity_retirement");

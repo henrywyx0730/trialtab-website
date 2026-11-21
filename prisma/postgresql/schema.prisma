@@ -416,7 +416,9 @@ model Score {
   side     String // "P" or "D"
   category String // opening, direct_exam, witness_direct, witness_cross, cross_exam, closing
   slot     Int?
-  value    Int
+  // NULL only on a draft row that holds a Comment before its score is
+  // entered. Submitted Ballots always have every value (enforced on submit).
+  value    Int?
   comment  String?
 
   ballot Ballot @relation(fields: [ballotId], references: [id])

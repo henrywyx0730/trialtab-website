@@ -62,7 +62,7 @@ function scoreValueMap(
     side: string;
     category: string;
     slot: number | null;
-    value: number;
+    value: number | null;
   }>
 ) {
   return new Map(

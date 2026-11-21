@@ -67,7 +67,8 @@ async function ownBallot(page: Page) {
     ballot: {
       id: string;
       lifecycleStatus: string;
-      scores: Array<{ side: string; category: string; slot: number | null; value: number; comment: string | null }>;
+      generalComments: string | null;
+      scores: Array<{ side: string; category: string; slot: number | null; value: number | null; comment: string | null }>;
       awardNominations: Array<{ category: string; side: string; rank: number; studentName: string }>;
     } | null;
     revisionNumber?: number;
@@ -517,21 +518,36 @@ test("unsaved comments survive a refresh on a phone, are cleared only after a co
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
     await page.screenshot({ path: "test-results/ballot-recovery-mobile.png" });
 
-    // A comment on an item with no score cannot be stored yet: it is not
-    // reported as saved and stays an unsaved change on this device.
-    await page.getByRole("button", { name: "Save Draft" }).click();
-    await expect(page.getByText(/Draft saved, except 1 comment on items without a score/)).toBeVisible();
-    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
-    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
-
-    // Once scored, saving to the server is what clears the device copy.
-    await page.locator('input[data-score-key="P:opening:none"]').fill("8");
+    // A Comment is saved to the server even though its item has no score
+    // yet; the device copy is cleared only once the server confirms it.
+    const openingScore = page.locator('input[data-score-key="P:opening:none"]');
+    await expect(openingScore).toHaveValue("");
     await page.getByRole("button", { name: "Save Draft" }).click();
     await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
     await expect.poll(() => recoveryKeys(page)).toHaveLength(0);
+    const persisted = (await ownBallot(page)).ballot;
+    expect(persisted?.scores.find((score) => score.side === "P" && score.category === "opening")).toMatchObject({
+      value: null,
+      comment: "Unsaved opening feedback that must survive a refresh.",
+    });
+    expect(persisted?.generalComments).toBe("Unsaved general comment.");
     await page.reload();
     await expect(page.getByRole("heading", { name: "Round 1 Ballot" })).toBeVisible({ timeout: 15000 });
     await expect(page.locator("[data-ballot-recovery]")).toHaveCount(0);
+    await expect(openingComment).toHaveValue("Unsaved opening feedback that must survive a refresh.");
+    await expect(openingScore).toHaveValue("");
+    await expect(general).toHaveValue("Unsaved general comment.");
+    await expect(page.locator('input[data-score-key="D:closing:none"]')).toHaveValue("6");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
+
+    // Scoring the item later keeps its saved Comment.
+    await openingScore.fill("8");
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Round 1 Ballot" })).toBeVisible({ timeout: 15000 });
+    await expect(openingScore).toHaveValue("8");
     await expect(openingComment).toHaveValue("Unsaved opening feedback that must survive a refresh.");
     await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
 
@@ -557,6 +573,79 @@ test("unsaved comments survive a refresh on a phone, are cleared only after a co
   } finally {
     await context.close();
     await otherDevice.close();
+  }
+});
+
+test("a failed or unconfirmed Draft save never reports Comments as saved and keeps them on this device", async ({ browser }) => {
+  const context = await contextFor(browser, fixture.scoringJudge.token);
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    await openBallot(page);
+    const comment = page.locator('textarea[data-score-comment-key="D:direct_exam:1"]');
+    await expect(page.locator('input[data-score-key="D:direct_exam:1"]')).toHaveValue("");
+    await comment.fill("Comment that must survive a failed save.");
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+    const before = (await ownBallot(page)).revisionNumber;
+
+    // The network fails: nothing is reported as saved, the edit stays.
+    await page.route("**/api/judge/ballots", (route) =>
+      route.request().method() === "GET" ? route.continue() : route.abort("failed")
+    );
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await expect(page.getByText("Draft saved.", { exact: true })).toHaveCount(0);
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+    await expect(comment).toHaveValue("Comment that must survive a failed save.");
+    await page.unroute("**/api/judge/ballots");
+    expect((await ownBallot(page)).revisionNumber).toBe(before);
+
+    // The server answers but its Ballot lacks the Comment: still not "saved".
+    // The response is synthesized (nothing is written; the revision number is
+    // unchanged), so the next real save proceeds normally.
+    const current = await ownBallot(page);
+    await page.route("**/api/judge/ballots", async (route) => {
+      if (route.request().method() === "GET") return route.continue();
+      const sent = route.request().postDataJSON() as {
+        scores: Array<{ side: string; category: string; slot: number | null }>;
+        awardNominations: unknown[];
+        generalComments: string | null;
+      };
+      await route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        headers: { "cache-control": "private, no-store" },
+        json: {
+          ballot: {
+            ...(current.ballot as Record<string, unknown>),
+            scores: sent.scores.filter(
+              (score) => !(score.side === "D" && score.category === "direct_exam" && score.slot === 1)
+            ),
+            awardNominations: sent.awardNominations,
+            generalComments: sent.generalComments,
+          },
+          revisionNumber: current.revisionNumber,
+        },
+      });
+    });
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText(/Some changes were not confirmed by the server/)).toBeVisible();
+    await expect(page.getByText("Draft saved.", { exact: true })).toHaveCount(0);
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+    await page.unroute("**/api/judge/ballots");
+
+    // A normal save then confirms it and clears the device copy.
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(0);
+    expect(
+      (await ownBallot(page)).ballot?.scores.find(
+        (score) => score.side === "D" && score.category === "direct_exam" && score.slot === 1
+      )
+    ).toMatchObject({ value: null, comment: "Comment that must survive a failed save." });
+  } finally {
+    await context.close();
   }
 });
 

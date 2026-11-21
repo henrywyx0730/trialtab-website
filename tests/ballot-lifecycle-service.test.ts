@@ -1060,3 +1060,212 @@ test("committed Ballots cannot be deleted through lifecycle operations", () =>
     );
     assert.equal(await database.ballot.count({ where: { id: created.ballot.id } }), 1);
   }));
+
+// Independent Comments persistence: a draft keeps Comments whose scores are not
+// entered yet (value NULL, never zero); submission still requires every score.
+function commentOnlyDraft(): BallotScoreInput[] {
+  return [
+    { side: "P", category: "opening", slot: null, value: null, comment: "  Opening feedback before scoring.  " },
+    { side: "D", category: "closing", slot: null, value: 6, comment: null },
+    // Neither a score nor a Comment: nothing to store.
+    { side: "D", category: "opening", slot: null, value: null, comment: "   " },
+  ];
+}
+
+test("a draft saves Comments without scores and scores without Comments, never counting a blank as zero", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: commentOnlyDraft(),
+      awardNominations: [],
+    });
+    const stored = await database.ballot.findUniqueOrThrow({
+      where: { id: draft.ballot.id },
+      include: { scores: { orderBy: { side: "asc" } } },
+    });
+    assert.deepEqual(
+      stored.scores.map(({ side, category, value, comment }) => ({ side, category, value, comment })),
+      [
+        { side: "D", category: "closing", value: 6, comment: null },
+        { side: "P", category: "opening", value: null, comment: "Opening feedback before scoring." },
+      ]
+    );
+    // Draft totals are never stored, so a missing score cannot become zero.
+    assert.equal(stored.prosecutionTotal, null);
+    assert.equal(stored.defenseTotal, null);
+    assert.equal(stored.winnerTeamId, null);
+    const snapshot = JSON.parse(
+      (await database.ballotRevision.findFirstOrThrow({ where: { ballotId: draft.ballot.id } })).snapshotJson
+    );
+    assert.deepEqual(
+      snapshot.scores.find((score: { category: string; side: string }) => score.side === "P" && score.category === "opening"),
+      { side: "P", category: "opening", slot: null, value: null, comment: "Opening feedback before scoring." }
+    );
+
+    // Scoring the item later keeps the saved Comment; editing a Comment keeps the score.
+    await lifecycle.saveJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: [
+        { side: "P", category: "opening", slot: null, value: 9, comment: "Opening feedback before scoring." },
+        { side: "D", category: "closing", slot: null, value: 6, comment: "Closing comment added later." },
+      ],
+      awardNominations: [],
+    });
+    const rescored = await database.score.findMany({ where: { ballotId: draft.ballot.id }, orderBy: { side: "asc" } });
+    assert.deepEqual(
+      rescored.map(({ side, value, comment }) => ({ side, value, comment })),
+      [
+        { side: "D", value: 6, comment: "Closing comment added later." },
+        { side: "P", value: 9, comment: "Opening feedback before scoring." },
+      ]
+    );
+
+    // Submission rejects any missing score, and the draft is left untouched.
+    await rejectsWithCode(
+      lifecycle.submitJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 2,
+        judgeName: "Judge A",
+        scores: completeScores().map((score, index) =>
+          index === 0 ? { ...score, value: null, comment: "Still unscored" } : score
+        ),
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+    const afterRejected = await database.ballot.findUniqueOrThrow({
+      where: { id: draft.ballot.id },
+      include: { scores: true },
+    });
+    assert.equal(afterRejected.lifecycleStatus, "DRAFT");
+    assert.equal(afterRejected.scores.length, 2);
+
+    const submitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 2,
+      judgeName: "Judge A",
+      scores: commentedScores("Final"),
+      awardNominations: [],
+    });
+    assert.equal(submitted.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(submitted.ballot.prosecutionTotal, 77);
+    assert.equal(submitted.ballot.defenseTotal, 75);
+    assert.ok(submitted.ballot.scores.every((score) => score.value !== null));
+  }));
+
+test("a reopened Ballot may hold unscored Comments while editing but resubmits only when complete", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await lifecycle.reopenSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 2,
+      reason: "Judge wants to rescore the opening",
+    });
+    const partial = completeScores().map((score, index) =>
+      index === 0 ? { ...score, value: null, comment: "Rethinking this score." } : score
+    );
+    const saved = await lifecycle.saveJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 3,
+      judgeName: "Judge A",
+      scores: partial,
+      awardNominations: [],
+    });
+    assert.equal(saved.ballot.lifecycleStatus, "REOPENED");
+    assert.equal(saved.ballot.prosecutionTotal, null);
+    assert.equal(
+      (await database.score.findFirstOrThrow({ where: { ballotId: draft.ballot.id, side: "P", category: "opening" } })).value,
+      null
+    );
+    await rejectsWithCode(
+      lifecycle.submitJudgeBallot({
+        userId: "judge-user",
+        ballotId: draft.ballot.id,
+        expectedRevisionNumber: 4,
+        judgeName: "Judge A",
+        scores: partial,
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+    const resubmitted = await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 4,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(resubmitted.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(resubmitted.ballot.prosecutionTotal, 77);
+  }));
+
+test("ADMIN paper entry and corrections never accept a missing score", () =>
+  fixture(async ({ lifecycle }) => {
+    const withBlank = completeScores().map((score, index) =>
+      index === 0 ? { ...score, value: null, comment: "No score" } : score
+    );
+    await rejectsWithCode(
+      lifecycle.createAdminPaperBallot({
+        userId: "admin-user",
+        pairingId: "pairing-a",
+        judgeName: "Paper Judge",
+        scores: withBlank,
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await rejectsWithCode(
+      lifecycle.correctSubmittedBallotAsAdmin({
+        userId: "admin-user",
+        ballotId: created.ballot.id,
+        expectedRevisionNumber: 1,
+        reason: "Typo",
+        judgeName: "Paper Judge",
+        scores: withBlank,
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+    // undefined is not an explicit "no score" and is rejected everywhere.
+    await rejectsWithCode(
+      lifecycle.createJudgeDraft({
+        userId: "judge-user",
+        pairingId: "pairing-a",
+        judgeName: "Judge A",
+        scores: [{ side: "P", category: "opening", slot: null, value: undefined as unknown as null }],
+        awardNominations: [],
+      }),
+      "INVALID_SCORING"
+    );
+  }));

@@ -1774,15 +1774,17 @@ test("the integrity pins are unchanged, and the 0002-only runner refuses a check
       (error as { reason: unknown }).reason === "migration-directories"
   );
   // The exact 0002 checkout still passes: only the directory set differs.
+  const later = ["0003_add_judge_identity_retirement", "0004_allow_draft_score_without_value"];
+  assert.ok(real.directories.includes("0004_allow_draft_score_without_value"));
   assert.doesNotThrow(() =>
     assertLocalMigrations({
       ...real,
-      directories: real.directories.filter((name) => name !== "0003_add_judge_identity_retirement"),
+      directories: real.directories.filter((name) => !later.includes(name)),
       checksums: Object.fromEntries(
-        Object.entries(real.checksums).filter(([name]) => name !== "0003_add_judge_identity_retirement")
+        Object.entries(real.checksums).filter(([name]) => !later.includes(name))
       ),
       migrationEntries: real.migrationEntries.filter(
-        (entry) => !entry.startsWith("0003_add_judge_identity_retirement/")
+        (entry) => !later.some((name) => entry.startsWith(`${name}/`))
       ),
       fileDigests: { ...LITERAL_INTEGRITY_DIGESTS },
     })

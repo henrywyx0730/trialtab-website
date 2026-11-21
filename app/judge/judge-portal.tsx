@@ -33,6 +33,7 @@ import {
   findRoleAssignment,
   rosterRoleForCategory,
   saveJudgeBallot,
+  savedBallotMatchesContent,
   saveJudgeRosterRole,
   selectAuthorizedJudgeTournament,
   submitJudgeBallot,
@@ -949,22 +950,9 @@ export default function JudgePortal() {
     if (!selectedEntry) return null;
     const pairingId = selectedEntry.pairing.id;
     const generation = ++editorRequestGeneration.current;
-    // A Ballot score row stores its comment, so a comment on an item that has
-    // no score yet cannot be saved. It is not reported as saved: it stays an
-    // unsaved change (and on this device) until the score is entered.
-    const unscoredComments = scoreFields.filter(
-      (field) => field.value === "" && field.comment.trim() !== ""
-    );
-    const savedFingerprint =
-      unscoredComments.length > 0
-        ? ballotEditorFingerprint({
-            scoreFields: scoreFields.map((field) =>
-              field.value === "" ? { ...field, comment: "" } : field
-            ),
-            awardFields,
-            generalComments,
-          })
-        : currentFingerprint;
+    // Comments are saved with or without a score. The fingerprint is taken
+    // now, so edits typed while the save is in flight stay unsaved changes.
+    const savedFingerprint = currentFingerprint;
     const content = createJudgeBallotContent({
       scoreFields,
       awardFields,
@@ -1001,19 +989,18 @@ export default function JudgePortal() {
       return null;
     }
     replaceEntry(result.ballot, result.revisionNumber);
+    // Report "Draft saved" (and let the device copy be cleared) only when the
+    // server's Ballot holds everything that was sent. Otherwise the edits stay
+    // unsaved, on this device, and the Judge is told to save again.
+    if (!savedBallotMatchesContent(result.ballot, content.content)) {
+      setNotice({
+        kind: "ERROR",
+        text: "Some changes were not confirmed by the server. They are still on this device. Select Save Draft again.",
+      });
+      return null;
+    }
     setPersistedFingerprint(savedFingerprint);
-    setNotice(
-      unscoredComments.length > 0
-        ? {
-            kind: "ERROR",
-            text: `Draft saved, except ${unscoredComments.length} comment${
-              unscoredComments.length === 1 ? "" : "s"
-            } on items without a score (${unscoredComments
-              .map((field) => field.label)
-              .join(", ")}). Enter those scores, then Save Draft again. The comments stay on this device until then.`,
-          }
-        : { kind: "SUCCESS", text: "Draft saved." }
-    );
+    setNotice({ kind: "SUCCESS", text: "Draft saved." });
     return result;
   }
 
