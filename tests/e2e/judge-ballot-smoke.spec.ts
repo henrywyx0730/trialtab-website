@@ -11,6 +11,7 @@ import {
   type Route,
 } from "@playwright/test";
 
+import { expectWheelLeavesScoreUnchanged } from "./support/score-wheel";
 import type { BrowserTestState } from "./support/seed";
 
 type ApiResult = Readonly<{ status: number; body: unknown }>;
@@ -88,7 +89,7 @@ async function openAssignedBallot(page: Page) {
 }
 
 async function fillScores(page: Page, firstScore: number) {
-  const scoreInputs = page.locator('input[type="number"]');
+  const scoreInputs = page.locator('input[data-score-key]');
   await expect(scoreInputs).toHaveCount(20);
   for (let index = 0; index < 20; index += 1) {
     await scoreInputs.nth(index).fill(String(index === 0 ? firstScore : 8));
@@ -185,7 +186,7 @@ async function submitVisibleBallot(page: Page) {
   await expect(confirmation).toContainText("Your Ballot was saved and is now locked.");
   await expect(confirmation).toBeFocused();
   await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
-  await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+  await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
 }
 
 async function browserMutation(
@@ -334,6 +335,53 @@ test("Judge Ballot displays assigned participant names and explicit unassigned s
     await expect(page.locator('[data-participant-state="unassigned"]')).toHaveCount(
       20 - assigned
     );
+  } finally {
+    await context.close();
+  }
+});
+
+test("Judge Ballot scores ignore mouse-wheel scrolling and keep keyboard entry", async ({
+  browser,
+}) => {
+  const context = await authenticatedContext(browser, state.users.judgeA.token);
+  try {
+    const page = await context.newPage();
+    await openAssignedBallot(page);
+    const scoreInputs = page.locator("input[data-score-key]");
+    await expect(scoreInputs).toHaveCount(20);
+    const firstScore = scoreInputs.first();
+    const unsaved = page.locator("form").getByText("Unsaved changes");
+
+    // Scrolling over an empty, focused score changes nothing and marks
+    // nothing unsaved.
+    await expectWheelLeavesScoreUnchanged(page, firstScore);
+    await expect(firstScore).toHaveValue("");
+    await expect(unsaved).toHaveCount(0);
+
+    // Deliberate keyboard entry still works and is still validated 0–10.
+    await firstScore.focus();
+    await page.keyboard.type("7");
+    await expect(firstScore).toHaveValue("7");
+    await expect(page.getByText(/P 7 · D 0 · Differential 7/)).toBeVisible();
+    await expectWheelLeavesScoreUnchanged(page, firstScore);
+    await expect(page.getByText(/P 7 · D 0 · Differential 7/)).toBeVisible();
+
+    await firstScore.focus();
+    await page.keyboard.press("Backspace");
+    await page.keyboard.type("10");
+    await expect(firstScore).toHaveValue("10");
+    await page.keyboard.type("1");
+    await expect(firstScore).toHaveValue("10");
+    await firstScore.fill("11");
+    await expect(firstScore).toHaveValue("10");
+    // Letters, signs, decimals and exponents are refused like a number
+    // input refuses them; the last valid score stays.
+    await firstScore.fill("e");
+    await expect(firstScore).toHaveValue("10");
+    await page.keyboard.type("x-.");
+    await expect(firstScore).toHaveValue("10");
+    await expectWheelLeavesScoreUnchanged(page, firstScore);
+    await expect(page.getByText(/P 10 · D 0 · Differential 10/)).toBeVisible();
   } finally {
     await context.close();
   }
@@ -504,7 +552,7 @@ test("Judge Portal reports session expiry without claiming an unsaved draft is r
     await page.getByRole("button", { name: "Save Draft" }).click();
 
     await expect(page.getByRole("link", { name: "Sign in", exact: true })).toBeVisible();
-    await expect(page.getByText(/Unsaved changes were not saved/)).toBeVisible();
+    await expect(page.getByText(/Unsaved changes were not sent to the server; they are kept on this device/)).toBeVisible();
     await expect(page.getByText("Draft saved.")).toHaveCount(0);
     await expect(
       page.getByLabel("Plaintiff Opening Statement comments")
@@ -818,7 +866,7 @@ test("presiding Judge saves, restores, and submits an isolated Ballot", async ({
 
     await page.reload();
     await openAssignedBallot(page);
-    await expect(page.locator('input[type="number"]').first()).toHaveValue("9");
+    await expect(page.locator('input[data-score-key]').first()).toHaveValue("9");
     await expect(
       page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Judge A opening feedback");
@@ -1033,7 +1081,7 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
     await expect(
       page.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Judge A opening feedback");
-    await page.locator('input[type="number"]').first().fill("10");
+    await page.locator('input[data-score-key]').first().fill("10");
     await page
       .getByLabel("Plaintiff Opening Statement comments")
       .fill("Judge A revised opening feedback");
@@ -1106,7 +1154,7 @@ test("ADMIN reopens one Ballot and its Judge resubmits without changing the othe
     const page = await judgeBContext.newPage();
     await openAssignedBallot(page);
     await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
-    await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+    await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
   } finally {
     await judgeBContext.close();
   }
@@ -1168,7 +1216,7 @@ test("6v6 scoring and award nominations persist through the real Judge API", asy
       page.getByRole("heading", { name: "Round 1 Ballot" })
     ).toBeVisible();
 
-    const scoreInputs = page.locator('input[type="number"]');
+    const scoreInputs = page.locator('input[data-score-key]');
     const commentInputs = page.locator("textarea[data-score-comment-key]");
     await expect(scoreInputs).toHaveCount(28);
     await expect(commentInputs).toHaveCount(28);

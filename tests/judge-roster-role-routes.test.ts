@@ -327,6 +327,28 @@ test("two Judges cannot silently overwrite each other's participant selection", 
     ]);
   }));
 
+test("choosing the participant already recorded is Saved even from a stale view (no false conflict)", () =>
+  fixture(async ({ database, patch, roster }) => {
+    await database.ballot.update({
+      where: { id: "ballot-scoring" },
+      data: { lifecycleStatus: "REOPENED", submitted: false },
+    });
+    assert.equal((await patch("judge-presiding", { memberId: "p-ann", expectedMemberId: null })).status, 200);
+    // The scoring Judge still sees "Unassigned" and picks the same student.
+    const same = await patch("judge-scoring", { memberId: "p-ann", expectedMemberId: null });
+    assert.equal(same.status, 200);
+    assert.deepEqual((await body(same)).roleAssignments, [
+      { side: "P", role: "opening", witnessSlot: null, participantName: "Ann Prosecutor", memberId: "p-ann" },
+    ]);
+    // A stale view that asks for a different student is still a real conflict.
+    assert.equal((await patch("judge-scoring", { memberId: "p-ben", expectedMemberId: null })).status, 409);
+    // Clearing an already-empty role from a stale view is also idempotent.
+    assert.equal((await patch("judge-scoring", { role: "closing", memberId: null, expectedMemberId: "p-ben" })).status, 200);
+    assert.deepEqual(await roster(), [
+      { teamId: "team-p", memberId: "p-ann", side: "P", role: "opening", witnessSlot: null },
+    ]);
+  }));
+
 test("Judges cannot edit unrelated pairings, tournaments, or teams, and wrong-team participants are rejected", () =>
   fixture(async ({ database, patch, roster }) => {
     // Missing CSRF: refused before any write.

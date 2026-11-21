@@ -38,6 +38,7 @@ import {
   type AwardField,
   type ScoreField,
 } from "@/lib/ballots/judge-ballot-portal";
+import { acceptedScoreInput, SCORE_INPUT_ATTRIBUTES } from "@/lib/ballots/score-input";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 type WorkspaceState =
@@ -210,18 +211,15 @@ function ScoreInput({
       <input
         id={inputId}
         aria-label={`${sideName(field.side)} ${field.label} score${witnessContext}`}
-        type="number"
-        inputMode="numeric"
-        min={0}
-        max={10}
-        step={1}
+        {...SCORE_INPUT_ATTRIBUTES}
         required
         value={field.value}
         disabled={disabled}
         data-score-key={field.key}
-        onChange={(event) =>
-          onChange(field.key, "value", event.target.value)
-        }
+        onChange={(event) => {
+          const value = acceptedScoreInput(event.target.value);
+          if (value !== null) onChange(field.key, "value", value);
+        }}
         onKeyDown={(event) => {
           if (event.key !== "Enter") return;
           event.preventDefault();

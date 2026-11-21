@@ -243,7 +243,7 @@ async function fillTotals(page: Page, prosecution: number, defense: number) {
     ["Plaintiff", prosecution],
     ["Defendant", defense],
   ] as const) {
-    const inputs = page.locator(`input[type="number"][aria-label^="${side} "]`);
+    const inputs = page.locator(`input[data-score-key][aria-label^="${side} "]`);
     await expect(inputs).toHaveCount(10);
     const base = Math.floor(total / 10);
     const extra = total % 10;
@@ -262,7 +262,7 @@ async function submitBallot(page: Page) {
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Submit Ballot" }).click();
   await expect(page.getByText("Ballot Submitted Successfully")).toBeVisible();
-  await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+  await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
 }
 
 async function judgeBallot(
@@ -277,7 +277,7 @@ async function judgeBallot(
     const page = await context.newPage();
     await openOnlyBallot(page, teams);
     if (options.checkIncomplete) {
-      await page.locator('input[type="number"]').first().fill("9");
+      await page.locator('input[data-score-key]').first().fill("9");
       await page.getByRole("button", { name: "Review & Submit" }).click();
       await expect(
         page.getByText(/Complete every score with a whole number from 0 to 10/)

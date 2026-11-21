@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test, type Browser } from "@playwright/test";
 
+import { expectWheelLeavesScoreUnchanged } from "./support/score-wheel";
 import type { BrowserTestState } from "./support/seed";
 
 const statePath = process.env.TRIALTAB_E2E_STATE_PATH;
@@ -59,6 +60,24 @@ test("ADMIN paper-ballot workspace records one complete tied 4v4 ballot", async 
       page.getByRole("heading", { name: "Team 101 · Prosecution Academy" })
     ).toBeVisible();
 
+    // Mouse-wheel scrolling over a focused score must not enter a score or
+    // create unsaved changes: switching pairings afterwards asks nothing.
+    const wheelScore = page.locator("input[data-score-key]").first();
+    await expectWheelLeavesScoreUnchanged(page, wheelScore);
+    await expect(wheelScore).toHaveValue("");
+    const unexpectedDialogs: string[] = [];
+    const recordDialog = (dialog: { message(): string; dismiss(): Promise<void> }) => {
+      unexpectedDialogs.push(dialog.message());
+      void dialog.dismiss();
+    };
+    page.on("dialog", recordDialog);
+    await pairingSelect.selectOption(state.pairing.id);
+    await expect(pairingSelect).toHaveValue(state.pairing.id);
+    await pairingSelect.selectOption(state.unassignedPairing.id);
+    await expect(pairingSelect).toHaveValue(state.unassignedPairing.id);
+    page.off("dialog", recordDialog);
+    expect(unexpectedDialogs).toEqual([]);
+
     const judgeName = page.getByLabel("Judge name on paper ballot");
     await judgeName.fill("Paper Judge");
     const scoreInputs = page.locator("input[data-score-key]");
@@ -75,6 +94,8 @@ test("ADMIN paper-ballot workspace records one complete tied 4v4 ballot", async 
     const firstScore = scoreInputs.first();
     const secondScore = scoreInputs.nth(1);
     await firstScore.fill("8");
+    await expectWheelLeavesScoreUnchanged(page, firstScore);
+    await expect(firstScore).toHaveValue("8");
     await page
       .getByLabel("Prosecution Opening Statement comments")
       .fill("Clear paper-ballot opening feedback");

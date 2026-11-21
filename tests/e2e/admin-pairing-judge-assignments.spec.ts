@@ -443,7 +443,7 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
     const judgePage = await judgeContext.newPage();
     await judgePage.goto("/judge");
     await judgePage.getByRole("button", { name: /Round 2/ }).click();
-    const scoreInputs = judgePage.locator('input[type="number"]');
+    const scoreInputs = judgePage.locator('input[data-score-key]');
     await expect(scoreInputs).toHaveCount(20);
     for (let index = 0; index < 20; index += 1) {
       await scoreInputs.nth(index).fill("8");
@@ -536,7 +536,7 @@ test("ADMIN restores access in Judges and explicitly reactivates the Draft in Pa
     // Refresh reopens the Ballot that was open (its pairingId is in the URL).
     await judgePage.reload();
     await expect(judgePage.getByRole("heading", { name: "Round 2 Ballot" })).toBeVisible({ timeout: 15000 });
-    await expect(judgePage.locator('input[type="number"]').first()).toHaveValue("8");
+    await expect(judgePage.locator('input[data-score-key]').first()).toHaveValue("8");
     await expect(
       judgePage.getByLabel("Plaintiff Opening Statement comments")
     ).toHaveValue("Draft survives access restoration");

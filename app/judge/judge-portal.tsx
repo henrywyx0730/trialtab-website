@@ -50,8 +50,40 @@ import {
   feedbackCommentsFromScoreFields,
   type FeedbackSide,
 } from "@/lib/ballots/judge-ballot-feedback";
+import { acceptedScoreInput, SCORE_INPUT_ATTRIBUTES } from "@/lib/ballots/score-input";
 import { caseSideLabel, caseSideName } from "@/lib/case-sides";
+import {
+  applyRecoveryContent,
+  browserRecoveryStorage,
+  classifyRecovery,
+  clearRecoveryDraft,
+  purgeRecoveryDrafts,
+  readRecoveryDraft,
+  recoveryContent,
+  writeRecoveryDraft,
+  type RecoveryDraft,
+  type RecoveryIdentity,
+} from "@/lib/ballots/judge-ballot-draft-recovery";
 import { restoreAuthenticationContext } from "@/lib/identity/authentication-entry-client";
+
+// Unsaved Ballot edits (never credentials or authority) are mirrored to this
+// device so a refresh, navigation, or failed request never loses them.
+const recoveryStorage = browserRecoveryStorage;
+
+// A Judge who confirms discarding unsaved changes also discards this device's
+// copy, so the discarded edits are not offered again.
+function discardRecovery(identity: RecoveryIdentity | null) {
+  const storage = recoveryStorage();
+  if (storage && identity) clearRecoveryDraft(storage, identity);
+}
+
+type RecoveryState = Readonly<{
+  pairingId: string;
+  draft: RecoveryDraft;
+  // RESTORED: applied automatically or on request; OFFER: the Ballot was
+  // saved again after these edits, so they are only offered.
+  mode: "RESTORED" | "OFFER";
+}>;
 
 type PageState = "CHECKING" | "SIGNED_OUT" | "READY" | "UNAVAILABLE";
 type RequestState = "IDLE" | "LOADING" | "SAVING" | "SUBMITTING";
@@ -76,6 +108,8 @@ type PairingEntry = Readonly<{
 type RosterSaveState = Readonly<{
   state: "SAVING" | "SAVED" | "ERROR" | "CHANGED" | "LOCKED";
   pendingMemberId?: string | null;
+  // The selection to send again from the Retry control after a failed save.
+  retryMemberId?: string | null;
   message: string;
 }>;
 
@@ -85,6 +119,10 @@ type ParticipantSelection = (
   witnessSlot: number | null,
   memberId: string | null
 ) => void;
+
+function pairingTeamMemberName(pairing: JudgePairing, memberId: string) {
+  return pairing.teamMembers.find((member) => member.id === memberId)?.name ?? null;
+}
 
 function rosterSaveKey(
   pairingId: string,
@@ -162,6 +200,10 @@ export default function JudgePortal() {
   const [rosterSaves, setRosterSaves] = useState<
     Readonly<Record<string, RosterSaveState>>
   >({});
+  const [userId, setUserId] = useState("");
+  const userIdRef = useRef("");
+  const [recovery, setRecovery] = useState<RecoveryState | null>(null);
+  const openRecoveryIdentityRef = useRef<RecoveryIdentity | null>(null);
   // Round roster saves and refreshes run one at a time so a slower response
   // never replaces a newer roster.
   const rosterQueue = useRef<Promise<void>>(Promise.resolve());
@@ -247,9 +289,14 @@ export default function JudgePortal() {
   ]);
 
   const applyEditor = useCallback(
-    (entry: PairingEntry | null, tournament: TournamentOption | undefined) => {
+    (
+      entry: PairingEntry | null,
+      tournament: TournamentOption | undefined,
+      options?: Readonly<{ recover?: boolean }>
+    ) => {
       editorRequestGeneration.current += 1;
       selectedPairingIdRef.current = entry?.pairing.id ?? "";
+      setRecovery(null);
       if (!entry || !tournament) {
         setSelectedPairingId("");
         setScoreFields([]);
@@ -266,10 +313,42 @@ export default function JudgePortal() {
       );
       const awards = buildAwardFields(entry.ballot?.awardNominations);
       const comments = entry.ballot?.generalComments ?? "";
+      let shownScores = scores;
+      let shownAwards = awards;
+      let shownComments = comments;
+      const storage = recoveryStorage();
+      if (options?.recover && storage && userIdRef.current) {
+        const identity = {
+          userId: userIdRef.current,
+          tournamentId: tournament.id,
+          pairingId: entry.pairing.id,
+        };
+        const draft = readRecoveryDraft(storage, identity, Date.now());
+        if (draft) {
+          const decision = classifyRecovery(draft, {
+            ballotId: entry.ballot?.id ?? null,
+            revisionNumber: entry.revisionNumber,
+            submitted: entry.ballot?.lifecycleStatus === "SUBMITTED",
+          });
+          if (decision === "APPLY") {
+            const restored = applyRecoveryContent(scores, awards, draft.content);
+            shownScores = restored.scoreFields;
+            shownAwards = restored.awardFields;
+            shownComments = restored.generalComments;
+            setRecovery({ pairingId: entry.pairing.id, draft, mode: "RESTORED" });
+          } else if (decision === "OFFER") {
+            setRecovery({ pairingId: entry.pairing.id, draft, mode: "OFFER" });
+          } else {
+            clearRecoveryDraft(storage, identity);
+          }
+        }
+      }
       setSelectedPairingId(entry.pairing.id);
-      setScoreFields(scores);
-      setAwardFields(awards);
-      setGeneralComments(comments);
+      setScoreFields(shownScores);
+      setAwardFields(shownAwards);
+      setGeneralComments(shownComments);
+      // The persisted fingerprint is always the server's, so restored edits
+      // show as unsaved until the Judge saves them.
       setPersistedFingerprint(
         ballotEditorFingerprint({
           scoreFields: scores,
@@ -305,7 +384,7 @@ export default function JudgePortal() {
     setConfirmingSubmission(false);
     setNotice({
       kind: "ERROR",
-      text: "Your session expired before TrialTab could complete the request. Unsaved changes were not saved. Sign in again and reopen your assignment.",
+      text: "Your session expired before TrialTab could complete the request. Unsaved changes were not sent to the server; they are kept on this device. Sign in again and reopen your assignment to recover them.",
     });
   }, [applyEditor]);
 
@@ -335,6 +414,7 @@ export default function JudgePortal() {
           "You have unsaved Ballot changes. Discard them and change tournaments?"
         );
         if (!leave) return;
+        discardRecovery(openRecoveryIdentityRef.current);
       }
 
       const generation = ++loadGeneration.current;
@@ -410,7 +490,7 @@ export default function JudgePortal() {
         ? nextEntries.find((entry) => entry.pairing.id === options.reopen!.pairingId)
         : undefined;
       if (reopen && options?.reopen) {
-        applyEditor(reopen, options.reopen.tournament);
+        applyEditor(reopen, options.reopen.tournament, { recover: true });
       } else if (options?.reopen) {
         // The Ballot in the URL is not assigned to this Judge: show the portal.
         const url = new URL(window.location.href);
@@ -438,6 +518,12 @@ export default function JudgePortal() {
         setPageState("UNAVAILABLE");
         return;
       }
+      // Recovery entries are per account; another account's entries are
+      // removed so a shared device never shows them to this user.
+      userIdRef.current = authentication.context.user.id;
+      setUserId(authentication.context.user.id);
+      const storage = recoveryStorage();
+      if (storage) purgeRecoveryDrafts(storage, authentication.context.user.id, Date.now());
       const tournamentResult = await loadJudgeTournaments();
       if (!active) return;
       if (tournamentResult.kind === "AUTHENTICATION_REQUIRED") {
@@ -477,6 +563,73 @@ export default function JudgePortal() {
     };
   }, []);
 
+  // Mirrors unsaved edits of the open Ballot to this device on every change,
+  // and removes the copy once the editor matches the server-saved Ballot
+  // (after a confirmed save). An offered, not yet resolved copy is kept.
+  const openRecoveryIdentity = useMemo(
+    () =>
+      userId && selectedTournamentId && selectedPairingId
+        ? { userId, tournamentId: selectedTournamentId, pairingId: selectedPairingId }
+        : null,
+    [selectedPairingId, selectedTournamentId, userId]
+  );
+  useEffect(() => {
+    openRecoveryIdentityRef.current = openRecoveryIdentity;
+  }, [openRecoveryIdentity]);
+  const openBallotId = selectedEntry?.ballot?.id ?? null;
+  const openRevision = selectedEntry?.revisionNumber ?? null;
+  const offerPending = recovery?.mode === "OFFER";
+  useEffect(() => {
+    const storage = recoveryStorage();
+    if (!storage || !openRecoveryIdentity || !editable || !persistedFingerprint) return;
+    if (!dirty) {
+      if (!offerPending) clearRecoveryDraft(storage, openRecoveryIdentity);
+      return;
+    }
+    writeRecoveryDraft(storage, {
+      ...openRecoveryIdentity,
+      version: 1,
+      ballotId: openBallotId,
+      baseRevision: openRevision,
+      savedAt: Date.now(),
+      content: recoveryContent(scoreFields, awardFields, generalComments),
+    });
+  }, [
+    awardFields,
+    dirty,
+    editable,
+    generalComments,
+    offerPending,
+    openBallotId,
+    openRecoveryIdentity,
+    openRevision,
+    persistedFingerprint,
+    scoreFields,
+  ]);
+
+  function clearOpenRecoveryDraft() {
+    const storage = recoveryStorage();
+    if (storage && openRecoveryIdentity) clearRecoveryDraft(storage, openRecoveryIdentity);
+  }
+
+  function restoreOfferedDraft() {
+    if (!recovery || recovery.pairingId !== selectedPairingId) return;
+    const restored = applyRecoveryContent(scoreFields, awardFields, recovery.draft.content);
+    setScoreFields(restored.scoreFields);
+    setAwardFields(restored.awardFields);
+    setGeneralComments(restored.generalComments);
+    setRecovery({ ...recovery, mode: "RESTORED" });
+  }
+
+  function discardRecoveredDraft() {
+    if (!recovery || !selectedEntry || recovery.pairingId !== selectedPairingId) return;
+    const restoredOnScreen = recovery.mode === "RESTORED";
+    clearOpenRecoveryDraft();
+    setRecovery(null);
+    // Restored edits are replaced by the server-saved Ballot again.
+    if (restoredOnScreen) applyEditor(selectedEntry, selectedTournament);
+  }
+
   useEffect(() => {
     if (!dirty) return;
     const warnBeforeUnload = (event: BeforeUnloadEvent) => {
@@ -506,14 +659,16 @@ export default function JudgePortal() {
         navigationEvent.preventDefault();
         return;
       }
+      if (!dirty) return;
       if (
-        dirty &&
         !window.confirm(
           "You have unsaved Ballot changes. Discard them and leave the Judge Portal?"
         )
       ) {
         navigationEvent.preventDefault();
+        return;
       }
+      discardRecovery(openRecoveryIdentityRef.current);
     };
 
     navigation.addEventListener("navigate", guardHistoryTraversal);
@@ -535,14 +690,16 @@ export default function JudgePortal() {
         event.preventDefault();
         return;
       }
+      if (!dirty) return;
       if (
-        dirty &&
         !window.confirm(
           "You have unsaved Ballot changes. Discard them and leave the Judge Portal?"
         )
       ) {
         event.preventDefault();
+        return;
       }
+      discardRecovery(openRecoveryIdentityRef.current);
     },
     [dirty, requestState]
   );
@@ -570,7 +727,7 @@ export default function JudgePortal() {
       "",
       ballotUrl(entry.pairing.id)
     );
-    applyEditor(entry, selectedTournament);
+    applyEditor(entry, selectedTournament, { recover: true });
     window.scrollTo(0, 0);
     refreshRoster(entry.pairing.id);
   }
@@ -645,13 +802,25 @@ export default function JudgePortal() {
           setSave({ state: "SAVED", message: "Saved" });
           return;
         case "CHANGED": {
+          // Only this role's roster is affected; scores and comments are not.
           applyRoster(pairingId, result);
           const now = findRoleAssignment(result.roleAssignments, side, role, witnessSlot);
+          if ((now?.memberId ?? null) === memberId) {
+            // The roster already records exactly this participant.
+            setSave({ state: "SAVED", message: "Saved" });
+            return;
+          }
+          const chosenName = memberId
+            ? pairingTeamMemberName(selectedEntry.pairing, memberId)
+            : null;
           setSave({
             state: "CHANGED",
-            message: `Not saved: another Judge or the tab room changed this first. Now recorded: ${
-              now?.participantName ?? "Unassigned"
-            }. Choose again if needed.`,
+            message:
+              chosenName && now?.participantName === chosenName
+                ? `Not saved: the roster records a different "${chosenName}" entry (two roster members share this name). Choose again if needed.`
+                : `Not saved: another Judge or the tab room changed this first. Now recorded: ${
+                    now?.participantName ?? "Unassigned"
+                  }. Choose again if needed.`,
           });
           return;
         }
@@ -671,7 +840,8 @@ export default function JudgePortal() {
         default:
           setSave({
             state: "ERROR",
-            message: "Not saved. Check your connection and choose again.",
+            retryMemberId: memberId,
+            message: "Not saved. Your scores and comments are unaffected. Check your connection and retry.",
           });
       }
     });
@@ -687,6 +857,7 @@ export default function JudgePortal() {
     ) {
       return;
     }
+    if (dirty) discardRecovery(openRecoveryIdentityRef.current);
     const pushedByPortal =
       (window.history.state as { trialtabJudgeBallot?: unknown } | null)
         ?.trialtabJudgeBallot === selectedPairingId;
@@ -720,12 +891,15 @@ export default function JudgePortal() {
           window.history.pushState({ trialtabJudgeBallot: openId }, "", ballotUrl(openId));
           return;
         }
+        if (dirtyRef.current) discardRecovery(openRecoveryIdentityRef.current);
         applyEditor(null, undefined);
         return;
       }
       if (pairingId && pairingId !== openId) {
         const entry = entriesRef.current.find((candidate) => candidate.pairing.id === pairingId);
-        if (entry && !dirtyRef.current) applyEditor(entry, selectedTournamentRef.current);
+        if (entry && !dirtyRef.current) {
+          applyEditor(entry, selectedTournamentRef.current, { recover: true });
+        }
       }
     };
     window.addEventListener("popstate", onPopState);
@@ -775,7 +949,22 @@ export default function JudgePortal() {
     if (!selectedEntry) return null;
     const pairingId = selectedEntry.pairing.id;
     const generation = ++editorRequestGeneration.current;
-    const savedFingerprint = currentFingerprint;
+    // A Ballot score row stores its comment, so a comment on an item that has
+    // no score yet cannot be saved. It is not reported as saved: it stays an
+    // unsaved change (and on this device) until the score is entered.
+    const unscoredComments = scoreFields.filter(
+      (field) => field.value === "" && field.comment.trim() !== ""
+    );
+    const savedFingerprint =
+      unscoredComments.length > 0
+        ? ballotEditorFingerprint({
+            scoreFields: scoreFields.map((field) =>
+              field.value === "" ? { ...field, comment: "" } : field
+            ),
+            awardFields,
+            generalComments,
+          })
+        : currentFingerprint;
     const content = createJudgeBallotContent({
       scoreFields,
       awardFields,
@@ -813,7 +1002,18 @@ export default function JudgePortal() {
     }
     replaceEntry(result.ballot, result.revisionNumber);
     setPersistedFingerprint(savedFingerprint);
-    setNotice({ kind: "SUCCESS", text: "Draft saved." });
+    setNotice(
+      unscoredComments.length > 0
+        ? {
+            kind: "ERROR",
+            text: `Draft saved, except ${unscoredComments.length} comment${
+              unscoredComments.length === 1 ? "" : "s"
+            } on items without a score (${unscoredComments
+              .map((field) => field.label)
+              .join(", ")}). Enter those scores, then Save Draft again. The comments stay on this device until then.`,
+          }
+        : { kind: "SUCCESS", text: "Draft saved." }
+    );
     return result;
   }
 
@@ -921,6 +1121,8 @@ export default function JudgePortal() {
     }
     setConfirmingSubmission(false);
     replaceEntry(result.ballot, result.revisionNumber);
+    clearOpenRecoveryDraft();
+    setRecovery(null);
     const scores = buildScoreFields(
       selectedTournament!.format,
       result.ballot.scores,
@@ -962,6 +1164,8 @@ export default function JudgePortal() {
     ) {
       return;
     }
+    // A confirmed discard also removes this device's copy of those edits.
+    const discarded = dirty;
     const generation = ++editorRequestGeneration.current;
     setRequestState("LOADING");
     setNotice(null);
@@ -990,7 +1194,8 @@ export default function JudgePortal() {
         entry.pairing.id === updated.pairing.id ? updated : entry
       )
     );
-    applyEditor(updated, selectedTournament);
+    if (discarded) clearOpenRecoveryDraft();
+    applyEditor(updated, selectedTournament, { recover: !discarded });
     refreshRoster(pairingId);
   }
 
@@ -1073,6 +1278,9 @@ export default function JudgePortal() {
       }
       onSignOutSuccess={() => {
         allowUnloadRef.current = true;
+        // Signing out removes this device's recovery copies (shared devices).
+        const storage = recoveryStorage();
+        if (storage) purgeRecoveryDrafts(storage, null, Date.now());
       }}
     >
       <div className="py-8 sm:py-10">
@@ -1157,6 +1365,15 @@ export default function JudgePortal() {
                       document={feedbackDocument}
                       unsavedChanges={dirty}
                     />
+
+                    {recovery && recovery.pairingId === selectedEntry.pairing.id && editable ? (
+                      <RecoveryBanner
+                        recovery={recovery}
+                        disabled={requestState !== "IDLE"}
+                        onRestore={restoreOfferedDraft}
+                        onDiscard={discardRecoveredDraft}
+                      />
+                    ) : null}
 
                     <section className="grid gap-8 xl:grid-cols-2">
                       {(["P", "D"] as const).map((side) => (
@@ -1694,17 +1911,14 @@ function ScoreInput(props: Readonly<{
       <input
         id={inputId}
         aria-label={`${side} ${props.field.label} score${witnessContext}`}
-        type="number"
-        inputMode="numeric"
-        min={0}
-        max={10}
-        step={1}
+        {...SCORE_INPUT_ATTRIBUTES}
         value={props.field.value}
         disabled={props.disabled}
         data-score-key={props.field.key}
-        onChange={(event) =>
-          props.onChange(props.field.key, "value", event.target.value)
-        }
+        onChange={(event) => {
+          const value = acceptedScoreInput(event.target.value);
+          if (value !== null) props.onChange(props.field.key, "value", value);
+        }}
         className="mt-2 min-h-12 w-full rounded-lg border border-neutral-300 bg-white px-3 text-lg font-semibold tabular-nums text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50 disabled:text-black"
         placeholder="0–10"
       />
@@ -1807,6 +2021,17 @@ function ParticipantSelect(props: Readonly<{
               className={statusClass}
             >
               {status.message}
+              {status.state === "ERROR" && status.retryMemberId !== undefined ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    props.onSelect(field.side, participant.role, field.slot, status.retryMemberId ?? null)
+                  }
+                  className="ml-2 font-semibold underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                >
+                  Retry
+                </button>
+              ) : null}
             </span>
           ) : null}
         </div>
@@ -2045,5 +2270,51 @@ function SubmissionConfirmation(props: Readonly<{
         </div>
       </section>
     </dialog>
+  );
+}
+
+function RecoveryBanner(props: Readonly<{
+  recovery: RecoveryState;
+  disabled: boolean;
+  onRestore: () => void;
+  onDiscard: () => void;
+}>) {
+  const when = new Date(props.recovery.draft.savedAt).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  const offer = props.recovery.mode === "OFFER";
+  return (
+    <div
+      role="status"
+      data-ballot-recovery={props.recovery.mode}
+      className="flex flex-col gap-3 border-l-4 border-amber-600 bg-amber-50 px-4 py-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+    >
+      <p className="font-medium text-black">
+        {offer
+          ? `This device has unsaved changes for this Ballot from ${when}, but the Ballot was saved again after that. Restoring replaces what is on screen with those changes.`
+          : `Unsaved changes from this device (${when}) were restored. Save Draft to keep them.`}
+      </p>
+      <div className="flex shrink-0 gap-2">
+        {offer ? (
+          <button
+            type="button"
+            onClick={props.onRestore}
+            disabled={props.disabled}
+            className="min-h-11 rounded-lg border border-black bg-black px-4 py-2 font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+          >
+            Restore unsaved changes
+          </button>
+        ) : null}
+        <button
+          type="button"
+          onClick={props.onDiscard}
+          disabled={props.disabled}
+          className="min-h-11 rounded-lg border border-black bg-white px-4 py-2 font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+        >
+          {offer ? "Discard them" : "Discard restored changes"}
+        </button>
+      </div>
+    </div>
   );
 }

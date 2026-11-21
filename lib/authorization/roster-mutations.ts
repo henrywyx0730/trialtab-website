@@ -457,11 +457,13 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
                 assignment.role === role &&
                 assignment.witnessSlot === witnessSlot
             )?.memberId ?? null;
-          if (currentMemberId !== expectedMemberId) {
-            throw new RosterRoleConflict(before);
-          }
+          // Already recorded as requested (for example, the other Judge chose
+          // the same participant first): nothing to change, and not a conflict.
           if (currentMemberId === memberId) {
             return { roleAssignments: before, changed: false, actorKind, teamId };
+          }
+          if (currentMemberId !== expectedMemberId) {
+            throw new RosterRoleConflict(before);
           }
 
           // Replace every row for this one role on this side (including any

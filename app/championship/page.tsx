@@ -6,6 +6,11 @@ import { useEffect, useMemo, useState } from "react";
 import OfficialOperationsHeader from "@/components/official-operations-header";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { championshipErrorMessage } from "@/lib/ballots/championship-errors";
+import {
+  acceptedScoreInput,
+  COUNT_INPUT_ATTRIBUTES,
+  SCORE_INPUT_ATTRIBUTES,
+} from "@/lib/ballots/score-input";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 
 type Tournament = {
@@ -621,10 +626,13 @@ export default function ChampionshipPage() {
             </label>
             <input
               className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              type="number"
-              min="1"
+              {...COUNT_INPUT_ATTRIBUTES}
+              aria-label="Championship Ballots / Judges"
               value={ballotCount}
-              onChange={(e) => updateBallotCount(Number(e.target.value))}
+              onChange={(e) => {
+                const value = acceptedScoreInput(e.target.value);
+                if (value !== null) updateBallotCount(Number(value));
+              }}
             />
           </div>
 
@@ -778,17 +786,13 @@ export default function ChampionshipPage() {
                               </label>
                               <input
                                 className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
-                                type="number"
-                                min="0"
-                                max="10"
+                                {...SCORE_INPUT_ATTRIBUTES}
+                                data-score-key={score.key}
                                 value={score.value}
-                                onChange={(e) =>
-                                  updateScoreValue(
-                                    index,
-                                    score.key,
-                                    e.target.value
-                                  )
-                                }
+                                onChange={(e) => {
+                                  const value = acceptedScoreInput(e.target.value);
+                                  if (value !== null) updateScoreValue(index, score.key, value);
+                                }}
                                 placeholder="--"
                               />
                             </div>

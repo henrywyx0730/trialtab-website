@@ -369,7 +369,7 @@ test("Individual Awards use one student picker per rank; side and team follow th
     expect(await ownBallot(page)).toEqual(saved);
 
     // Complete and submit the Ballot.
-    const scores = page.locator('input[type="number"]');
+    const scores = page.locator('input[data-score-key]');
     await expect(scores).toHaveCount(20);
     for (let index = 0; index < 20; index += 1) await scores.nth(index).fill("7");
     await page.locator('input[data-score-key="P:opening:none"]').fill("9");
@@ -395,7 +395,7 @@ test("Individual Awards use one student picker per rank; side and team follow th
     await openBallot(page);
     await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
     await expect(page.locator("select[data-participant-for]")).toHaveCount(0);
-    await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+    await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
     await expect(page.locator('[data-participant-for="P:opening:none"]')).toHaveText("Blake Witness");
     await expect(page.locator('[data-participant-for="D:cross_exam:1"]')).toHaveText("Dana Defender");
     const submitted = await ownBallot(page);
@@ -466,5 +466,168 @@ test("participant selectors stay usable on a phone-sized screen", async ({ brows
     await page.screenshot({ path: "test-results/participant-selectors-mobile.png" });
   } finally {
     await context.close();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Judge Portal reliability: device-local recovery of unsaved Ballot edits and
+// roster saves that never disturb them. Uses the scoring Judge, whose Ballot
+// is still open (the presiding Judge submitted above).
+
+const recoveryKeys = (page: Page) =>
+  page.evaluate(() =>
+    Object.keys(window.localStorage).filter((key) => key.startsWith("trialtab:judge-ballot-draft:"))
+  );
+
+async function setSession(context: Awaited<ReturnType<typeof contextFor>>, token: string) {
+  await context.clearCookies();
+  await context.addCookies([
+    { name: state.cookieName, value: token, url: state.baseURL, httpOnly: true, secure: false, sameSite: "Lax" },
+  ]);
+}
+
+test("unsaved comments survive a refresh on a phone, are cleared only after a confirmed save, and never overwrite newer saved data", async ({ browser }) => {
+  const context = await contextFor(browser, fixture.scoringJudge.token, { width: 390, height: 844 });
+  const otherDevice = await contextFor(browser, fixture.scoringJudge.token);
+  try {
+    const page = await context.newPage();
+    const warnings: string[] = [];
+    page.on("dialog", (dialog) => {
+      warnings.push(dialog.type());
+      void dialog.accept();
+    });
+    await openBallot(page);
+    const openingComment = page.locator('textarea[data-score-comment-key="P:opening:none"]');
+    const general = page.locator("#judge-comments");
+    await openingComment.fill("Unsaved opening feedback that must survive a refresh.");
+    await general.fill("Unsaved general comment.");
+    await page.locator('input[data-score-key="D:closing:none"]').fill("6");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+
+    // Refresh: the browser warns, and the edits come back as unsaved.
+    await page.reload();
+    expect(warnings).toContain("beforeunload");
+    await expect(page.getByRole("heading", { name: "Round 1 Ballot" })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('[data-ballot-recovery="RESTORED"]')).toBeVisible();
+    await expect(openingComment).toHaveValue("Unsaved opening feedback that must survive a refresh.");
+    await expect(general).toHaveValue("Unsaved general comment.");
+    await expect(page.locator('input[data-score-key="D:closing:none"]')).toHaveValue("6");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.screenshot({ path: "test-results/ballot-recovery-mobile.png" });
+
+    // A comment on an item with no score cannot be stored yet: it is not
+    // reported as saved and stays an unsaved change on this device.
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText(/Draft saved, except 1 comment on items without a score/)).toBeVisible();
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+
+    // Once scored, saving to the server is what clears the device copy.
+    await page.locator('input[data-score-key="P:opening:none"]').fill("8");
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(0);
+    await page.reload();
+    await expect(page.getByRole("heading", { name: "Round 1 Ballot" })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator("[data-ballot-recovery]")).toHaveCount(0);
+    await expect(openingComment).toHaveValue("Unsaved opening feedback that must survive a refresh.");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toHaveCount(0);
+
+    // New unsaved edits here, then the same Judge saves a different version
+    // elsewhere: the newer server Ballot is shown and the old edits are only offered.
+    await openingComment.fill("Older unsaved edit on the phone.");
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+    const desk = await otherDevice.newPage();
+    await openBallot(desk);
+    await desk.locator('textarea[data-score-comment-key="P:opening:none"]').fill("Newer saved version from the desk.");
+    await desk.getByRole("button", { name: "Save Draft" }).click();
+    await expect(desk.getByText("Draft saved.", { exact: true })).toBeVisible();
+
+    await page.reload();
+    await expect(page.locator('[data-ballot-recovery="OFFER"]')).toBeVisible({ timeout: 15000 });
+    await expect(openingComment).toHaveValue("Newer saved version from the desk.");
+    await page.getByRole("button", { name: "Restore unsaved changes" }).click();
+    await expect(openingComment).toHaveValue("Older unsaved edit on the phone.");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Discard restored changes" }).click();
+    await expect(openingComment).toHaveValue("Newer saved version from the desk.");
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(0);
+  } finally {
+    await context.close();
+    await otherDevice.close();
+  }
+});
+
+test("a different account on the same device never sees another Judge's unsaved Ballot edits", async ({ browser }) => {
+  const context = await contextFor(browser, fixture.scoringJudge.token);
+  try {
+    const page = await context.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    await openBallot(page);
+    await page.locator('textarea[data-score-comment-key="D:opening:none"]').fill("Confidential unsaved note.");
+    await expect.poll(() => recoveryKeys(page)).toHaveLength(1);
+
+    // The presiding Judge signs in on this device: the other account's copy is removed.
+    await setSession(context, fixture.presidingJudge.token);
+    await openBallot(page);
+    await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
+    expect(await recoveryKeys(page)).toHaveLength(0);
+    await expect(page.locator("[data-ballot-recovery]")).toHaveCount(0);
+    expect(await page.content()).not.toContain("Confidential unsaved note.");
+  } finally {
+    await context.close();
+  }
+});
+
+test("choosing the participant already recorded shows Saved, and a failed roster save keeps unsaved comments with a Retry", async ({ browser }) => {
+  const judgeContext = await contextFor(browser, fixture.scoringJudge.token);
+  const adminContext = await contextFor(browser, fixture.adminToken);
+  try {
+    const page = await judgeContext.newPage();
+    page.on("dialog", (dialog) => void dialog.accept());
+    await openBallot(page);
+    const admin = await adminContext.newPage();
+    await admin.goto("/");
+
+    // The tab room records P closing while this Judge still sees the old value.
+    const pairing = await judgePairing(page);
+    const current = pairing.roleAssignments.find((item) => item.side === "P" && item.role === "closing")?.memberId ?? null;
+    const target = pairing.teamMembers.find((member) => member.side === "P" && member.id !== current)!;
+    const recorded = await api(admin, "/api/rosters", {
+      method: "PATCH",
+      body: { pairingId: fixture.pairing.id, side: "P", role: "closing", witnessSlot: null, memberId: target.id, expectedMemberId: current },
+    });
+    expect(recorded.status).toBe(200);
+
+    // Same participant from a stale view: Saved, not a false conflict.
+    expect(await choose(page, "P:closing:none", target.name)).toBe(200);
+    const status = page.locator('[data-score-field="P:closing:none"] [data-participant-save]');
+    await expect(status).toHaveAttribute("data-participant-save", "SAVED");
+    await expect(status).toHaveText("Saved");
+
+    // A roster save that fails leaves unsaved comments and scores alone.
+    const comment = page.locator('textarea[data-score-comment-key="D:closing:none"]');
+    await comment.fill("Unsaved closing feedback during a network failure.");
+    await page.route("**/api/rosters", (route) =>
+      route.request().method() === "PATCH" ? route.abort("internetdisconnected") : route.continue()
+    );
+    const other = pairing.teamMembers.find((member) => member.side === "D")!;
+    await participantSelect(page, "D:opening:none").selectOption({ label: other.name === (await shownParticipant(page, "D:opening:none")) ? pairing.teamMembers.filter((member) => member.side === "D")[1].name : other.name });
+    const failed = page.locator('[data-score-field="D:opening:none"] [data-participant-save]');
+    await expect(failed).toHaveAttribute("data-participant-save", "ERROR");
+    await expect(comment).toHaveValue("Unsaved closing feedback during a network failure.");
+    await expect(page.getByText("Unsaved changes", { exact: true })).toBeVisible();
+
+    await page.unroute("**/api/rosters");
+    const retried = page.waitForResponse((response) => response.url().endsWith("/api/rosters") && response.request().method() === "PATCH");
+    await failed.getByRole("button", { name: "Retry" }).click();
+    expect((await retried).status()).toBe(200);
+    await expect(failed).toHaveText("Saved");
+    await expect(comment).toHaveValue("Unsaved closing feedback during a network failure.");
+  } finally {
+    await judgeContext.close();
+    await adminContext.close();
   }
 });

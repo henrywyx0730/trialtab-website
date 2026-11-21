@@ -390,7 +390,7 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
   const { context, page } = await judgePage(browser);
   try {
     await openRound(page, 4);
-    const scores = page.locator('input[type="number"]');
+    const scores = page.locator('input[data-score-key]');
     await expect(scores).toHaveCount(20);
     // Distinctive scores, including 10 and 0, so any leak is detectable.
     const values = new Map<string, string>();
@@ -518,8 +518,8 @@ test("submitted Ballots print team feedback without scores and stay locked", asy
     await openRound(page, 1);
     const roundOne = await savedBallot(page, state.pairing.id);
     expect(roundOne.ballot?.lifecycleStatus).toBe("SUBMITTED");
-    await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
-    await expect(page.locator('input[type="number"]').first()).not.toHaveValue("");
+    await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
+    await expect(page.locator('input[data-score-key]').first()).not.toHaveValue("");
     await page.getByLabel("Feedback for").selectOption("P");
     await page.emulateMedia({ media: "print" });
     const record = page.locator("[data-ballot-print-record]");
@@ -544,7 +544,7 @@ test("submitted Ballots print team feedback without scores and stay locked", asy
     await expect(page.getByText("Submitted Ballots are locked.")).toBeVisible();
     await page.reload();
     await openRound(page, 4);
-    await expect(page.locator('input[type="number"]:enabled')).toHaveCount(0);
+    await expect(page.locator('input[data-score-key]:enabled')).toHaveCount(0);
     await expect(page.getByRole("heading", { name: "Individual Awards" })).toBeVisible();
     const roundFour = await savedBallot(page, state.additionalPairing.id);
     expect(roundFour.ballot?.lifecycleStatus).toBe("SUBMITTED");
