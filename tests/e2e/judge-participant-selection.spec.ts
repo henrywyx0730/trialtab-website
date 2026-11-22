@@ -160,7 +160,7 @@ test("a Judge records participants on an empty roster without touching the Ballo
     await expect.poll(() => shownParticipant(page, "P:witness_cross:1")).toBe("Blake Witness");
     expect(await choose(page, "D:cross_exam:1", "Dana Defender")).toBe(200);
     await page.locator('[data-witness-block="P:1"]').scrollIntoViewIfNeeded();
-    await page.locator('[data-score-sheet="P"]').screenshot({ path: "test-results/participant-selectors-desktop.png" });
+    await page.locator('[data-trial-section="P:case_in_chief"]').screenshot({ path: "test-results/participant-selectors-desktop.png" });
 
     // Participant choices are not unsaved Ballot changes, and the Ballot
     // (scores, comments, status, revision) is untouched.
@@ -197,6 +197,55 @@ test("a Judge records participants on an empty roster without touching the Ballo
   } finally {
     await presidingContext.close();
     await scoringContext.close();
+  }
+});
+
+test("the trial-sequence Ballot shows each recorded participant beside its own field, including Closing", async ({ browser }) => {
+  const context = await contextFor(browser, fixture.presidingJudge.token);
+  try {
+    const page = await context.newPage();
+    await openBallot(page);
+    const inSection = (section: string, key: string) =>
+      page.locator(`[data-trial-section="${section}"] [data-participant-for="${key}"]`);
+    const shownIn = (section: string, key: string) =>
+      inSection(section, key).evaluate((node) =>
+        node instanceof HTMLSelectElement ? (node.selectedOptions[0]?.textContent ?? "") : (node.textContent ?? "")
+      );
+    // Recorded by the first test: π Opening, π Closing, π Witness 1 (direct
+    // attorney and performer) and the Δ Crossing Attorney of π Witness 1.
+    const expected: Array<[string, string, string]> = [
+      ["P:opening", "P:opening:none", "Avery Advocate"],
+      ["D:opening", "D:opening:none", "Unassigned participant"],
+      ["P:case_in_chief", "P:direct_exam:1", "Avery Advocate"],
+      ["P:case_in_chief", "P:witness_direct:1", "Blake Witness"],
+      ["P:case_in_chief", "D:cross_exam:1", "Dana Defender"],
+      ["P:case_in_chief", "P:witness_cross:1", "Blake Witness"],
+      ["P:case_in_chief", "P:direct_exam:2", "Unassigned participant"],
+      ["D:case_in_chief", "P:cross_exam:1", "Unassigned participant"],
+      ["P:closing", "P:closing:none", "Avery Advocate"],
+      ["D:closing", "D:closing:none", "Unassigned participant"],
+    ];
+    for (const [section, key, name] of expected) {
+      await expect.poll(() => shownIn(section, key), `${section} ${key}`).toBe(name);
+    }
+    // Each selector offers only the team that performs that role: the
+    // Crossing Attorney inside a Case-in-Chief is the opposing team.
+    const options = (section: string, key: string) =>
+      page.locator(`[data-trial-section="${section}"] select[data-participant-for="${key}"] option`).allTextContents();
+    expect(await options("P:case_in_chief", "D:cross_exam:1")).toEqual(["Unassigned participant", "Dana Defender", "Emery Expert"]);
+    expect(await options("D:case_in_chief", "P:cross_exam:1")).toEqual(["Unassigned participant", "Avery Advocate", "Blake Witness"]);
+    expect(await options("D:case_in_chief", "D:direct_exam:1")).toEqual(["Unassigned participant", "Dana Defender", "Emery Expert"]);
+    expect(await options("P:closing", "P:closing:none")).toEqual(["Unassigned participant", "Avery Advocate", "Blake Witness"]);
+    await expect(inSection("D:case_in_chief", "P:cross_exam:1")).toHaveAccessibleName(
+      `Plaintiff Crossing Attorney participant for Defense Witness 1 (Team ${prosecution.teamNumber} · Plaintiff)`
+    );
+    await expect(page.locator('[data-trial-section="D:case_in_chief"] [data-score-field="P:cross_exam:1"]')).toContainText(
+      `Team ${prosecution.teamNumber} · π Plaintiff`
+    );
+    // Every one of the 20 participant selectors appears exactly once.
+    await expect(page.locator("[data-trial-section] select[data-participant-for]")).toHaveCount(20);
+  } finally {
+    await context.close();
   }
 });
 

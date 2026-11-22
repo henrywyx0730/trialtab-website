@@ -295,41 +295,166 @@ for (const [name, viewport] of [["desktop", desktop], ["mobile", mobile]] as con
   });
 }
 
+// The Judge Ballot follows the trial: π Opening, Δ Opening, π Case-in-Chief,
+// Δ Case-in-Chief, π Closing, Δ Closing, then Individual Awards and General
+// Comments, one full-width section after another on every screen size.
+const TRIAL_SECTIONS = [
+  ["P:opening", "π Plaintiff — Opening Statement"],
+  ["D:opening", "Δ Defense — Opening Statement"],
+  ["P:case_in_chief", "π Plaintiff — Case-in-Chief"],
+  ["D:case_in_chief", "Δ Defense — Case-in-Chief"],
+  ["P:closing", "π Plaintiff — Closing Argument"],
+  ["D:closing", "Δ Defense — Closing Argument"],
+] as const;
+
+// Directing Attorney, Witness on Direct, Crossing Attorney (opposing team's
+// score), Witness on Cross.
+function witnessKeys(side: "P" | "D", slot: number) {
+  const opposing = side === "P" ? "D" : "P";
+  return [`${side}:direct_exam:${slot}`, `${side}:witness_direct:${slot}`, `${opposing}:cross_exam:${slot}`, `${side}:witness_cross:${slot}`];
+}
+
 for (const [name, viewport] of [["desktop", desktop], ["mobile", mobile]] as const) {
-  test(`Judge Ballot ${name} layout keeps witness blocks aligned with Opening Statement`, async ({ browser }, testInfo) => {
+  test(`Judge Ballot ${name} layout follows the trial sequence in one full-width column`, async ({ browser }, testInfo) => {
     const { context, page } = await judgePage(browser, viewport);
     try {
       await openRound(page, 4);
-      for (const side of ["P", "D"] as const) {
-        const block = page.locator(`[data-witness-block="${side}:1"]`);
-        const styles = await block.evaluate((node) => {
-          const computed = getComputedStyle(node);
-          return { borderLeft: computed.borderLeftWidth, paddingLeft: computed.paddingLeft };
-        });
-        expect(styles).toEqual({ borderLeft: "0px", paddingLeft: "0px" });
-        const openingBox = await page.locator(`[data-score-field="${side}:opening:none"]`).boundingBox();
-        const blockBox = await block.boundingBox();
-        const firstFieldBox = await block.locator("[data-score-field]").first().boundingBox();
-        expect(Math.abs(blockBox!.x - openingBox!.x)).toBeLessThan(1);
-        expect(Math.abs(firstFieldBox!.x - openingBox!.x)).toBeLessThan(1);
+      const order = await page
+        .locator("[data-trial-section]")
+        .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-trial-section")));
+      expect(order).toEqual([...TRIAL_SECTIONS.map(([id]) => id), "awards", "general-comments"]);
+      for (const [id, heading] of TRIAL_SECTIONS) {
+        await expect(page.locator(`[data-trial-section="${id}"]`).getByRole("heading", { level: 2 })).toHaveText(heading);
       }
-      const sheets = { P: await page.locator('[data-score-sheet="P"]').boundingBox(), D: await page.locator('[data-score-sheet="D"]').boundingBox() };
-      if (name === "desktop") {
-        expect(Math.abs(sheets.P!.y - sheets.D!.y)).toBeLessThan(1);
-        expect(sheets.D!.x).toBeGreaterThan(sheets.P!.x + sheets.P!.width - 1);
-        expect(Math.abs(sheets.P!.width - sheets.D!.width)).toBeLessThan(1);
-      } else {
-        expect(sheets.D!.y).toBeGreaterThan(sheets.P!.y + sheets.P!.height - 1);
+      await expect(page.locator('[data-trial-section="general-comments"]').getByRole("heading", { level: 2 })).toHaveText("General Comments");
+
+      // Each section spans the Ballot's full width, stacked top to bottom.
+      const form = (await page.locator("form[data-confidential-scoring]").boundingBox())!;
+      const boxes = [];
+      for (const id of order) boxes.push((await page.locator(`[data-trial-section="${id}"]`).boundingBox())!);
+      for (const [index, box] of boxes.entries()) {
+        expect(Math.abs(box.x - form.x), order[index]!).toBeLessThan(1);
+        expect(Math.abs(box.width - form.width), order[index]!).toBeLessThan(1);
+        if (index > 0) expect(box.y, order[index]!).toBeGreaterThanOrEqual(boxes[index - 1]!.y + boxes[index - 1]!.height - 1);
+      }
+
+      // Opening and Closing hold only their own side's field.
+      for (const side of ["P", "D"] as const) {
+        for (const phase of ["opening", "closing"] as const) {
+          const keys = await page
+            .locator(`[data-trial-section="${side}:${phase}"] [data-score-field]`)
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-score-field")));
+          expect(keys).toEqual([`${side}:${phase}:none`]);
+        }
+        // Case-in-Chief: Witness 1 and Witness 2 groups in trial order.
+        const caseInChief = page.locator(`[data-trial-section="${side}:case_in_chief"]`);
+        await expect(caseInChief.locator("[data-witness-block]")).toHaveCount(2);
+        for (const slot of [1, 2]) {
+          const block = caseInChief.locator(`[data-witness-block="${side}:${slot}"]`);
+          await expect(block.locator("legend")).toHaveText(`${side === "P" ? "Plaintiff" : "Defense"} Witness ${slot}`);
+          const keys = await block
+            .locator("[data-score-field]")
+            .evaluateAll((nodes) => nodes.map((node) => node.getAttribute("data-score-field")));
+          expect(keys).toEqual(witnessKeys(side, slot));
+          const fieldBoxes = [];
+          for (const key of keys) fieldBoxes.push((await block.locator(`[data-score-field="${key}"]`).boundingBox())!);
+          if (name === "desktop") {
+            // Row 1: direct examination; row 2: cross-examination.
+            expect(Math.abs(fieldBoxes[0]!.y - fieldBoxes[1]!.y)).toBeLessThan(1);
+            expect(Math.abs(fieldBoxes[2]!.y - fieldBoxes[3]!.y)).toBeLessThan(1);
+            expect(fieldBoxes[2]!.y).toBeGreaterThan(fieldBoxes[0]!.y + fieldBoxes[0]!.height - 1);
+          } else {
+            for (let index = 1; index < 4; index += 1) {
+              expect(fieldBoxes[index]!.y).toBeGreaterThan(fieldBoxes[index - 1]!.y + fieldBoxes[index - 1]!.height - 1);
+            }
+          }
+        }
+      }
+
+      // Opening and Closing: participant and score share one row (about 2:1,
+      // equal heights) with Comments full width underneath; a phone stacks
+      // all three.
+      for (const key of ["P:opening:none", "D:opening:none", "P:closing:none", "D:closing:none"]) {
+        const field = page.locator(`[data-score-field="${key}"]`);
+        await expect(field).toHaveAttribute("data-score-layout", "row");
+        await expect(field.locator("[data-score-part=participant] > span").first()).toHaveText("Participant");
+        await expect(field.locator("[data-score-part=score] label")).toHaveText("Score");
+        const participant = (await field.locator(`select[data-participant-for="${key}"]`).boundingBox())!;
+        const score = (await field.locator(`input[data-score-key="${key}"]`).boundingBox())!;
+        const comment = (await field.locator(`textarea[data-score-comment-key="${key}"]`).boundingBox())!;
+        const whole = (await field.boundingBox())!;
+        expect(Math.abs(participant.height - score.height), key).toBeLessThan(1);
+        expect(Math.abs(comment.x - whole.x), key).toBeLessThan(1);
+        expect(Math.abs(comment.width - whole.width), key).toBeLessThan(1);
+        if (name === "desktop") {
+          expect(Math.abs(participant.y - score.y), key).toBeLessThan(1);
+          expect(score.x, key).toBeGreaterThan(participant.x + participant.width);
+          const ratio = participant.width / score.width;
+          expect(ratio, key).toBeGreaterThan(1.8);
+          expect(ratio, key).toBeLessThan(2.2);
+          expect(Math.abs(score.x + score.width - (whole.x + whole.width)), key).toBeLessThan(1);
+          expect(comment.y, key).toBeGreaterThan(score.y + score.height);
+        } else {
+          expect(score.y, key).toBeGreaterThan(participant.y + participant.height);
+          expect(comment.y, key).toBeGreaterThan(score.y + score.height);
+          expect(Math.abs(score.width - participant.width), key).toBeLessThan(1);
+        }
       }
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       expect(overflow).toBeLessThanOrEqual(0);
       await expect(page.locator("[data-score-field]")).toHaveCount(20);
-      await testInfo.attach(`judge-ballot-${name}`, { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
+      await testInfo.attach(`judge-ballot-${name}`, {
+        body: await page.screenshot({ fullPage: true, path: `test-results/judge-ballot-trial-sequence-${name}.png` }),
+        contentType: "image/png",
+      });
     } finally {
       await context.close();
     }
   });
 }
+
+test("trial-sequence grouping never changes which team receives a score", async ({ browser }) => {
+  const { context, page } = await judgePage(browser);
+  try {
+    await openRound(page, 4);
+    const total = (side: "P" | "D") =>
+      page.locator(`[data-side-total="${side}"] strong`).textContent().then(Number);
+    // Inside the π Case-in-Chief, Witness 1, typed by position on screen.
+    const block = page.locator('[data-trial-section="P:case_in_chief"] [data-witness-block="P:1"]');
+    const inputs = block.locator("input[data-score-key]");
+    await expect(inputs).toHaveCount(4);
+    for (let index = 0; index < 4; index += 1) await inputs.nth(index).fill("");
+    const before = { P: await total("P"), D: await total("D") };
+    const accessibleNames = [
+      "Plaintiff Directing Attorney score for Plaintiff Witness 1",
+      "Plaintiff Witness on Direct score for Plaintiff Witness 1",
+      "Defense Crossing Attorney score for Plaintiff Witness 1",
+      "Plaintiff Witness on Cross score for Plaintiff Witness 1",
+    ];
+    const typed = ["7", "8", "6", "9"];
+    for (let index = 0; index < 4; index += 1) {
+      await expect(inputs.nth(index)).toHaveAccessibleName(accessibleNames[index]!);
+      await inputs.nth(index).fill(typed[index]!);
+    }
+    await expect(block.locator('[data-score-field="D:cross_exam:1"]')).toContainText("Δ Defense score");
+    // The Crossing Attorney's 6 counts for Δ Defense; the other three for π.
+    await expect.poll(() => total("P")).toBe(before.P + 7 + 8 + 9);
+    await expect.poll(() => total("D")).toBe(before.D + 6);
+
+    await page.getByRole("button", { name: "Save Draft" }).click();
+    await expect(page.getByText("Draft saved.")).toBeVisible();
+    const saved = await savedBallot(page, state.additionalPairing.id);
+    const value = (side: string, category: string) =>
+      saved.ballot?.scores.find((score) => score.side === side && score.category === category && score.slot === 1)?.value;
+    expect(value("P", "direct_exam")).toBe(7);
+    expect(value("P", "witness_direct")).toBe(8);
+    expect(value("D", "cross_exam")).toBe(6);
+    expect(value("P", "witness_cross")).toBe(9);
+    expect(value("P", "cross_exam")).not.toBe(6);
+  } finally {
+    await context.close();
+  }
+});
 
 test("Judge Ballot comments grow with typed, pasted, and reopened text without inner scrolling", async ({ browser }) => {
   const { context, page } = await judgePage(browser);
@@ -430,7 +555,7 @@ test("Judge feedback PDF omits scores and awards, keeps every comment, and isola
     // One picker per rank; the nomination's side follows the chosen student.
     await expect(page.getByLabel("attorney rank 2 side")).toHaveCount(0);
     await expect(page.getByLabel("attorney rank 2 student name")).toHaveValue("D:Defense Witness Member");
-    await expect(page.locator('[data-score-sheet="P"]')).toContainText("Total");
+    await expect(page.locator('[data-side-total="P"]')).toContainText("π Plaintiff total");
 
     const saved = await savedBallot(page, state.additionalPairing.id);
     expect(saved.ballot?.scores).toHaveLength(20);

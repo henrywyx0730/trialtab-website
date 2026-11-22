@@ -52,6 +52,7 @@ import {
 } from "@/lib/ballots/judge-ballot-feedback";
 import { acceptedScoreInput, SCORE_INPUT_ATTRIBUTES } from "@/lib/ballots/score-input";
 import { caseSideLabel, caseSideName } from "@/lib/case-sides";
+import { trialSequenceSections } from "@/lib/ballots/trial-sequence";
 import {
   applyRecoveryContent,
   browserRecoveryStorage,
@@ -1375,27 +1376,20 @@ export default function JudgePortal() {
                       />
                     ) : null}
 
-                    <section className="grid gap-8 xl:grid-cols-2">
-                      {(["P", "D"] as const).map((side) => (
-                        <TeamScoreSheet
-                          key={side}
-                          side={side}
-                          entry={selectedEntry}
-                          format={selectedTournament.format}
-                          fields={scoreFields}
-                          total={
-                            side === "P"
-                              ? preview.prosecutionTotal
-                              : preview.defenseTotal
-                          }
-                          disabled={!editable || requestState !== "IDLE"}
-                          onChange={updateScore}
-                          participantsEditable={editable}
-                          rosterSaves={rosterSaves}
-                          onSelectParticipant={selectParticipant}
-                        />
-                      ))}
-                    </section>
+                    <TrialSequenceScoreSheet
+                      entry={selectedEntry}
+                      format={selectedTournament.format}
+                      fields={scoreFields}
+                      totals={{
+                        P: preview.prosecutionTotal,
+                        D: preview.defenseTotal,
+                      }}
+                      disabled={!editable || requestState !== "IDLE"}
+                      onChange={updateScore}
+                      participantsEditable={editable}
+                      rosterSaves={rosterSaves}
+                      onSelectParticipant={selectParticipant}
+                    />
 
                     <AwardSection
                       pairing={selectedEntry.pairing}
@@ -1404,10 +1398,14 @@ export default function JudgePortal() {
                       onChange={updateAward}
                     />
 
-                    <section className="border-t border-neutral-300 pt-6">
-                      <label htmlFor="judge-comments" className="font-semibold">
-                        General comments
-                      </label>
+                    <section
+                      className="border-t-4 border-neutral-300 pt-4"
+                      data-trial-section="general-comments"
+                      aria-labelledby="judge-comments-heading"
+                    >
+                      <h2 id="judge-comments-heading" className="text-lg font-semibold leading-snug">
+                        <label htmlFor="judge-comments">General Comments</label>
+                      </h2>
                       <AutoSizeTextarea
                         id="judge-comments"
                         value={generalComments}
@@ -1719,34 +1717,34 @@ function BallotHeading(props: Readonly<{
   );
 }
 
-function TeamScoreSheet(props: Readonly<{
-  side: "P" | "D";
+// The Ballot in trial order, one full-width section per part of the trial:
+// π Opening, Δ Opening, π Case-in-Chief, Δ Case-in-Chief, π Closing,
+// Δ Closing. Layout only: each field keeps its own key, so the team that
+// receives a score is exactly what it was in the side-by-side Ballot (for
+// example, a Crossing Attorney inside the π Case-in-Chief is a Δ score).
+function TrialSequenceScoreSheet(props: Readonly<{
   entry: PairingEntry;
   format: "4v4" | "6v6";
   fields: readonly ScoreField[];
-  total: number;
+  totals: Readonly<Record<"P" | "D", number>>;
   disabled: boolean;
   onChange: (key: string, field: "value" | "comment", value: string) => void;
   participantsEditable: boolean;
   rosterSaves: Readonly<Record<string, RosterSaveState>>;
   onSelectParticipant: ParticipantSelection;
 }>) {
-  const team =
-    props.side === "P"
-      ? props.entry.pairing.prosecutionTeam
-      : props.entry.pairing.defenseTeam;
-  const participantFor = (field: ScoreField) => {
+  const { pairing } = props.entry;
+  const fieldByKey = new Map(props.fields.map((field) => [field.key, field]));
+  const participantFor = (field: ScoreField): ParticipantContext | undefined => {
     const role = rosterRoleForCategory(field.category);
     if (!role) return undefined;
-    const { pairing } = props.entry;
-    const members = pairing.teamMembers.filter(
-      (member) => member.side === field.side && member.id
-    );
     return {
       role,
       team: field.side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam,
       assignment: findRoleAssignment(pairing.roleAssignments, field.side, role, field.slot),
-      members,
+      members: pairing.teamMembers.filter(
+        (member) => member.side === field.side && member.id
+      ),
       // Selection needs member IDs from the server and an open Ballot.
       selectable:
         props.participantsEditable &&
@@ -1754,93 +1752,84 @@ function TeamScoreSheet(props: Readonly<{
       save: props.rosterSaves[rosterSaveKey(pairing.id, field.side, role, field.slot)],
     };
   };
-  const opening = props.fields.find(
-    (field) => field.side === props.side && field.category === "opening"
-  );
-  const closing = props.fields.find(
-    (field) => field.side === props.side && field.category === "closing"
-  );
-  const witnessCount = props.format === "4v4" ? 2 : 3;
+  const scoreInput = (key: string, witnessSide?: "P" | "D", layout?: "row") => {
+    const field = fieldByKey.get(key);
+    return field ? (
+      <ScoreInput
+        key={field.key}
+        field={field}
+        witnessSide={witnessSide}
+        layout={layout}
+        disabled={props.disabled}
+        onChange={props.onChange}
+        participant={participantFor(field)}
+        onSelectParticipant={props.onSelectParticipant}
+      />
+    ) : null;
+  };
   return (
-    <div className="min-w-0" data-score-sheet={props.side}>
-      <div
-        className={`border-t-4 pt-4 ${
-          props.side === "P" ? "border-black" : "border-[#0727bd]"
-        }`}
-      >
-        <p
-          className={`text-xs font-semibold uppercase tracking-wide ${
-            props.side === "P" ? "text-black" : "text-[#0727bd]"
-          }`}
-        >
-          {caseSideLabel(props.side).full}
-        </p>
-        <h3 className="mt-1 text-lg font-semibold leading-snug">{teamLabel(team)}</h3>
-      </div>
-      <div className="mt-5 space-y-6">
-        {opening && (
-          <ScoreInput
-            field={opening}
-            disabled={props.disabled}
-            onChange={props.onChange}
-            participant={participantFor(opening)}
-            onSelectParticipant={props.onSelectParticipant}
-          />
-        )}
-        {Array.from({ length: witnessCount }, (_, index) => index + 1).map(
-          (slot) => {
-            const opposite = props.side === "P" ? "D" : "P";
-            const keys = [
-              `${props.side}:direct_exam:${slot}`,
-              `${props.side}:witness_direct:${slot}`,
-              `${opposite}:cross_exam:${slot}`,
-              `${props.side}:witness_cross:${slot}`,
-            ];
-            return (
-              <fieldset
-                key={slot}
-                data-witness-block={`${props.side}:${slot}`}
-                className="min-w-0 border-t border-neutral-200 pt-4"
+    <div className="space-y-8" data-trial-sequence="">
+      {trialSequenceSections(props.format).map((section) => {
+        const side = caseSideLabel(section.side);
+        const team = section.side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam;
+        const headingId = `judge-section-${section.id.replace(":", "-")}`;
+        return (
+          <section
+            key={section.id}
+            aria-labelledby={headingId}
+            data-trial-section={section.id}
+            className={`min-w-0 border-t-4 pt-4 ${
+              section.side === "P" ? "border-black" : "border-[#0727bd]"
+            }`}
+          >
+            <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+              <h2 id={headingId} className="text-lg font-semibold leading-snug">
+                <span className={section.side === "P" ? "text-black" : "text-[#0727bd]"}>
+                  {side.full}
+                </span>
+                {" "}
+                <span className="text-neutral-400">—</span>
+                {" "}
+                {section.title}
+              </h2>
+              <p className="text-sm text-neutral-700">{teamLabel(team)}</p>
+            </div>
+            {section.phase === "case_in_chief" ? (
+              <div className="mt-4 space-y-6">
+                {section.witnesses.map((witness) => (
+                  <fieldset
+                    key={witness.slot}
+                    data-witness-block={`${section.side}:${witness.slot}`}
+                    className="min-w-0 border-t border-neutral-200 pt-4"
+                  >
+                    <legend className="float-left mb-3 w-full text-base font-semibold text-black">
+                      <span className="sr-only">{side.name} </span>
+                      Witness {witness.slot}
+                    </legend>
+                    {/* Row 1 is the direct examination, row 2 the cross. */}
+                    <div className="clear-both grid gap-x-6 gap-y-5 md:grid-cols-2">
+                      {witness.keys.map((key) => scoreInput(key, section.side))}
+                    </div>
+                  </fieldset>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-4">{section.keys.map((key) => scoreInput(key, undefined, "row"))}</div>
+            )}
+            {section.phase === "closing" ? (
+              <p
+                className="mt-4 flex items-baseline justify-end gap-3 border-t border-neutral-200 pt-3"
+                data-side-total={section.side}
               >
-                <legend className="float-left mb-3 w-full text-sm font-semibold text-black">
-                  {caseSideLabel(props.side).full} Witness {slot}
-                </legend>
-                <div className="clear-both grid gap-x-4 gap-y-5 sm:grid-cols-2">
-                  {keys.map((key) => {
-                    const field = props.fields.find(
-                      (candidate) => candidate.key === key
-                    );
-                    return field ? (
-                      <ScoreInput
-                        key={field.key}
-                        field={field}
-                        witnessSide={props.side}
-                        disabled={props.disabled}
-                        onChange={props.onChange}
-                        participant={participantFor(field)}
-                        onSelectParticipant={props.onSelectParticipant}
-                      />
-                    ) : null;
-                  })}
-                </div>
-              </fieldset>
-            );
-          }
-        )}
-        {closing && (
-          <ScoreInput
-            field={closing}
-            disabled={props.disabled}
-            onChange={props.onChange}
-            participant={participantFor(closing)}
-            onSelectParticipant={props.onSelectParticipant}
-          />
-        )}
-      </div>
-      <div className="mt-6 flex items-baseline justify-end gap-3 border-t border-neutral-200 pt-3">
-        <span className="text-sm font-medium text-neutral-600">Total</span>
-        <strong className="text-3xl tabular-nums">{props.total}</strong>
-      </div>
+                <span className="text-sm font-medium text-neutral-600">
+                  {side.full} total
+                </span>
+                <strong className="text-2xl tabular-nums">{props.totals[section.side]}</strong>
+              </p>
+            ) : null}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -1857,6 +1846,9 @@ type ParticipantContext = Readonly<{
 function ScoreInput(props: Readonly<{
   field: ScoreField;
   witnessSide?: "P" | "D";
+  // "row" (Opening and Closing): participant and score share one row, about
+  // 2:1, with Comments full width underneath. "stacked": witness groups.
+  layout?: "stacked" | "row";
   disabled: boolean;
   onChange: (key: string, field: "value" | "comment", value: string) => void;
   participant?: ParticipantContext;
@@ -1876,55 +1868,52 @@ function ScoreInput(props: Readonly<{
   const participantName = props.participant
     ? (props.participant.assignment?.participantName ?? null)
     : props.field.participantName;
-  return (
-    <div className="min-w-0 text-sm" data-score-field={props.field.key}>
-      <label htmlFor={inputId} className="block font-semibold text-black">
-        {props.field.label}
-        {crossSideLabel ? (
-          <>
-            <span aria-hidden="true" className="mx-1.5 text-xs font-normal text-neutral-400">·</span>
-            <span className="text-xs font-normal text-neutral-600">{crossSideLabel}</span>
-          </>
-        ) : null}
-      </label>
-      {props.participant?.selectable ? (
-        <ParticipantSelect
-          field={props.field}
-          participant={props.participant}
-          label={`${side} ${props.field.label} participant${witnessContext}`}
-          showTeam={Boolean(crossSideLabel)}
-          onSelect={props.onSelectParticipant}
-        />
-      ) : (
-        <span
-          className={`mt-1 block text-xs ${
-            participantName
-              ? "font-medium text-black"
-              : "font-normal text-amber-800"
-          }`}
-          data-participant-state={participantName ? "assigned" : "unassigned"}
-          data-participant-for={props.field.key}
-        >
-          {participantName ?? "Unassigned participant"}
-        </span>
-      )}
-      <input
-        id={inputId}
-        aria-label={`${side} ${props.field.label} score${witnessContext}`}
-        {...SCORE_INPUT_ATTRIBUTES}
-        value={props.field.value}
-        disabled={props.disabled}
-        data-score-key={props.field.key}
-        onChange={(event) => {
-          const value = acceptedScoreInput(event.target.value);
-          if (value !== null) props.onChange(props.field.key, "value", value);
-        }}
-        className="mt-2 min-h-12 w-full rounded-lg border border-neutral-300 bg-white px-3 text-lg font-semibold tabular-nums text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50 disabled:text-black"
-        placeholder="0–10"
-      />
+  const row = props.layout === "row";
+  const participantControl = props.participant?.selectable ? (
+    <ParticipantSelect
+      field={props.field}
+      participant={props.participant}
+      label={`${side} ${props.field.label} participant${witnessContext}`}
+      showTeam={Boolean(crossSideLabel)}
+      tall={row}
+      onSelect={props.onSelectParticipant}
+    />
+  ) : (
+    <span
+      className={`mt-1 block ${
+        row ? "flex min-h-12 items-center text-sm" : "text-xs"
+      } ${
+        participantName
+          ? "font-medium text-black"
+          : "font-normal text-amber-800"
+      }`}
+      data-participant-state={participantName ? "assigned" : "unassigned"}
+      data-participant-for={props.field.key}
+    >
+      {participantName ?? "Unassigned participant"}
+    </span>
+  );
+  const scoreControl = (
+    <input
+      id={inputId}
+      aria-label={`${side} ${props.field.label} score${witnessContext}`}
+      {...SCORE_INPUT_ATTRIBUTES}
+      value={props.field.value}
+      disabled={props.disabled}
+      data-score-key={props.field.key}
+      onChange={(event) => {
+        const value = acceptedScoreInput(event.target.value);
+        if (value !== null) props.onChange(props.field.key, "value", value);
+      }}
+      className={`${row ? "mt-1" : "mt-2"} min-h-12 w-full rounded-lg border border-neutral-300 bg-white px-3 text-lg font-semibold tabular-nums text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50 disabled:text-black`}
+      placeholder="0–10"
+    />
+  );
+  const commentControl = (
+    <>
       <label
         htmlFor={commentId}
-        className="mt-2 block text-xs font-medium text-neutral-600"
+        className={`block text-xs font-medium text-neutral-600 ${row ? "mt-3" : "mt-2 @2xl:mt-0"}`}
       >
         Comments
       </label>
@@ -1941,6 +1930,49 @@ function ScoreInput(props: Readonly<{
         placeholder="Optional"
         className="mt-1 w-full rounded-lg border border-neutral-300 bg-white px-3 py-2 text-sm leading-5 text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:bg-neutral-50"
       />
+    </>
+  );
+  if (row) {
+    // The section heading already names the part of the trial, so the three
+    // controls carry matching small labels: Participant, Score, Comments.
+    return (
+      <div className="min-w-0 text-sm" data-score-field={props.field.key} data-score-layout="row">
+        <div className="grid gap-x-4 gap-y-3 sm:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <div className="min-w-0" data-score-part="participant">
+            <span className="block text-xs font-medium text-neutral-600">Participant</span>
+            {participantControl}
+          </div>
+          <div className="min-w-0" data-score-part="score">
+            <label htmlFor={inputId} className="block text-xs font-medium text-neutral-600">
+              Score
+            </label>
+            {scoreControl}
+          </div>
+        </div>
+        {commentControl}
+      </div>
+    );
+  }
+  return (
+    // Stacked in narrow spaces (phones, witness groups); in a wide space the
+    // Comments box sits beside the participant and score.
+    <div className="@container min-w-0 text-sm" data-score-field={props.field.key}>
+      <div className="grid gap-x-6 @2xl:grid-cols-[minmax(0,20rem)_minmax(0,1fr)]">
+        <div className="min-w-0">
+          <label htmlFor={inputId} className="block font-semibold text-black">
+            {props.field.label}
+            {crossSideLabel ? (
+              <>
+                <span aria-hidden="true" className="mx-1.5 text-xs font-normal text-neutral-400">·</span>
+                <span className="text-xs font-normal text-neutral-600">{crossSideLabel}</span>
+              </>
+            ) : null}
+          </label>
+          {participantControl}
+          {scoreControl}
+        </div>
+        <div className="min-w-0">{commentControl}</div>
+      </div>
     </div>
   );
 }
@@ -1955,6 +1987,8 @@ function ParticipantSelect(props: Readonly<{
   participant: ParticipantContext;
   label: string;
   showTeam: boolean;
+  // Full-height control (Opening and Closing rows, beside the score input).
+  tall?: boolean;
   onSelect: ParticipantSelection;
 }>) {
   const { field, participant } = props;
@@ -1990,7 +2024,9 @@ function ParticipantSelect(props: Readonly<{
             event.target.value || null
           )
         }
-        className={`min-h-9 w-full min-w-0 rounded-md border bg-white px-2 text-xs focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:cursor-wait disabled:bg-neutral-50 ${
+        className={`${
+          props.tall ? "min-h-12 rounded-lg px-3 text-sm" : "min-h-9 rounded-md px-2 text-xs"
+        } w-full min-w-0 border bg-white focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20 disabled:cursor-wait disabled:bg-neutral-50 ${
           participant.assignment
             ? "border-neutral-300 font-medium text-black"
             : "border-amber-300 text-amber-900"
@@ -2056,8 +2092,8 @@ function AwardSection(props: Readonly<{
   // members falls back to a typed name, which still needs its side.
   const pickFromMembers = props.pairing.teamMembers.length > 0;
   return (
-    <section className="border-t border-neutral-300 pt-6">
-      <h3 className="text-lg font-semibold">Individual Awards</h3>
+    <section className="border-t-4 border-neutral-300 pt-4" data-trial-section="awards">
+      <h2 className="text-lg font-semibold leading-snug">Individual Awards</h2>
       <p className="mt-1 text-sm text-neutral-700">
         Optional. Enter up to four ranked attorneys and four ranked witnesses.
         Rank 1 is highest.
