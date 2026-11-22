@@ -33,7 +33,8 @@ export type AdminBallotScore = Readonly<{
   side: "P" | "D";
   category: string;
   slot: number | null;
-  value: number;
+  // null only on a Judge draft row holding a Comment before its score.
+  value: number | null;
   comment: string | null;
 }>;
 
@@ -198,9 +199,10 @@ function parseScore(value: unknown): AdminBallotScore | null {
     value.category.length === 0 ||
     (value.slot !== null &&
       (!Number.isSafeInteger(value.slot) || (value.slot as number) < 1)) ||
-    !Number.isSafeInteger(value.value) ||
-    (value.value as number) < 0 ||
-    (value.value as number) > 10 ||
+    (value.value !== null &&
+      (!Number.isSafeInteger(value.value) ||
+        (value.value as number) < 0 ||
+        (value.value as number) > 10)) ||
     !nullableString(value.comment)
   ) {
     return null;
@@ -209,7 +211,7 @@ function parseScore(value: unknown): AdminBallotScore | null {
     side: value.side,
     category: value.category,
     slot: value.slot as number | null,
-    value: value.value as number,
+    value: value.value as number | null,
     comment: value.comment,
   };
 }

@@ -157,6 +157,21 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 38,
         },
       },
+      {
+        // Drops NOT NULL on Score.value (draft Comments before a score);
+        // metadata-only, no table, index, key, enum, or CHECK change.
+        name: "0004_allow_draft_score_without_value",
+        checksum:
+          "1a808604370912fd360ed5cd88919a2b715bb851cb2d90b9ed68aa7a1265e79b",
+        introducedTables: [],
+        catalogAfter: {
+          tables: 24,
+          application_index_count: 54,
+          foreign_key_count: 31,
+          enum_count: 17,
+          check_count: 38,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 

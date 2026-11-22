@@ -69,7 +69,8 @@ export type SavedBallotScore = Readonly<{
   side: "P" | "D";
   category: string;
   slot: number | null;
-  value: number;
+  // null: a draft Comment saved before its score was entered.
+  value: number | null;
   comment: string | null;
 }>;
 
@@ -120,7 +121,7 @@ export type JudgeBallotContent = Readonly<{
     side: "P" | "D";
     category: string;
     slot: number | null;
-    value: number;
+    value: number | null;
     comment: string | null;
   }>[];
   awardNominations: readonly SavedAwardNomination[];
@@ -317,7 +318,7 @@ function parseScore(value: unknown): SavedBallotScore | null {
     (value.side !== "P" && value.side !== "D") ||
     !stringValue(value.category) ||
     (value.slot !== null && !Number.isSafeInteger(value.slot)) ||
-    !Number.isSafeInteger(value.value) ||
+    (value.value !== null && !Number.isSafeInteger(value.value)) ||
     !nullableString(value.comment)
   ) {
     return null;
@@ -326,7 +327,7 @@ function parseScore(value: unknown): SavedBallotScore | null {
     side: value.side,
     category: value.category,
     slot: value.slot as number | null,
-    value: value.value as number,
+    value: value.value as number | null,
     comment: value.comment,
   };
 }
@@ -473,7 +474,7 @@ export function buildScoreFields(
   const values = new Map(
     savedScores.map((score) => [
       fieldKey(score.side, score.category, score.slot),
-      { value: String(score.value), comment: score.comment ?? "" },
+      { value: score.value === null ? "" : String(score.value), comment: score.comment ?? "" },
     ])
   );
   const fields: Omit<
@@ -611,6 +612,12 @@ export function createJudgeBallotContent(input: Readonly<{
   for (const field of input.scoreFields) {
     if (field.value === "") {
       if (input.requireComplete) return { kind: "INCOMPLETE" };
+      // A draft keeps a Comment whose score is not entered yet: it is saved
+      // with no score (never as zero) so the text is never discarded.
+      const comment = field.comment.trim();
+      if (comment) {
+        scores.push({ side: field.side, category: field.category, slot: field.slot, value: null, comment });
+      }
       continue;
     }
     const value = Number(field.value);
@@ -645,6 +652,32 @@ export function createJudgeBallotContent(input: Readonly<{
       generalComments: input.generalComments.trim() || null,
     },
   };
+}
+
+// True only when the Ballot the server returned after a save holds exactly the
+// content that was sent: every score (or its absence), every Comment, every
+// award nomination, and General Comments. "Draft saved" and clearing the local
+// recovery copy depend on this, so a field the server did not keep is never
+// reported as saved.
+export function savedBallotMatchesContent(
+  ballot: Pick<JudgeBallot, "scores" | "awardNominations" | "generalComments">,
+  content: JudgeBallotContent
+) {
+  const scoreEntries = (scores: JudgeBallotContent["scores"]) =>
+    scores
+      .map(
+        (score) =>
+          `${fieldKey(score.side, score.category, score.slot)}=${score.value ?? ""}|${score.comment?.trim() ?? ""}`
+      )
+      .sort();
+  const awardEntries = (awards: readonly SavedAwardNomination[]) =>
+    awards.map((award) => `${award.category}:${award.rank}=${award.side}|${award.studentName.trim()}`).sort();
+  return (
+    JSON.stringify(scoreEntries(ballot.scores)) === JSON.stringify(scoreEntries(content.scores)) &&
+    JSON.stringify(awardEntries(ballot.awardNominations)) ===
+      JSON.stringify(awardEntries(content.awardNominations)) &&
+    (ballot.generalComments?.trim() || null) === (content.generalComments?.trim() || null)
+  );
 }
 
 export async function loadJudgeTournaments(

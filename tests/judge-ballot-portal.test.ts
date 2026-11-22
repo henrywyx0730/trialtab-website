@@ -11,6 +11,7 @@ import {
   loadJudgeBallot,
   loadJudgeTournaments,
   saveJudgeBallot,
+  savedBallotMatchesContent,
   selectAuthorizedJudgeTournament,
   submitJudgeBallot,
   type JudgePairing,
@@ -250,6 +251,74 @@ test("submission payload requires every official score and preserves awards", ()
     },
   ]);
   assert.equal(complete.content.generalComments, "Deliberated carefully.");
+});
+
+test("a draft payload keeps Comments without scores as explicit nulls, never zero", () => {
+  const fields = buildScoreFields("4v4").map((field) =>
+    field.key === "P:opening:none"
+      ? { ...field, comment: "  Strong roadmap, no score yet.  " }
+      : field.key === "D:closing:none"
+        ? { ...field, value: "6" }
+        : field
+  );
+  const draft = createJudgeBallotContent({
+    scoreFields: fields,
+    awardFields: buildAwardFields(),
+    generalComments: "",
+    requireComplete: false,
+  });
+  assert.equal(draft.kind, "READY");
+  if (draft.kind !== "READY") return;
+  assert.deepEqual(draft.content.scores, [
+    { side: "P", category: "opening", slot: null, value: null, comment: "Strong roadmap, no score yet." },
+    { side: "D", category: "closing", slot: null, value: 6, comment: null },
+  ]);
+  // Submission still refuses the unscored item.
+  assert.equal(
+    createJudgeBallotContent({ scoreFields: fields, awardFields: buildAwardFields(), generalComments: "", requireComplete: true }).kind,
+    "INCOMPLETE"
+  );
+  // A saved draft row with no value reloads as a blank score with its Comment.
+  const reloaded = buildScoreFields("4v4", [
+    { side: "P", category: "opening", slot: null, value: null, comment: "Strong roadmap, no score yet." },
+  ]);
+  const opening = reloaded.find((field) => field.key === "P:opening:none");
+  assert.equal(opening?.value, "");
+  assert.equal(opening?.comment, "Strong roadmap, no score yet.");
+  assert.equal(calculateBallotPreview(reloaded).prosecutionTotal, 0);
+  assert.equal(calculateBallotPreview(reloaded).complete, false);
+});
+
+test("'Draft saved' requires the server's Ballot to hold exactly what was sent", () => {
+  const content = {
+    scores: [
+      { side: "P" as const, category: "opening", slot: null, value: null, comment: "Keep me." },
+      { side: "D" as const, category: "closing", slot: null, value: 6, comment: null },
+    ],
+    awardNominations: [{ category: "witness" as const, side: "D" as const, rank: 1, studentName: "Wendy" }],
+    generalComments: "General.",
+  };
+  const saved = {
+    scores: [
+      { side: "D" as const, category: "closing", slot: null, value: 6, comment: null },
+      { side: "P" as const, category: "opening", slot: null, value: null, comment: "Keep me." },
+    ],
+    awardNominations: content.awardNominations,
+    generalComments: "General.",
+  };
+  assert.equal(savedBallotMatchesContent(saved, content), true);
+  // A dropped Comment, a changed or missing score, or lost General Comments is not "saved".
+  assert.equal(savedBallotMatchesContent({ ...saved, scores: [saved.scores[0]] }, content), false);
+  assert.equal(
+    savedBallotMatchesContent({ ...saved, scores: [saved.scores[0], { ...saved.scores[1], comment: null }] }, content),
+    false
+  );
+  assert.equal(
+    savedBallotMatchesContent({ ...saved, scores: [saved.scores[0], { ...saved.scores[1], value: 0 }] }, content),
+    false
+  );
+  assert.equal(savedBallotMatchesContent({ ...saved, generalComments: null }, content), false);
+  assert.equal(savedBallotMatchesContent({ ...saved, awardNominations: [] }, content), false);
 });
 
 test("assigned pairing and own-ballot reads use only scoped production endpoints", async () => {
