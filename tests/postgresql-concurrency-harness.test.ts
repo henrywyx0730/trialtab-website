@@ -31,12 +31,13 @@ test("catalog verification separates application and Prisma migration indexes", 
     POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
     /"tablename" = '_prisma_migrations'/u
   );
+  // The latest approved catalog (after 0005_add_user_passwords).
   const valid = {
     enum_count: BigInt(17),
-    application_index_count: BigInt(54),
+    application_index_count: BigInt(55),
     migration_index_count: BigInt(1),
-    foreign_key_count: BigInt(31),
-    check_count: BigInt(38),
+    foreign_key_count: BigInt(32),
+    check_count: BigInt(39),
   };
   assert.doesNotThrow(() => assertPostgresqlConcurrencyCatalogCounts(valid));
   assert.throws(

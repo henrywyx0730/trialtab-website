@@ -28,6 +28,8 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
   "auth/logout": { POST: ["AUTHENTICATED"] },
   "auth/logout-all": { POST: ["AUTHENTICATED"] },
   "auth/me": { GET: ["AUTHENTICATED"] },
+  "auth/password": { GET: ["AUTHENTICATED"], POST: ["AUTHENTICATED"] },
+  "auth/password/sign-in": { POST: ["PUBLIC"] },
   awards: { GET: ["ADMIN"] },
   ballots: {
     GET: ["ADMIN"],

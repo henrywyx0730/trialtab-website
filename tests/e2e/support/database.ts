@@ -543,6 +543,11 @@ export async function cleanupBrowserTestDatabase(input: {
   await deleteExact("Team", owned.teams, () =>
     database.team.deleteMany({ where: { id: { in: owned.teams } } })
   );
+  // Optional password credentials of fixture-owned users (created only by password scenarios).
+  // SQLite always carries the table; a PostgreSQL target may still be before 0005 without it.
+  if (configuration.backend === "sqlite") {
+    await database.userPassword.deleteMany({ where: { userId: { in: [...owned.users] } } });
+  }
   await deleteExact("User", owned.users, () =>
     database.user.deleteMany({ where: { id: { in: owned.users } } })
   );

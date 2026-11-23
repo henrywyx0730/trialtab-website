@@ -17,6 +17,7 @@ import {
 export const POSTGRESQL_APPLICATION_TABLES = [
   "Tournament",
   "User",
+  "UserPassword",
   "Session",
   "UserEmail",
   "AuthenticationChallenge",

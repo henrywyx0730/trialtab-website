@@ -46,6 +46,13 @@ export const AUTHENTICATION_RATE_LIMIT_POLICIES = {
   ACTIVATION_CLAIM_USER: { limit: 10, windowMs: TEN_MINUTES_MS },
   ACTIVATION_ACCEPT_NETWORK: { limit: 30, windowMs: TEN_MINUTES_MS },
   ACTIVATION_ACCEPT_CREDENTIAL: { limit: 10, windowMs: TEN_MINUTES_MS },
+  // Password guessing is bounded per network, per email and per account; the email-code path
+  // has its own limits, so a locked-out password never blocks email-code sign-in.
+  PASSWORD_SIGN_IN_NETWORK: { limit: 30, windowMs: TEN_MINUTES_MS },
+  PASSWORD_SIGN_IN_EMAIL: { limit: 8, windowMs: TEN_MINUTES_MS },
+  PASSWORD_SIGN_IN_USER: { limit: 10, windowMs: TEN_MINUTES_MS },
+  PASSWORD_CHANGE_NETWORK: { limit: 20, windowMs: TEN_MINUTES_MS },
+  PASSWORD_CHANGE_USER: { limit: 8, windowMs: TEN_MINUTES_MS },
 } as const satisfies Record<AuthenticationRateLimitScope, RateLimitPolicy>;
 
 const ATOMIC_RATE_LIMIT_SCRIPT = `

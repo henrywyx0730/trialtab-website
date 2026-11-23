@@ -49,6 +49,9 @@ test("email OTP sign-in replaces the login route and logout restores signed-out 
   await page.getByLabel("Sign-in code").fill(otp);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
 
+  // An account without a password is offered one once; declining continues as before.
+  await expect(page.getByRole("heading", { name: "Sign in faster next time" })).toBeVisible();
+  await page.getByRole("button", { name: "Not now" }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.getByRole("heading", { name: "Your tournaments" })).toBeVisible();
   await expect(page.getByText("Your TrialTab session is active")).toHaveCount(0);
@@ -210,4 +213,92 @@ test("an expired Session remains on the signed-out login flow without looping", 
   } finally {
     await context.close();
   }
+});
+
+test("password enrollment, password sign-in, and forgot-password reset keep email codes working", async ({
+  page,
+}, testInfo) => {
+  // A password change signs out every session of the account, so this uses the Judge whose seeded
+  // session no later spec reuses (only admin-pairing-judge-assignments, which runs earlier).
+  const email = "judge-revocable@example.test";
+  const first = "judges keep the record straight";
+  const second = "a fresh phrase after reset";
+  async function emailCodeSignIn() {
+    const messageCount = e2eEmailMessageCount();
+    await page.getByRole("button", { name: "Send sign-in code" }).click();
+    const otp = await waitForAuthenticationOtp({ recipientEmail: email, purpose: "SIGN_IN", after: messageCount });
+    await page.getByLabel("Sign-in code").fill(otp);
+    await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  }
+  async function signOut() {
+    await page.getByRole("button", { name: "Sign out" }).click();
+    await expect(page.getByRole("link", { name: "Sign in with email" })).toBeVisible();
+  }
+
+  // 1. Email code, then set a password from the one-time offer.
+  await page.goto("/login");
+  await page.getByLabel("Email address").fill(email);
+  await emailCodeSignIn();
+  await expect(page.getByRole("heading", { name: "Sign in faster next time" })).toBeVisible();
+  await page.getByLabel("New password", { exact: true }).fill("short");
+  await page.getByLabel("Confirm new password", { exact: true }).fill("short");
+  await page.getByRole("button", { name: "Save password and continue" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "Use at least 8 characters." })).toBeVisible();
+  await page.getByLabel("New password", { exact: true }).fill(first);
+  await page.getByLabel("Confirm new password", { exact: true }).fill(first);
+  await page.getByRole("button", { name: "Save password and continue" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Your tournaments" })).toBeVisible();
+  await signOut();
+
+  // 2. Password sign-in: a wrong password is refused generically, the right one signs in.
+  await page.goto("/login");
+  // Email code stays the default; nothing about the account is remembered in the browser.
+  await expect(page.getByRole("button", { name: "Email code", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Password", exact: true }).click();
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill("not the password at all");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(/don.t match a TrialTab account with a password/u)).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill(first);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Your tournaments" })).toBeVisible();
+  await signOut();
+
+  // 3. Forgot password: a single-use email code, then a new password.
+  await page.goto("/login");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Password", exact: true }).click();
+  await page.getByRole("button", { name: "Forgot password?" }).click();
+  await expect(page.getByText(/send a one-time sign-in code/u)).toBeVisible();
+  await page.getByLabel("Email address").fill(email);
+  await emailCodeSignIn();
+  await expect(page).toHaveURL(/\/account\/password\?reset=1$/);
+  await expect(page.getByRole("heading", { name: "Choose a new password" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  await testInfo.attach("password-reset-mobile", { body: await page.screenshot({ fullPage: true }), contentType: "image/png" });
+  await page.getByLabel("New password", { exact: true }).fill(second);
+  await page.getByLabel("Confirm new password", { exact: true }).fill(second);
+  await page.getByRole("button", { name: "Change password" }).click();
+  await expect(page.getByRole("heading", { name: "Password saved" })).toBeVisible();
+  await page.getByRole("link", { name: "Continue to TrialTab" }).click();
+  await signOut();
+
+  // The old password no longer works; the new one does; email codes still work.
+  await page.goto("/login");
+  await page.getByRole("button", { name: "Password", exact: true }).click();
+  await page.getByLabel("Email address").fill(email);
+  await page.getByLabel("Password", { exact: true }).fill(first);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText(/don.t match a TrialTab account with a password/u)).toBeVisible();
+  await page.getByLabel("Password", { exact: true }).fill(second);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Your tournaments" })).toBeVisible();
+  await signOut();
+  await page.goto("/login");
+  await page.getByLabel("Email address").fill(email);
+  await emailCodeSignIn();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("heading", { name: "Your tournaments" })).toBeVisible();
 });

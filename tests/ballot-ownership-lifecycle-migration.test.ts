@@ -232,7 +232,7 @@ test("fresh ballot foundation enforces assignment ownership, provenance, and lif
     assert.equal(deployCommittedMigrations(repositoryRoot, temporary).status, 0);
     assert.equal(
       readdirSync(migrationsRoot).filter((entry) => /^\d/.test(entry)).length,
-      23
+      24
     );
     seedFreshFoundation(database);
 
