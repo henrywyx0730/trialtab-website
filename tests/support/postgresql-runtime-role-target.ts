@@ -70,10 +70,14 @@ export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002 = Object.free
 // roster assignment and no claimed participant identity. Both relations into
 // TeamMember are ON DELETE RESTRICT, so the database still refuses deleting a
 // referenced participant. Team stays SELECT, INSERT, UPDATE (no DELETE).
+//
+// Since 0005 the runtime role may SELECT, INSERT and UPDATE a UserPassword:
+// passwords are created and replaced, never deleted by the runtime.
 export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
   ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
   Judge: ["SELECT", "INSERT", "DELETE"],
   TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+  UserPassword: ["SELECT", "INSERT", "UPDATE"],
 } satisfies Readonly<Record<string, readonly TablePrivilege[]>>);
 
 export const POSTGRESQL_RUNTIME_ROLE_PRIVILEGE_QUERY = `

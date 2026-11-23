@@ -216,6 +216,7 @@ test("runtime-role table privileges match current application operations", () =>
     ...POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002,
     Judge: ["SELECT", "INSERT", "DELETE"],
     TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
+    UserPassword: ["SELECT", "INSERT", "UPDATE"],
   });
   // Only the two operations Team Roster needs were added; Team itself still
   // cannot be deleted by the runtime role.
@@ -248,6 +249,8 @@ test("runtime-role table privileges match current application operations", () =>
     UserAccount: ["SELECT"],
     UserEmail: ["SELECT", "INSERT"],
   });
+  // 0005 adds UserPassword; a password is created and replaced, never deleted.
+  assert.equal(Object.hasOwn(POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002, "UserPassword"), false);
 });
 
 function validPrivilegeSnapshot(): PostgresqlRuntimeRolePrivilegeSnapshot {

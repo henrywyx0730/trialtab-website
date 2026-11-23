@@ -3,7 +3,9 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import PasswordSetupForm from "@/components/password-setup-form";
 import TrialTabBrand from "@/components/trialtab-brand";
+import { loadPasswordStatus } from "@/lib/identity/password-entry-client";
 import {
   acceptJudgeInvitation,
   canonicalizeActivationIdForEntry,
@@ -90,6 +92,8 @@ export default function ActivatePage() {
   const [unavailable, setUnavailable] = useState<UnavailableState>("INVALID");
   const [accountConflict, setAccountConflict] = useState(false);
   const [portalHref, setPortalHref] = useState("");
+  // After activation, an account without a password may set one (optional, skippable).
+  const [passwordOffer, setPasswordOffer] = useState<"NONE" | "OFFERED" | "SAVED">("NONE");
   const [accountEmail, setAccountEmail] = useState("");
   const [establishmentSelector, setEstablishmentSelector] = useState("");
   const [establishmentOtp, setEstablishmentOtp] = useState("");
@@ -202,12 +206,18 @@ export default function ActivatePage() {
     setMessage("Invitation cleared. No account or tournament access was changed.");
   }
 
-  function openJudgePortal(tournamentId: string) {
+  async function openJudgePortal(tournamentId: string) {
     const href = judgePortalHref(tournamentId);
     clearSensitiveFlow();
     setPortalHref(href);
     setFlowStep("SUCCESS");
     setMessage("");
+    // The invitation is already active; this only decides whether to offer a password first.
+    const status = await loadPasswordStatus();
+    if (status.kind === "READY" && !status.hasPassword && status.recentAuthentication) {
+      setPasswordOffer("OFFERED");
+      return;
+    }
     router.replace(href);
   }
 
@@ -229,7 +239,7 @@ export default function ActivatePage() {
       const result = await acceptJudgeInvitation(activationId);
       if (result.kind === "ACTIVATED") {
         setAccountConflict(false);
-        openJudgePortal(result.tournamentId);
+        await openJudgePortal(result.tournamentId);
       } else if (result.kind === "ACCOUNT_CONFLICT") {
         setAccountConflict(true);
       } else if (result.kind === "SIGN_IN_REQUIRED") {
@@ -791,12 +801,35 @@ export default function ActivatePage() {
             ) : null}
 
             {flowStep === "SUCCESS" ? (
-              <div role="status">
+              <div role={passwordOffer === "OFFERED" ? undefined : "status"}>
                 <h1 className="text-2xl font-semibold">Your invitation is active</h1>
-                {portalHref ? (
+                {portalHref && passwordOffer === "OFFERED" ? (
                   <>
                     <p className="mt-4 text-sm leading-6 text-neutral-700">
-                      Opening the Judge Portal...
+                      You&rsquo;re signed in. Optionally set a password so you can sign in
+                      without an email code next time. Email codes keep working either way.
+                    </p>
+                    <PasswordSetupForm
+                      requireCurrentPassword={false}
+                      submitLabel="Save password"
+                      onSaved={() => setPasswordOffer("SAVED")}
+                      onReauthenticationRequired={() => router.replace(portalHref)}
+                      secondaryAction={
+                        <Link
+                          href={portalHref}
+                          className="inline-flex min-h-11 items-center text-sm font-semibold underline underline-offset-4"
+                        >
+                          Skip for now and open the Judge Portal
+                        </Link>
+                      }
+                    />
+                  </>
+                ) : portalHref ? (
+                  <>
+                    <p className="mt-4 text-sm leading-6 text-neutral-700">
+                      {passwordOffer === "SAVED"
+                        ? "Password saved. You can sign in with your email and password next time."
+                        : "Opening the Judge Portal..."}
                     </p>
                     <Link href={portalHref} className={`mt-6 block text-center ${primaryButtonClass}`}>
                       Open Judge Portal

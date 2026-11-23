@@ -172,6 +172,21 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 38,
         },
       },
+      {
+        // Adds the optional UserPassword credential table (one Argon2id PHC hash
+        // per User); additive, no existing table or row changes.
+        name: "0005_add_user_passwords",
+        checksum:
+          "eab6bad61128d66faae7b24b521a66015a59132209f5b05529b7c6d58aa731d9",
+        introducedTables: ["UserPassword"],
+        catalogAfter: {
+          tables: 25,
+          application_index_count: 55,
+          foreign_key_count: 32,
+          enum_count: 17,
+          check_count: 39,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 

@@ -58,6 +58,7 @@ const CHECKSUM_0001 = "75c25d40a7e62a640a894cb3af78caa00c6c55333d9289c5afe28cf90
 const CHECKSUM_0002 = "144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e";
 const CHECKSUM_0003 = "8c88df226ba468f5b9128e431436b2e0c3798ffaaeac2a4b336639864a01cde1";
 const CHECKSUM_0004 = "1a808604370912fd360ed5cd88919a2b715bb851cb2d90b9ed68aa7a1265e79b";
+const CHECKSUM_0005 = "eab6bad61128d66faae7b24b521a66015a59132209f5b05529b7c6d58aa731d9";
 const TABLES_0001 = [
   "Tournament", "User", "Session", "UserEmail", "AuthenticationChallenge",
   "AdminBootstrapGrant", "TournamentMembership", "TournamentIdentity",
@@ -83,7 +84,7 @@ function expectRegistryError(code: PostgresqlMigrationRegistryErrorCode, action:
 // The reviewed history is exactly 0001, 0002, and the alter-only 0003 and 0004
 // ---------------------------------------------------------------------------
 
-test("the registry is exactly the reviewed 0001 through 0004 history", () => {
+test("the registry is exactly the reviewed 0001 through 0005 history", () => {
   assert.deepEqual(
     APPROVED_POSTGRESQL_MIGRATIONS.map((migration) => ({ ...migration, introducedTables: [...migration.introducedTables], catalogAfter: { ...migration.catalogAfter } })),
     [
@@ -114,9 +115,17 @@ test("the registry is exactly the reviewed 0001 through 0004 history", () => {
         introducedTables: [],
         catalogAfter: { tables: 24, application_index_count: 54, foreign_key_count: 31, enum_count: 17, check_count: 38 },
       },
+      {
+        // Adds the UserPassword table: one table, its primary key, one foreign key
+        // to User, and one CHECK.
+        name: "0005_add_user_passwords",
+        checksum: CHECKSUM_0005,
+        introducedTables: ["UserPassword"],
+        catalogAfter: { tables: 25, application_index_count: 55, foreign_key_count: 32, enum_count: 17, check_count: 39 },
+      },
     ]
   );
-  assert.equal(LATEST_APPROVED_POSTGRESQL_MIGRATION.name, "0004_allow_draft_score_without_value");
+  assert.equal(LATEST_APPROVED_POSTGRESQL_MIGRATION.name, "0005_add_user_passwords");
   assert.ok(Object.isFrozen(APPROVED_POSTGRESQL_MIGRATIONS));
   for (const migration of APPROVED_POSTGRESQL_MIGRATIONS) {
     assert.ok(Object.isFrozen(migration));
@@ -139,6 +148,7 @@ test("registry checksums are the committed migration.sql digests and the reposit
     ["0002_add_tournament_role_grants", CHECKSUM_0002],
     ["0003_add_judge_identity_retirement", CHECKSUM_0003],
     ["0004_allow_draft_score_without_value", CHECKSUM_0004],
+    ["0005_add_user_passwords", CHECKSUM_0005],
   ]);
 });
 
@@ -266,6 +276,8 @@ test("the local directory check refuses an unapproved 0004 and every other drift
     ["empty 0004 directory", (m) => { mkdirSync(join(m, "0004_pending")); }, "UNAPPROVED_MIGRATION", "0004_pending"],
     ["missing 0003", (m) => { rmSync(join(m, "0003_add_judge_identity_retirement"), { recursive: true }); }, "MISSING_MIGRATION", "0003_add_judge_identity_retirement"],
     ["edited 0003", (m) => { writeFileSync(join(m, "0003_add_judge_identity_retirement", "migration.sql"), `${sql("0003_add_judge_identity_retirement")}\n-- edit\n`); }, "CHECKSUM_MISMATCH", "0003_add_judge_identity_retirement"],
+    ["missing 0005", (m) => { rmSync(join(m, "0005_add_user_passwords"), { recursive: true }); }, "MISSING_MIGRATION", "0005_add_user_passwords"],
+    ["edited 0005", (m) => { writeFileSync(join(m, "0005_add_user_passwords", "migration.sql"), `${sql("0005_add_user_passwords")}\n-- edit\n`); }, "CHECKSUM_MISMATCH", "0005_add_user_passwords"],
     ["missing 0002", (m) => { rmSync(join(m, "0002_add_tournament_role_grants"), { recursive: true }); }, "MISSING_MIGRATION", "0002_add_tournament_role_grants"],
     ["edited 0002", (m) => { writeFileSync(join(m, "0002_add_tournament_role_grants", "migration.sql"), `${sql("0002_add_tournament_role_grants")}\n-- edit\n`); }, "CHECKSUM_MISMATCH", "0002_add_tournament_role_grants"],
     ["edited 0001", (m) => { writeFileSync(join(m, "0001_complete_foundation", "migration.sql"), " "); }, "CHECKSUM_MISMATCH", "0001_complete_foundation"],
@@ -323,9 +335,11 @@ const ROW_0001 = applied("0001_complete_foundation", CHECKSUM_0001);
 const ROW_0002 = applied("0002_add_tournament_role_grants", CHECKSUM_0002);
 const ROW_0003 = applied("0003_add_judge_identity_retirement", CHECKSUM_0003);
 const ROW_0004 = applied("0004_allow_draft_score_without_value", CHECKSUM_0004);
+const ROW_0005 = applied("0005_add_user_passwords", CHECKSUM_0005);
 
 test("applied history must be exactly the approved prefix, in order", () => {
-  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004, ROW_0005]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004], { through: "0004_allow_draft_score_without_value" }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003], { through: "0003_add_judge_identity_retirement" }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002], { through: "0002_add_tournament_role_grants" }));
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001], { through: "0001_complete_foundation" }));
@@ -336,19 +350,24 @@ test("applied history must be exactly the approved prefix, in order", () => {
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002], { exact: false }));
   // Official and Persistent Beta are at 0003 until 0004 is deployed.
   assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003], { exact: false }));
+  // Official and Persistent Beta are at 0004 until 0005 is deployed.
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004], { exact: false }));
   // Idempotent.
-  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004]));
+  assert.doesNotThrow(() => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004, ROW_0005]));
+
+  expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004]), "0005_add_user_passwords");
 
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003]), "0004_allow_draft_score_without_value");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002]), "0003_add_judge_identity_retirement");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001]), "0002_add_tournament_role_grants");
   expectRegistryError("MISSING_MIGRATION", () => assertAppliedPostgresqlMigrations([]), "0001_complete_foundation");
-  expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004, applied("0005_add_official_roster_witnesses", "a".repeat(64))]), "0005_add_official_roster_witnesses");
+  expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, ROW_0004, ROW_0005, applied("0006_add_official_roster_witnesses", "a".repeat(64))]), "0006_add_official_roster_witnesses");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003, applied("0004_x", "a".repeat(64))], { exact: false }), "0004_x");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, applied("0003_other", CHECKSUM_0003)]), "0003_other");
   expectRegistryError("CHECKSUM_MISMATCH", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, { ...ROW_0003, checksum: "c".repeat(64) }]), "0003_add_judge_identity_retirement");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, applied("0002_other", CHECKSUM_0002)]), "0002_other");
   expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002], { through: "0001_complete_foundation" }), "0002_add_tournament_role_grants");
+  expectRegistryError("UNAPPROVED_MIGRATION", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0003], { through: "0002_add_tournament_role_grants" }), "0003_add_judge_identity_retirement");
   expectRegistryError("MIGRATION_ORDER_MISMATCH", () => assertAppliedPostgresqlMigrations([ROW_0002, ROW_0001]), "0002_add_tournament_role_grants");
   expectRegistryError("MIGRATION_ORDER_MISMATCH", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0001]), "0001_complete_foundation");
   expectRegistryError("MIGRATION_ORDER_MISMATCH", () => assertAppliedPostgresqlMigrations([ROW_0001, ROW_0002, ROW_0002]));

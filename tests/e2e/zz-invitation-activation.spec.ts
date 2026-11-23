@@ -194,6 +194,11 @@ test("a Judge accepts an invitation with one click and lands in the Judge Portal
 
     await expectBackToHome(page);
     await page.getByRole("button", { name: "Accept and open Judge Portal" }).click();
+    // The new account may set a password first; skipping opens the Judge Portal as before.
+    await expect(page.getByRole("heading", { name: "Your invitation is active" })).toBeVisible();
+    await expect(page.getByLabel("New password", { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(/\/activate$/u);
+    await page.getByRole("link", { name: "Skip for now and open the Judge Portal" }).click();
     await expect(page).toHaveURL(
       new RegExp(`/judge\\?tournamentId=${encodeURIComponent(state.tournament.id)}$`, "u")
     );

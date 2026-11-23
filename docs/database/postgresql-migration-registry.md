@@ -1,6 +1,6 @@
 # PostgreSQL Migration Registry (G1)
 
-`scripts/postgresql/migration-registry.ts` is the single reviewed, ordered, checksum-pinned list of the PostgreSQL migrations TrialTab tooling may accept. It currently approves exactly:
+`scripts/postgresql/migration-registry.ts` is the single reviewed, ordered, checksum-pinned list of the PostgreSQL migrations TrialTab tooling may accept. It currently approves exactly (0003 approved locally on 2026-11-14; not applied to any remote database):
 
 | # | Migration | sha256 of `migration.sql` | Tables introduced | Catalog after (tables / indexes / FKs / enums / CHECKs) |
 | --- | --- | --- | --- | --- |
@@ -8,12 +8,15 @@
 | 2 | `0002_add_tournament_role_grants` | `144bad87e410ebf4533ab512d1d4097404f49d0e75678976a595e607ed97076e` | `TournamentRoleGrant` | 24 / 54 / 31 / 17 / 38 |
 | 3 | `0003_add_judge_identity_retirement` | `8c88df226ba468f5b9128e431436b2e0c3798ffaaeac2a4b336639864a01cde1` | none (alters `TournamentIdentity`) | 24 / 54 / 31 / 17 / 38 |
 | 4 | `0004_allow_draft_score_without_value` | `1a808604370912fd360ed5cd88919a2b715bb851cb2d90b9ed68aa7a1265e79b` | none (alters `Score`) | 24 / 54 / 31 / 17 / 38 |
+| 5 | `0005_add_user_passwords` | `eab6bad61128d66faae7b24b521a66015a59132209f5b05529b7c6d58aa731d9` | `UserPassword` | 25 / 55 / 32 / 17 / 39 |
 
 `0003` adds the nullable `TournamentIdentity.retiredAt` and `retiredJudgeName` columns and replaces `TournamentIdentity_type_target_check` so that an unclaimed JUDGE identity may lose its Judge target only while retired. It supports ADMIN Judge deletion with audit retention (see `docs/deployment/judge-deletion-0003-release.md`). The catalog totals are unchanged because the CHECK is replaced, not added. Only `0001` must introduce tables; later migrations may alter existing ones.
 
 `0004` drops `NOT NULL` on `Score.value` so a Judge draft can keep a Comment before its score is entered (value `NULL`, never zero). It is metadata-only: no row is rewritten and no table, index, foreign key, enum or CHECK changes, so the catalog totals and runtime grants are unchanged. Submission and every ADMIN path still require all scores (enforced by the Ballot lifecycle). Apply it only through `npm run db:migrate:postgresql`, before deploying the code that writes `NULL` values.
 
 **Single-purpose tools after 0003 (explicit decision):** the Persistent Beta 0002 runner, the runtime ACL recovery, the 0001 → 0002 acceptance harness and the read-only Persistent Beta audit all stay pinned to 0002. `PB_INTEGRITY_DIGESTS` was deliberately **not** re-pinned, so the 0002 runner refuses any checkout that contains `0003` (`LOCAL_MIGRATION_MISMATCH reason=migration-directories`, before any network call). These tools use the frozen `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002` map. The live runtime contract `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES` adds `DELETE` on `Judge` (0003) and `UPDATE, DELETE` on `TeamMember` (Team Roster management, a grant with no migration; see `docs/deployment/team-roster-privileges/README.md`). Apply `0003` only through `npm run db:migrate:postgresql`.
+
+`0005` adds the optional `UserPassword` table (one Argon2id PHC hash per User, a CHECK that refuses anything that is not an Argon2id PHC string, and a `RESTRICT` foreign key to `User`). It is additive: no existing row or table changes, and accounts without a password keep signing in with email codes. The live runtime contract gains `SELECT, INSERT, UPDATE` on `UserPassword` (never `DELETE`); that grant must be applied together with the migration. Apply it only through `npm run db:migrate:postgresql`, before deploying the code that reads the table.
 
 ## Fail-closed guarantees
 
@@ -77,3 +80,37 @@ These were inspected by file name and pattern only; none were modified.
   - any operator runbook that applies or audits migrations must expect the new checksum;
   - the Persistent Beta runner's re-pinned integrity digests must be the reviewed ones;
   - a new pre-0003 Neon checkpoint is needed, created only with authorization; `br-misty-feather-b89fp502` stays preserved.
+
+## 0003_add_user_passwords (approved locally, not deployed)
+
+Additive only: one new table, `UserPassword` (`userId` primary key and FK to `User` with
+`ON DELETE RESTRICT`, an Argon2id PHC `passwordHash` guarded by
+`UserPassword_passwordHash_format_check`, timestamps). No existing table, row, enum, or index
+changes. The matching SQLite migration is `prisma/migrations/20261114000000_add_user_passwords`.
+
+Local verification on a disposable PostgreSQL 17.11 cluster (scratch data directory, loopback only):
+
+- 0001 -> 0002 -> 0003 applied in order; the catalog after 0001 and 0002 reproduced the registry
+  values exactly, and after 0003 measured 25 tables / 55 indexes / 32 FKs / 17 enums / 39 CHECKs.
+- `prisma migrate diff` from the migrated database to `prisma/postgresql/schema.prisma`: empty.
+- Rollback-only probes: a second row per user, a plaintext hash, an orphan row, and deleting a
+  `User` that has a password are each rejected; nothing remained after `ROLLBACK`.
+
+Procedure steps as applied:
+
+1. Registry entry added with its checksum, introduced table and verified cumulative counts.
+2. `UserPassword: SELECT, INSERT, UPDATE` added to `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES`
+   and to `POSTGRESQL_APPLICATION_TABLES` (no DELETE: the runtime never removes passwords).
+3. `PB_INTEGRITY_DIGESTS` was **not** re-pinned. The Persistent Beta runner remains a 0002-only
+   tool: it refuses this checkout (`LOCAL_MIGRATION_MISMATCH migration-directories`) and can only
+   run from a reviewed pre-0003 checkout whose files still match the existing pins.
+4. No single-purpose tool moves beyond 0002. The Persistent Beta runner and the runtime ACL
+   recovery now read `POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES_THROUGH_0002`, the frozen 0002
+   matrix, so the new table cannot widen what they accept.
+5. The read-only audit `CASE` block is unchanged; it audits the 0002 transition and its test
+   pins it to the approved entries through 0002.
+
+Before Official production uses passwords, a separately authorized step must apply 0003 through
+the guarded `npm run db:migrate:postgresql` and then grant the Official runtime role exactly
+`SELECT, INSERT, UPDATE` on `"public"."UserPassword"` (new tables are not covered by existing
+grants), verified by the runtime-role privilege contract.

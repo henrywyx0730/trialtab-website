@@ -142,6 +142,18 @@ model User {
   sessions Session[]
   resultingAdminBootstrapGrants AdminBootstrapGrant[]
   ballotRevisions BallotRevision[]
+  password UserPassword?
+}
+
+// Optional password credential for an existing User (Argon2id PHC string only; never plaintext).
+// Holds no authority: tournament access still comes only from memberships and role grants.
+model UserPassword {
+  userId       String   @id
+  passwordHash String
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
 }
 
 model Session {
