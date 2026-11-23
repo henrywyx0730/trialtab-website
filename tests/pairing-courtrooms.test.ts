@@ -223,7 +223,11 @@ test("a duplicate saved before this rule never blocks unrelated edits", () =>
     await database.pairing.update({ where: { id: "p-r1-b" }, data: { room: "Room 101" } });
     // Re-saving the same courtroom (as Courtroom Schedule does) and changing other fields work.
     assert.equal((await patch({ id: "p-r1-b", room: "Room 101", presidingJudgeName: "Display" })).status, 200);
-    assert.equal((await patch({ id: "p-r1-b", courtroomAllLossPenalty: true })).status, 200);
+    // Same body the Paper Ballot Entry "Courtroom All Loss" checkbox sends.
+    assert.equal((await patch({ id: "p-r1-b", allLossPenalty: true })).status, 200);
+    const flagged = await database.pairing.findUniqueOrThrow({ where: { id: "p-r1-b" } });
+    assert.equal(flagged.prosecutionAllLossPenalty, true);
+    assert.equal(flagged.defenseAllLossPenalty, true);
     assert.equal(await room("p-r1-b"), "Room 101");
     // Fixing the duplicate is allowed.
     assert.equal((await patch({ id: "p-r1-b", room: "Room 104" })).status, 200);
