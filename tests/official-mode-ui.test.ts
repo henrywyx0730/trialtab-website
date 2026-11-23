@@ -69,17 +69,18 @@ test("Official workflow pages use the shared Modern header and keep the current 
   assert.doesNotMatch(officialSetup, /createTournament\(|fetch\(/u);
   assert.match(officialSetup, /router\.replace\(/u);
 
-  for (const path of ["app/teams/page.tsx", "app/pairings/page.tsx", "app/ballots/page.tsx"]) {
-    assert.match(readFileSync(path, "utf8"), /TournamentOperationsShell/u);
-  }
   for (const path of [
+    "app/teams/page.tsx",
+    "app/pairings/page.tsx",
+    "app/ballots/page.tsx",
+    "app/standings/page.tsx",
     "app/courtrooms/page.tsx",
     "app/ballot-review/page.tsx",
-    "app/standings/page.tsx",
     "app/awards/page.tsx",
     "app/championship/page.tsx",
+    "app/rosters/page.tsx",
   ]) {
-    assert.match(readFileSync(path, "utf8"), /OfficialOperationsHeader/u);
+    assert.match(readFileSync(path, "utf8"), /TournamentOperationsShell/u, path);
   }
 });
 

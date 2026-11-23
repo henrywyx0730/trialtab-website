@@ -69,7 +69,8 @@ test("the legacy Classic setup URL opens the Modern dashboard with the same tour
   assert.doesNotMatch(setup, /ClassicTabulatorBrand|Official workflow/u);
   // The Modern dashboard no longer links to the retired page in Official.
   const admin = read("app/admin/page.tsx");
-  assert.match(admin, /PUBLIC_TRIALTAB_APPLICATION_MODE\.mode === "beta" \? \(\s*<Link\s+href="\/setup"/u);
+  assert.match(admin, /PUBLIC_TRIALTAB_APPLICATION_MODE\.mode === "beta" \? \(\s*<section aria-label="Beta tools">[\s\S]*?<Link\s+href="\/setup"/u);
+  assert.equal(admin.match(/href="\/setup"/gu)?.length, 1);
 });
 
 test("no interface switch is rendered and no presentation cookie is read; old cookies are removed", () => {
@@ -145,16 +146,21 @@ test("Modern workflow pages return to the dashboard", () => {
     assert.doesNotMatch(source, /OPERATIONS_HOME_LINK/u, path);
   }
   for (const path of [
+    "app/standings/page.tsx",
     "app/courtrooms/page.tsx",
     "app/ballot-review/page.tsx",
-    "app/standings/page.tsx",
     "app/awards/page.tsx",
     "app/championship/page.tsx",
     "app/rosters/page.tsx",
+    "app/setup/page.tsx",
   ]) {
     const source = read(path);
-    assert.match(source, /return \(\s*<>\s*<OfficialOperationsHeader \/>\s*<main /u, path);
-    assert.match(source, /const \{ backHref \} = useOperationsNavigation\(\);/u, path);
+    assert.match(source, /const \{ homeLink, navigation \} = useOperationsNavigation\(\);/u, path);
+    assert.doesNotMatch(source, /OPERATIONS_HOME_LINK/u, path);
+    // These pages share the Modern shell and its "← Admin dashboard" link.
+    assert.match(source, /<TournamentOperationsShell navigation=\{navigation\}>/u, path);
+    assert.match(source, /← \{homeLink\.backLabel\}/u, path);
+    assert.doesNotMatch(source, /OfficialOperationsHeader/u, path);
   }
   const context = read("components/trialtab-interface-context.tsx");
   assert.match(context, /const homeLink = interfaceHomeLink\("modern"\);/u);

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import OfficialOperationsHeader from "@/components/official-operations-header";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { championshipErrorMessage } from "@/lib/ballots/championship-errors";
 import {
@@ -231,11 +231,9 @@ function formFromBallot(ballot: Ballot | undefined, format?: string): BallotForm
 }
 
 export default function ChampionshipPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [teams, setTeams] = useState<Team[]>([]);
   const [pairing, setPairing] = useState<Pairing | null>(null);
   const [prosecutionId, setProsecutionId] = useState("");
@@ -296,8 +294,6 @@ export default function ChampionshipPage() {
       setTournaments(adminTournaments);
       const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
       const requestedTournament = adminTournaments.find(
         (tournament: Tournament) => tournament.id === requestedId
       );
@@ -311,8 +307,6 @@ export default function ChampionshipPage() {
         adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(activeTournament.id);
-        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
         setSelectedTournamentId(activeTournament.id);
         window.localStorage.setItem("activeTournamentId", activeTournament.id);
         window.localStorage.setItem("activeTournamentName", activeTournament.name);
@@ -531,65 +525,60 @@ export default function ChampionshipPage() {
   }
 
   return (
-    <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-7xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="space-y-8 py-8 sm:py-10">
+        <section>
+          <Link
+            href={homeLink.href}
+            className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+          >
+            ← {homeLink.backLabel}
           </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
+          <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
             Championship Round
           </h1>
-          <p className="mt-2 text-black">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
             Enter championship ballots separately from preliminary standings,
             CS, PD, and individual awards.
           </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
-        </div>
+        </section>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <label className="block text-sm font-medium text-black">
-            Tournament
+        <section className="border-y border-neutral-300 py-5 text-sm">
+          <label className="block">
+            <span className="block text-neutral-600">Tournament</span>
+            <select
+              className="mt-1 w-full max-w-md rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+              value={selectedTournamentId}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedTournamentId(id);
+                const selected = tournaments.find((item) => item.id === id);
+                if (selected) {
+                  window.localStorage.setItem("activeTournamentId", selected.id);
+                  window.localStorage.setItem("activeTournamentName", selected.name);
+                }
+              }}
+            >
+              <option value="">Please Select</option>
+              {tournaments.map((tournament) => (
+                <option key={tournament.id} value={tournament.id}>
+                  {tournament.name} · {tournament.format} · {tournament.rounds} rounds
+                </option>
+              ))}
+            </select>
           </label>
-          <select
-            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-            value={selectedTournamentId}
-            onChange={(e) => {
-              const id = e.target.value;
-              setSelectedTournamentId(id);
-              const selected = tournaments.find((item) => item.id === id);
-              if (selected) {
-                window.localStorage.setItem("activeTournamentId", selected.id);
-                window.localStorage.setItem("activeTournamentName", selected.name);
-              }
-            }}
-          >
-            <option value="">Please Select</option>
-            {tournaments.map((tournament) => (
-              <option key={tournament.id} value={tournament.id}>
-                {tournament.name} · {tournament.format} · {tournament.rounds} rounds
-              </option>
-            ))}
-          </select>
         </section>
 
         <form
           onSubmit={savePairing}
-          className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3"
+          className="grid gap-5 md:grid-cols-3"
         >
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm font-semibold text-black">
               Prosecution Finalist
             </label>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               value={prosecutionId}
               onChange={(e) => setProsecutionId(e.target.value)}
             >
@@ -603,11 +592,11 @@ export default function ChampionshipPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm font-semibold text-black">
               Defense Finalist
             </label>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               value={defenseId}
               onChange={(e) => setDefenseId(e.target.value)}
             >
@@ -621,11 +610,11 @@ export default function ChampionshipPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm font-semibold text-black">
               Championship Ballots / Judges
             </label>
             <input
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               {...COUNT_INPUT_ATTRIBUTES}
               aria-label="Championship Ballots / Judges"
               value={ballotCount}
@@ -637,56 +626,60 @@ export default function ChampionshipPage() {
           </div>
 
           <div className="md:col-span-3">
-            <button className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100">
+            <button className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]">
               Save Championship Pairing
             </button>
-            {message && <p className="mt-3 text-sm text-black">{message}</p>}
+            {message && (
+              <p role="status" className="mt-3 text-sm text-neutral-700">
+                {message}
+              </p>
+            )}
           </div>
         </form>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <h2 className="text-xl font-semibold text-black">
+        <section className="border-t border-neutral-300 pt-6">
+          <h2 className="text-2xl font-semibold text-black">
             Championship Result
           </h2>
           <div className="mt-4 grid gap-4 md:grid-cols-3 lg:grid-cols-6">
             <div>
-              <p className="text-sm text-black">π Ballots Won</p>
+              <p className="text-sm text-neutral-600">π Ballots Won</p>
               <p className="text-2xl font-semibold text-black">
                 {result.prosecutionBallots}
               </p>
             </div>
             <div>
-              <p className="text-sm text-black">Δ Ballots Won</p>
+              <p className="text-sm text-neutral-600">Δ Ballots Won</p>
               <p className="text-2xl font-semibold text-black">
                 {result.defenseBallots}
               </p>
             </div>
             <div>
-              <p className="text-sm text-black">Tied Ballots</p>
+              <p className="text-sm text-neutral-600">Tied Ballots</p>
               <p className="text-2xl font-semibold text-black">
                 {result.tiedBallots}
               </p>
             </div>
             <div>
-              <p className="text-sm text-black">π Total Points</p>
+              <p className="text-sm text-neutral-600">π Total Points</p>
               <p className="text-2xl font-semibold text-black">
                 {result.prosecutionPoints}
               </p>
             </div>
             <div>
-              <p className="text-sm text-black">Δ Total Points</p>
+              <p className="text-sm text-neutral-600">Δ Total Points</p>
               <p className="text-2xl font-semibold text-black">
                 {result.defensePoints}
               </p>
             </div>
             <div>
-              <p className="text-sm text-black">Champion</p>
+              <p className="text-sm text-neutral-600">Champion</p>
               <p className="font-semibold text-black">{result.champion}</p>
             </div>
           </div>
         </section>
 
-        <section className="space-y-4">
+        <section className="space-y-10">
           {ballotForms.map((form, index) => {
             const prosecutionTotal = form.scores
               .filter((score) => score.side === "P")
@@ -698,14 +691,14 @@ export default function ChampionshipPage() {
             return (
               <div
                 key={`${form.ballotId || "new"}-${index}`}
-                className="rounded-2xl border border-neutral-300 bg-white p-6"
+                className="border-t border-neutral-300 pt-6"
               >
                 <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                   <div>
-                    <h2 className="text-xl font-semibold text-black">
+                    <h2 className="text-2xl font-semibold text-black">
                       Championship Ballot {index + 1}
                     </h2>
-                    <p className="mt-1 text-sm text-black">
+                    <p className="mt-1 text-sm text-neutral-600">
                       {form.ballotId ? "Saved ballot" : "Unsaved ballot"} · π{" "}
                       {prosecutionTotal} - Δ {defenseTotal}
                     </p>
@@ -716,11 +709,11 @@ export default function ChampionshipPage() {
                       </p>
                     ) : null}
                   </div>
-                  <div className="flex flex-col gap-2 md:flex-row">
+                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       onClick={() => resetDraft(index)}
-                      className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
+                      className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                     >
                       Reset Draft
                     </button>
@@ -728,7 +721,7 @@ export default function ChampionshipPage() {
                       <button
                         type="button"
                         onClick={() => clearUnsavedBallot(index)}
-                        className="rounded-xl border border-black bg-white px-4 py-2 text-sm font-medium text-black hover:bg-neutral-100"
+                        className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                       >
                         Clear Unsaved Ballot
                       </button>
@@ -737,11 +730,11 @@ export default function ChampionshipPage() {
                 </div>
 
                 <div className="mt-5">
-                  <label className="block text-sm font-medium text-black">
+                  <label className="block text-sm font-semibold text-black">
                     Judge Name
                   </label>
                   <input
-                    className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                    className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                     value={form.judgeName}
                     onChange={(e) => updateJudgeName(index, e.target.value)}
                     placeholder="Judge name on paper ballot"
@@ -750,11 +743,11 @@ export default function ChampionshipPage() {
 
                 {form.ballotId && (
                   <div className="mt-5">
-                    <label className="block text-sm font-medium text-black">
+                    <label className="block text-sm font-semibold text-black">
                       Correction reason
                     </label>
                     <textarea
-                      className="mt-2 min-h-24 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                      className="mt-2 min-h-24 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                       value={form.correctionReason}
                       onChange={(event) =>
                         updateCorrectionReason(index, event.target.value)
@@ -768,24 +761,24 @@ export default function ChampionshipPage() {
                   {(["P", "D"] as const).map((side) => (
                     <div
                       key={side}
-                      className="rounded-2xl border border-neutral-300 bg-white p-4"
+                      className="border-t border-neutral-400 pt-4"
                     >
-                      <h3 className="text-center text-lg font-semibold text-black">
+                      <h3 className="text-lg font-semibold text-black">
                         {side === "P" ? "Plaintiff / Prosecution" : "Defense"}
                       </h3>
-                      <div className="mt-4 grid gap-3 md:grid-cols-2">
+                      <div className="mt-3 grid gap-x-4 gap-y-3 sm:grid-cols-2">
                         {form.scores
                           .filter((score) => score.side === side)
                           .map((score) => (
                             <div
                               key={score.key}
-                              className="rounded-xl border border-neutral-300 bg-white p-3"
+                              className="min-w-0"
                             >
-                              <label className="text-sm text-black">
+                              <label className="block text-sm text-neutral-700">
                                 {score.label}
                               </label>
                               <input
-                                className="mt-2 w-full rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                                className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm text-black tabular-nums focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                                 {...SCORE_INPUT_ATTRIBUTES}
                                 data-score-key={score.key}
                                 value={score.value}
@@ -806,7 +799,7 @@ export default function ChampionshipPage() {
                   <button
                     type="button"
                     onClick={() => saveBallot(index)}
-                    className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
+                    className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                   >
                     Save Championship Ballot
                   </button>
@@ -816,7 +809,6 @@ export default function ChampionshipPage() {
           })}
         </section>
       </div>
-    </main>
-    </>
+    </TournamentOperationsShell>
   );
 }

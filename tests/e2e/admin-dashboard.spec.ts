@@ -49,10 +49,21 @@ for (const viewport of [
         page.getByRole("heading", { name: "Tournament workflow" })
       ).toBeVisible();
 
-      for (const name of ["Teams", "Judges", "Pairings", "Ballots", "Standings"]) {
+      for (const name of [
+        "Teams",
+        "Judges",
+        "Pairings",
+        "Ballot review",
+        "Standings",
+        "Individual awards",
+        "Championship",
+      ]) {
         await expect(
           page.getByRole("link", { name: new RegExp(`^${name}`) })
         ).toBeVisible();
+      }
+      for (const name of ["Ballots", "Roster review", "Courtroom schedule"]) {
+        await expect(page.getByRole("link", { name: new RegExp(`^${name}`) })).toHaveCount(0);
       }
       // Official retired its read-only setup page (it redirects to this dashboard), so only Beta
       // links to /setup from here.

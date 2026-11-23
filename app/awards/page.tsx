@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import OfficialOperationsHeader from "@/components/official-operations-header";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 
 type Tournament = {
@@ -80,13 +80,16 @@ function AwardList({
   canExport: boolean;
   onExport: (title: string, rows: AwardStanding[], slug: string) => void;
 }) {
+  const headingId = `${exportSlug}-heading`;
   return (
-    <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <h2 className="text-xl font-semibold text-black">{title}</h2>
+    <section aria-labelledby={headingId}>
+      <div className="flex items-end justify-between gap-4 border-b border-neutral-400 pb-3">
+        <h2 id={headingId} className="text-2xl font-semibold">
+          {title}
+        </h2>
         <button
           type="button"
-          className="rounded-xl border border-black bg-white px-4 py-2 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
+          className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400"
           onClick={() => onExport(title, rows, exportSlug)}
           disabled={!canExport || rows.length === 0}
         >
@@ -94,52 +97,49 @@ function AwardList({
         </button>
       </div>
 
-      <div className="mt-4 space-y-3">
-        {rows.length === 0 && (
-          <div className="rounded-xl border border-neutral-300 bg-white p-4 text-black">
-            No award data yet.
-          </div>
-        )}
-
-        {rows.map((row, index) => (
-          <div
-            key={`${row.category}-${row.studentName}-${row.side}-${row.teamNumber}`}
-            className="grid gap-3 rounded-xl border border-neutral-300 bg-white p-4 md:grid-cols-[5rem_1fr_6rem_6rem]"
-          >
-            <div className="font-semibold text-black">#{index + 1}</div>
-
-            <div>
-              <p className="font-semibold text-black">{row.studentName}</p>
-              <p className="mt-1 text-sm text-black">
-                {row.side === "P" ? "π" : "Δ"} Team {row.teamNumber}
-                {row.teamName ? ` · ${row.teamName}` : ""}
-              </p>
-            </div>
-
-            <div>
-              <p className="text-sm text-black">Points</p>
-              <p className="text-xl font-semibold text-black">{row.points}</p>
-            </div>
-
-            <div>
-              <p className="text-sm text-black">Nominations</p>
-              <p className="text-xl font-semibold text-black">
-                {row.nominations}
-              </p>
-            </div>
-          </div>
-        ))}
-      </div>
+      {rows.length === 0 ? (
+        <p className="border-b border-neutral-300 py-10 text-center text-sm text-neutral-600">
+          No award data yet.
+        </p>
+      ) : (
+        <table className="w-full border-collapse text-left text-sm text-black">
+          <thead>
+            <tr className="border-b border-neutral-300">
+              <th scope="col" className="w-12 py-2.5 pr-3 text-xs font-semibold text-neutral-600">Rank</th>
+              <th scope="col" className="py-2.5 pr-3 text-xs font-semibold text-neutral-600">Student</th>
+              <th scope="col" className="py-2.5 pr-3 text-right text-xs font-semibold text-neutral-600">Points</th>
+              <th scope="col" className="py-2.5 text-right text-xs font-semibold text-neutral-600">Nominations</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row, index) => (
+              <tr
+                key={`${row.category}-${row.studentName}-${row.side}-${row.teamNumber}`}
+                className="border-b border-neutral-200 align-top"
+              >
+                <td className="py-3 pr-3 font-semibold tabular-nums">#{index + 1}</td>
+                <td className="py-3 pr-3">
+                  <p className="font-semibold">{row.studentName}</p>
+                  <p className="mt-0.5 text-neutral-600">
+                    {row.side === "P" ? "π" : "Δ"} Team {row.teamNumber}
+                    {row.teamName ? ` · ${row.teamName}` : ""}
+                  </p>
+                </td>
+                <td className="py-3 pr-3 text-right tabular-nums">{row.points}</td>
+                <td className="py-3 text-right tabular-nums">{row.nominations}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }
 
 export default function AwardsPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [standings, setStandings] = useState<AwardStanding[]>([]);
   const [message, setMessage] = useState("");
 
@@ -172,8 +172,6 @@ export default function AwardsPage() {
       setTournaments(adminTournaments);
       const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
       const requestedTournament = adminTournaments.find(
         (tournament: Tournament) => tournament.id === requestedId
       );
@@ -187,8 +185,6 @@ export default function AwardsPage() {
         adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(activeTournament.id);
-        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
         setSelectedTournamentId(activeTournament.id);
         window.localStorage.setItem("activeTournamentId", activeTournament.id);
         window.localStorage.setItem("activeTournamentName", activeTournament.name);
@@ -339,58 +335,57 @@ export default function AwardsPage() {
   }
 
   return (
-    <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="py-8 sm:py-10">
+        <section>
+          <Link
+            href={homeLink.href}
+            className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+          >
+            ← {homeLink.backLabel}
           </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
+          <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
             Individual Awards
           </h1>
-          <p className="mt-2 text-black">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
             OA / OW standings from paper ballot award sections.
           </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
-        </div>
-
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <label className="block text-sm font-medium text-black">
-            Tournament
-          </label>
-          <select
-            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-            value={selectedTournamentId}
-            onChange={(e) => {
-              const id = e.target.value;
-              setSelectedTournamentId(id);
-              if (!id) setStandings([]);
-              const selected = tournaments.find((item) => item.id === id);
-              if (selected) {
-                window.localStorage.setItem("activeTournamentId", selected.id);
-                window.localStorage.setItem("activeTournamentName", selected.name);
-              }
-            }}
-          >
-            <option value="">Please Select</option>
-            {tournaments.map((tournament) => (
-              <option key={tournament.id} value={tournament.id}>
-                {tournament.name} · {tournament.format}
-              </option>
-            ))}
-          </select>
         </section>
 
-        {message && <p className="text-sm text-black">{message}</p>}
+        <section className="mt-7 border-y border-neutral-300 py-5 text-sm">
+          <label className="block">
+            <span className="block text-neutral-600">Tournament</span>
+            <select
+              className="mt-1 w-full max-w-md rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+              value={selectedTournamentId}
+              onChange={(e) => {
+                const id = e.target.value;
+                setSelectedTournamentId(id);
+                if (!id) setStandings([]);
+                const selected = tournaments.find((item) => item.id === id);
+                if (selected) {
+                  window.localStorage.setItem("activeTournamentId", selected.id);
+                  window.localStorage.setItem("activeTournamentName", selected.name);
+                }
+              }}
+            >
+              <option value="">Please Select</option>
+              {tournaments.map((tournament) => (
+                <option key={tournament.id} value={tournament.id}>
+                  {tournament.name} · {tournament.format}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
 
-        <div className="grid gap-6 lg:grid-cols-2">
+        {message && (
+          <p role="status" className="mt-4 text-sm text-neutral-700">
+            {message}
+          </p>
+        )}
+
+        <div className="mt-8 grid gap-10 lg:grid-cols-2">
           <AwardList
             title="Outstanding Attorneys"
             rows={attorneyStandings}
@@ -407,7 +402,6 @@ export default function AwardsPage() {
           />
         </div>
       </div>
-    </main>
-    </>
+    </TournamentOperationsShell>
   );
 }

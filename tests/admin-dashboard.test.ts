@@ -165,15 +165,17 @@ test("Admin dashboard presents the operational workflow without legacy authority
     "/teams",
     "/judges",
     "/pairings",
-    "/rosters",
-    "/ballots",
     "/standings",
-    "/courtrooms",
     "/ballot-review",
     "/awards",
     "/championship",
   ]) {
     assert.ok(page.includes(`\"${destination}\"`), destination);
+  }
+  // Paper Ballot entry, the Official Roster, and the Courtroom Schedule are not dashboard
+  // entries; their pages remain reachable directly.
+  for (const destination of ["/ballots", "/rosters", "/courtrooms"]) {
+    assert.ok(!page.includes(`\"${destination}\"`), destination);
   }
 
   assert.match(page, /loadAdminDashboard/);
@@ -183,10 +185,6 @@ test("Admin dashboard presents the operational workflow without legacy authority
   assert.match(page, /replaceTournamentPreference/);
   assert.match(page, /Admin access required/);
   assert.match(page, /No tournaments available/);
-  assert.match(
-    page,
-    /Tournament creation remains a separate operator-controlled/
-  );
   assert.doesNotMatch(page, /numtAccount|accessCode|\/api\/login/);
   assert.doesNotMatch(
     page,

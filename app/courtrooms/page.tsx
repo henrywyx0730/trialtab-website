@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import OfficialOperationsHeader from "@/components/official-operations-header";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { updateAdminCourtroomSchedule } from "@/lib/authorization/admin-courtrooms-client";
 
@@ -102,11 +102,9 @@ function wrapCanvasText(
 }
 
 export default function CourtroomsPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [roundNumber, setRoundNumber] = useState(1);
   const [scheduleDrafts, setScheduleDrafts] = useState<
@@ -138,8 +136,6 @@ export default function CourtroomsPage() {
       setTournaments(adminTournaments);
       const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
       const requestedTournament = adminTournaments.find(
         (tournament: Tournament) => tournament.id === requestedId
       );
@@ -153,8 +149,6 @@ export default function CourtroomsPage() {
         adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(activeTournament.id);
-        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
         setSelectedTournamentId(activeTournament.id);
         window.localStorage.setItem("activeTournamentId", activeTournament.id);
         window.localStorage.setItem("activeTournamentName", activeTournament.name);
@@ -375,36 +369,36 @@ export default function CourtroomsPage() {
     setMessage(`Exported Round ${roundNumber} pairings image.`);
   }
 
+  const secondaryActionClass =
+    "inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400";
+  const fieldClass =
+    "w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20";
+  const cellInputClass =
+    "rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20";
+
   return (
-    <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="py-8 sm:py-10">
+        <section>
+          <Link
+            href={homeLink.href}
+            className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+          >
+            ← {homeLink.backLabel}
           </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
+          <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
             Courtroom Schedule
           </h1>
-          <p className="mt-2 text-black">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
             Assign rooms and judges for each round pairing.
           </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
-        </div>
+        </section>
 
-        <section className="grid gap-4 rounded-xl border border-neutral-300 bg-white p-5 md:grid-cols-[1fr_14rem_auto] md:items-end">
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Tournament
-            </label>
+        <section className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_12rem_auto] sm:items-end">
+          <label className="block">
+            <span className="block text-neutral-600">Tournament</span>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className={`mt-1 max-w-md ${fieldClass}`}
               value={selectedTournamentId}
               onChange={(e) => {
                 const id = e.target.value;
@@ -427,14 +421,12 @@ export default function CourtroomsPage() {
                 </option>
               ))}
             </select>
-          </div>
+          </label>
 
-          <div>
-            <label className="block text-sm font-medium text-black">
-              Round
-            </label>
+          <label className="block">
+            <span className="block text-neutral-600">Round</span>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className={`mt-1 ${fieldClass}`}
               value={roundNumber}
               onChange={(e) => setRoundNumber(Number(e.target.value))}
             >
@@ -447,11 +439,11 @@ export default function CourtroomsPage() {
                 </option>
               ))}
             </select>
-          </div>
+          </label>
 
           <button
             type="button"
-            className="rounded-xl border border-black bg-white px-4 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-500"
+            className={secondaryActionClass}
             onClick={exportRoundImage}
             disabled={!selectedTournamentId || selectedRoundPairings.length === 0}
           >
@@ -459,26 +451,42 @@ export default function CourtroomsPage() {
           </button>
         </section>
 
-        {message && <p className="text-sm text-black">{message}</p>}
+        {message && (
+          <p role="status" className="mt-4 text-sm text-neutral-700">
+            {message}
+          </p>
+        )}
 
-        <section className="rounded-xl border border-neutral-300 bg-white p-5">
-          <div className="overflow-x-auto">
-            {selectedRoundPairings.length === 0 && (
-              <div className="rounded-xl border border-neutral-300 bg-white p-4 text-sm text-black">
-                No pairings for Round {roundNumber}.
-              </div>
-            )}
+        <section aria-labelledby="round-schedule-heading" className="mt-8">
+          <div className="flex items-end justify-between gap-4">
+            <h2 id="round-schedule-heading" className="text-2xl font-semibold">
+              Round {roundNumber}
+            </h2>
+            {selectedRoundPairings.length > 0 ? (
+              <p className="shrink-0 text-sm text-neutral-600">
+                {selectedRoundPairings.length}{" "}
+                {selectedRoundPairings.length === 1 ? "pairing" : "pairings"}
+              </p>
+            ) : null}
+          </div>
 
-            {selectedRoundPairings.length > 0 && (
+          {selectedRoundPairings.length === 0 && (
+            <div className="mt-5 border-y border-neutral-300 py-14 text-center">
+              <p className="text-sm text-neutral-600">No pairings for Round {roundNumber}.</p>
+            </div>
+          )}
+
+          {selectedRoundPairings.length > 0 && (
+            <div className="-mx-5 mt-5 overflow-x-auto px-5 sm:mx-0 sm:px-0">
               <table className="w-full min-w-[980px] border-collapse text-left text-sm text-black">
                 <thead>
-                  <tr className="border-b border-neutral-300">
-                    <th className="py-3 pr-4 font-semibold">Room</th>
-                    <th className="py-3 pr-4 font-semibold">P Team</th>
-                    <th className="py-3 pr-4 font-semibold">D Team</th>
-                    <th className="py-3 pr-4 font-semibold">Presiding Judge</th>
-                    <th className="py-3 pr-4 font-semibold">Scoring Judge(s)</th>
-                    <th className="py-3 font-semibold">Save</th>
+                  <tr className="border-b border-neutral-400">
+                    <th scope="col" className="whitespace-nowrap py-2.5 pr-4 text-xs font-semibold text-neutral-600">Room</th>
+                    <th scope="col" className="whitespace-nowrap py-2.5 pr-4 text-xs font-semibold text-neutral-600">P Team</th>
+                    <th scope="col" className="whitespace-nowrap py-2.5 pr-4 text-xs font-semibold text-neutral-600">D Team</th>
+                    <th scope="col" className="whitespace-nowrap py-2.5 pr-4 text-xs font-semibold text-neutral-600">Presiding Judge</th>
+                    <th scope="col" className="whitespace-nowrap py-2.5 pr-4 text-xs font-semibold text-neutral-600">Scoring Judge(s)</th>
+                    <th scope="col" className="whitespace-nowrap py-2.5 text-xs font-semibold text-neutral-600">Save</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -487,7 +495,7 @@ export default function CourtroomsPage() {
                       <td className="py-3 pr-4">
                         <input
                           aria-label={`Room for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
-                          className="w-32 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          className={`w-32 ${cellInputClass}`}
                           value={scheduleDrafts[pairing.id]?.room || ""}
                           onChange={(e) =>
                             updateScheduleDraft(
@@ -499,16 +507,16 @@ export default function CourtroomsPage() {
                           placeholder="—"
                         />
                       </td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pr-4 pt-5 font-semibold">
                         {teamDisplay(pairing.prosecutionTeam)}
                       </td>
-                      <td className="py-3 pr-4">
+                      <td className="py-3 pr-4 pt-5 font-semibold">
                         {teamDisplay(pairing.defenseTeam)}
                       </td>
                       <td className="py-3 pr-4">
                         <input
                           aria-label={`Presiding Judge for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
-                          className="w-52 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          className={`w-52 ${cellInputClass}`}
                           value={
                             scheduleDrafts[pairing.id]?.presidingJudgeName ||
                             ""
@@ -526,7 +534,7 @@ export default function CourtroomsPage() {
                       <td className="py-3 pr-4">
                         <input
                           aria-label={`Scoring Judges for Round ${pairing.roundNumber}, ${teamDisplay(pairing.prosecutionTeam)} versus ${teamDisplay(pairing.defenseTeam)}`}
-                          className="w-64 rounded-lg border border-neutral-400 bg-white px-3 py-2 text-black"
+                          className={`w-64 ${cellInputClass}`}
                           value={
                             scheduleDrafts[pairing.id]?.scoringJudgeNames || ""
                           }
@@ -543,7 +551,7 @@ export default function CourtroomsPage() {
                       <td className="py-3">
                         <button
                           type="button"
-                          className="rounded-lg border border-black bg-white px-3 py-2 font-medium text-black hover:bg-neutral-100"
+                          className="inline-flex min-h-10 items-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                           onClick={() => saveSchedule(pairing.id)}
                         >
                           Save
@@ -553,11 +561,10 @@ export default function CourtroomsPage() {
                   ))}
                 </tbody>
               </table>
-            )}
-          </div>
+            </div>
+          )}
         </section>
       </div>
-    </main>
-    </>
+    </TournamentOperationsShell>
   );
 }

@@ -148,11 +148,10 @@ export default function RoundFeedbackExport(props: Readonly<{
 
   return (
     <section
-      className="rounded-2xl border border-neutral-300 bg-white p-5 sm:p-6"
       aria-labelledby={`${id}-title`}
       data-round-feedback-export=""
     >
-      <h2 id={`${id}-title`} className="text-xl font-semibold">Export Round Feedback</h2>
+      <h2 id={`${id}-title`} className="text-lg font-semibold">Export Round Feedback</h2>
       <p className="mt-1 text-sm text-neutral-700">
         Download every submitted Ballot&apos;s written feedback for a round as one ZIP containing a
         separate ZIP for each team, with only that team&apos;s PDFs (one per Judge). Scores, totals,
@@ -168,7 +167,7 @@ export default function RoundFeedbackExport(props: Readonly<{
               setRound(event.target.value);
               setNotice(null);
             }}
-            className="mt-1 min-h-11 w-full rounded-xl border border-neutral-400 bg-white px-3"
+            className="mt-1 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 text-sm"
           >
             <option value="">Choose round</option>
             {props.roundNumbers.map((value) => (
@@ -182,7 +181,7 @@ export default function RoundFeedbackExport(props: Readonly<{
           type="button"
           onClick={() => void review()}
           disabled={!round || state !== "IDLE"}
-          className="min-h-11 rounded-xl border border-black px-5 font-medium hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+          className="min-h-11 rounded-md border border-black bg-white px-4 text-sm font-semibold hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
         >
           {state === "LOADING" ? "Reviewing…" : "Review Round"}
         </button>
@@ -249,7 +248,7 @@ export default function RoundFeedbackExport(props: Readonly<{
                 type="button"
                 onClick={() => void download()}
                 disabled={state !== "IDLE"}
-                className="min-h-11 rounded-xl bg-black px-5 font-medium text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+                className="min-h-11 rounded-md bg-black px-4 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
               >
                 {state === "DOWNLOADING" ? "Preparing ZIP…" : "Download ZIP"}
               </button>

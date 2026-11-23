@@ -7,8 +7,8 @@ import JudgeBallotFeedbackRecord, {
   AdministrativePrintNotice,
 } from "@/components/judge-ballot-print-record";
 import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
-import OfficialOperationsHeader from "@/components/official-operations-header";
 import RoundFeedbackExport from "@/components/round-feedback-export";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import { authenticatedMutationFetch } from "@/lib/identity/authenticated-fetch";
 import {
@@ -100,11 +100,9 @@ async function readError(response: Response) {
 }
 
 export default function BallotReviewPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [pairings, setPairings] = useState<Pairing[]>([]);
   const [ballots, setBallots] = useState<Ballot[]>([]);
   const [roundFilter, setRoundFilter] = useState("ALL");
@@ -205,8 +203,6 @@ export default function BallotReviewPage() {
         "tournamentId"
       );
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
       const requestedTournament = adminTournaments.find(
         (tournament: Tournament) => tournament.id === requestedId
       );
@@ -224,10 +220,6 @@ export default function BallotReviewPage() {
         requestedTournament ?? storedTournament ?? adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(activeTournament.id);
-        setActiveTournamentName(
-          requestedTournament ? activeTournament.name : storedName || activeTournament.name
-        );
         setSelectedTournamentId(activeTournament.id);
         window.localStorage.setItem("activeTournamentId", activeTournament.id);
         window.localStorage.setItem("activeTournamentName", activeTournament.name);
@@ -410,60 +402,55 @@ export default function BallotReviewPage() {
 
   return (
     <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-5 text-black sm:p-10" data-confidential-scoring="">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="space-y-8 py-8 sm:py-10" data-confidential-scoring="">
+        <section>
+          <Link
+            href={homeLink.href}
+            className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+          >
+            ← {homeLink.backLabel}
           </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
+          <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
             Ballot Review
           </h1>
-          <p className="mt-2 text-black">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
             Review authorized online, paper, and historical Ballots with their
             current scoring lifecycle.
           </p>
-          {activeTournamentId === selectedTournamentId &&
-            activeTournamentName && (
-              <p className="mt-2 text-sm text-black">
-                Active Tournament: {activeTournamentName}
-              </p>
-            )}
-        </div>
+        </section>
 
-        <section className="rounded-2xl border border-neutral-300 bg-white p-5 sm:p-6">
-          <label
-            htmlFor="ballot-review-tournament"
-            className="block text-sm font-medium text-black"
-          >
-            Tournament
-          </label>
-          <select
-            id="ballot-review-tournament"
-            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-            value={selectedTournamentId}
-            onChange={(event) => {
-              const id = event.target.value;
-              setSelectedTournamentId(id);
-              const selected = tournaments.find((item) => item.id === id);
-              if (selected) {
-                window.localStorage.setItem("activeTournamentId", selected.id);
-                window.localStorage.setItem("activeTournamentName", selected.name);
-              }
-            }}
-          >
-            <option value="">Please Select</option>
-            {tournaments.map((tournament) => (
-              <option key={tournament.id} value={tournament.id}>
-                {tournament.name} · {tournament.format}
-              </option>
-            ))}
-          </select>
+        <section className="grid gap-x-6 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_10rem_minmax(0,1fr)] sm:items-end">
+          <div>
+            <label htmlFor="ballot-review-tournament" className="block text-neutral-600">
+              Tournament
+            </label>
+            <select
+              id="ballot-review-tournament"
+              className="mt-1 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 text-sm font-semibold text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+              value={selectedTournamentId}
+              onChange={(event) => {
+                const id = event.target.value;
+                setSelectedTournamentId(id);
+                const selected = tournaments.find((item) => item.id === id);
+                if (selected) {
+                  window.localStorage.setItem("activeTournamentId", selected.id);
+                  window.localStorage.setItem("activeTournamentName", selected.name);
+                }
+              }}
+            >
+              <option value="">Please Select</option>
+              {tournaments.map((tournament) => (
+                <option key={tournament.id} value={tournament.id}>
+                  {tournament.name} · {tournament.format}
+                </option>
+              ))}
+            </select>
+          </div>
 
           {selectedTournamentId ? (
-            <div className="mt-4 grid gap-4 sm:grid-cols-2">
-              <label className="text-sm font-medium text-black">
+            <>
+              <label className="block text-neutral-600">
                 Round
                 <select
                   aria-label="Filter Ballots by round"
@@ -472,7 +459,7 @@ export default function BallotReviewPage() {
                     setRoundFilter(event.target.value);
                     setPairingFilter("ALL");
                   }}
-                  className="mt-2 min-h-11 w-full rounded-xl border border-neutral-400 bg-white px-4 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                  className="mt-1 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 text-sm font-semibold text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                 >
                   <option value="ALL">All rounds</option>
                   {roundNumbers.map((roundNumber) => (
@@ -482,13 +469,13 @@ export default function BallotReviewPage() {
                   ))}
                 </select>
               </label>
-              <label className="text-sm font-medium text-black">
+              <label className="block text-neutral-600">
                 Pairing
                 <select
                   aria-label="Filter Ballots by pairing"
                   value={pairingFilter}
                   onChange={(event) => setPairingFilter(event.target.value)}
-                  className="mt-2 min-h-11 w-full rounded-xl border border-neutral-400 bg-white px-4 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                  className="mt-1 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 text-sm font-semibold text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                 >
                   <option value="ALL">All pairings</option>
                   {pairingOptions.map((pairing) => (
@@ -498,7 +485,7 @@ export default function BallotReviewPage() {
                   ))}
                 </select>
               </label>
-            </div>
+            </>
           ) : null}
         </section>
 
@@ -510,8 +497,8 @@ export default function BallotReviewPage() {
           />
         ) : null}
 
-        <section className="space-y-4" aria-labelledby="ballot-list-heading">
-          <div className="flex flex-wrap items-end justify-between gap-3">
+        <section aria-labelledby="ballot-list-heading">
+          <div className="flex flex-wrap items-end justify-between gap-3 border-b border-neutral-400 pb-3">
             <div>
               <h2
                 ref={ballotListHeading}
@@ -539,7 +526,7 @@ export default function BallotReviewPage() {
             ) : null}
           </div>
           {filteredBallots.length === 0 && (
-            <div className="rounded-2xl border border-neutral-300 bg-white p-6 text-black">
+            <div className="border-b border-neutral-300 py-14 text-center text-sm text-neutral-600">
               No ballots found for this tournament.
             </div>
           )}
@@ -566,15 +553,15 @@ export default function BallotReviewPage() {
                 }}
                 data-ballot-id={ballot.id}
                 tabIndex={-1}
-                className="rounded-2xl border border-neutral-300 bg-white p-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] sm:p-6"
+                className="border-b border-neutral-300 py-5 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
               >
                 <div className="grid gap-4 md:grid-cols-[1.2fr_1fr_auto] md:items-center">
                   <div>
-                    <p className="text-sm font-medium text-black">
+                    <p className="text-sm text-neutral-600">
                       Round {pairing?.roundNumber || "?"} · Room{" "}
                       {pairing?.room || "—"}
                     </p>
-                    <h2 className="mt-2 text-xl font-semibold text-black">
+                    <h2 className="mt-1 text-lg font-semibold text-black">
                       π Team {pairing?.prosecutionTeam?.teamNumber || "?"} vs Δ
                       Team {pairing?.defenseTeam?.teamNumber || "?"}
                     </h2>
@@ -604,17 +591,17 @@ export default function BallotReviewPage() {
                       )}
                   </div>
 
-                  <div className="grid grid-cols-2 gap-3 text-center">
-                    <div className="rounded-xl border border-neutral-300 bg-white p-4">
-                      <p className="text-sm text-black">π Total</p>
-                      <p className="text-2xl font-semibold text-black">
+                  <div className="grid grid-cols-2 gap-6 md:text-right">
+                    <div>
+                      <p className="text-sm text-neutral-600">π Total</p>
+                      <p className="text-2xl font-semibold tabular-nums text-black">
                         {ballot.prosecutionTotal ?? 0}
                       </p>
                     </div>
 
-                    <div className="rounded-xl border border-neutral-300 bg-white p-4">
-                      <p className="text-sm text-black">Δ Total</p>
-                      <p className="text-2xl font-semibold text-black">
+                    <div>
+                      <p className="text-sm text-neutral-600">Δ Total</p>
+                      <p className="text-2xl font-semibold tabular-nums text-black">
                         {ballot.defenseTotal ?? 0}
                       </p>
                     </div>
@@ -623,7 +610,7 @@ export default function BallotReviewPage() {
                   <div className="flex flex-col gap-2">
                     <Link
                       href={`/ballots?editBallotId=${ballot.id}`}
-                      className="rounded-xl border border-black bg-white px-5 py-3 text-center font-medium text-black hover:bg-neutral-100"
+                      className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                     >
                       Edit
                     </Link>
@@ -633,7 +620,7 @@ export default function BallotReviewPage() {
                           onClick={(event) =>
                             void reopenBallot(ballot, event.currentTarget)
                           }
-                          className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                          className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                         >
                           Reopen for Judge
                         </button>
@@ -644,7 +631,7 @@ export default function BallotReviewPage() {
                           onClick={() => void toggleFeedback(ballot)}
                           aria-expanded={feedbackPanel?.ballotId === ballot.id}
                           aria-controls={`feedback-panel-${ballot.id}`}
-                          className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                          className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                         >
                           Feedback PDF
                         </button>
@@ -654,7 +641,7 @@ export default function BallotReviewPage() {
                         onClick={(event) =>
                           void deleteBallot(ballot, event.currentTarget)
                         }
-                        className="min-h-11 rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                        className="inline-flex min-h-10 items-center justify-center rounded-md border border-black bg-white px-3 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
                       >
                         Delete Draft
                       </button>
@@ -719,7 +706,7 @@ export default function BallotReviewPage() {
           })}
         </section>
       </div>
-    </main>
+    </TournamentOperationsShell>
     {/* Printing shows only a prepared team-specific Feedback PDF, or otherwise
         a notice that this administrative page is not printable. */}
     {feedbackPanel?.state === "READY" ? (

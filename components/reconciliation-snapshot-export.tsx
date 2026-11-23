@@ -54,11 +54,11 @@ export default function ReconciliationSnapshotExport({
   }
 
   return (
-    <section className="rounded-2xl border border-neutral-300 bg-white p-6" aria-labelledby={`${passphraseId}-title`}>
-      <h2 id={`${passphraseId}-title`} className="text-xl font-semibold text-black">
+    <section className="border-t border-neutral-300 pt-6" aria-labelledby={`${passphraseId}-title`}>
+      <h2 id={`${passphraseId}-title`} className="text-lg font-semibold text-black">
         Reconciliation snapshot
       </h2>
-      <p className="mt-2 max-w-3xl text-sm leading-6 text-black">
+      <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-700">
         Download a read-only file of this tournament&apos;s Ballots, scores, and standings to compare
         in Beta Testing. Comment text is not included; comments are fingerprinted with the passphrase
         below. Official Scoring remains the authoritative record. The file is not signed, so anyone
@@ -76,13 +76,13 @@ export default function ReconciliationSnapshotExport({
             minLength={MINIMUM_COMPARISON_PASSPHRASE_LENGTH}
             value={passphrase}
             onChange={(event) => setPassphrase(event.target.value)}
-            className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+            className="mt-2 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-black focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
           />
         </div>
         <button
           type="submit"
           disabled={working || !tournamentId}
-          className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:opacity-50"
+          className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400"
         >
           {working ? "Preparing snapshot..." : "Download reconciliation snapshot"}
         </button>

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import OfficialOperationsHeader from "@/components/official-operations-header";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
@@ -65,9 +65,9 @@ function AccessNotice({ state }: Readonly<{ state: AccessState }>) {
               ? { title: "No tournaments", body: "No tournament is available for this account." }
               : { title: "Admin access required", body: "Your account does not currently have ADMIN membership in an available tournament." };
   return (
-    <section role="status" className="rounded-2xl border border-neutral-300 bg-white p-6">
-      <h2 className="text-xl font-semibold text-black">{content.title}</h2>
-      {content.body ? <p className="mt-2 text-black">{content.body}</p> : null}
+    <section role="status" className="border-y border-neutral-300 py-10">
+      <h2 className="text-lg font-semibold text-black">{content.title}</h2>
+      {content.body ? <p className="mt-2 text-sm text-neutral-700">{content.body}</p> : null}
       {state.kind === "ANONYMOUS" ? (
         <Link href="/login" className="mt-4 inline-flex text-sm font-semibold underline">
           Sign in
@@ -164,7 +164,7 @@ function buildRosterRoles(
 }
 
 export default function RostersPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [access, setAccess] = useState<AccessState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [loadedPairings, setLoadedPairings] = useState<LoadedPairings>({
@@ -430,33 +430,34 @@ export default function RostersPage() {
   }
 
   return (
-    <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-6xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="space-y-8 py-8 sm:py-10">
+        <section>
+          <Link
+            href={homeLink.href}
+            className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+          >
+            ← {homeLink.backLabel}
           </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">
+          <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
             Official Roster
           </h1>
-          <p className="mt-2 text-black">
+          <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
             Assign the actual participants performing each role for this pairing and round.
           </p>
-        </div>
+        </section>
 
         {access.kind !== "AUTHORIZED" ? (
           <AccessNotice state={access} />
         ) : (
           <>
-        <section className="grid gap-5 rounded-2xl border border-neutral-300 bg-white p-6 md:grid-cols-3">
+        <section className="grid gap-x-6 gap-y-4 border-y border-neutral-300 py-5 text-sm md:grid-cols-3">
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm text-neutral-600">
               Tournament
             </label>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               value={selectedTournamentId}
               onChange={(e) => selectTournament(e.target.value)}
             >
@@ -469,11 +470,11 @@ export default function RostersPage() {
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm text-neutral-600">
               Pairing / Round
             </label>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               value={selectedPairingId}
               onChange={(e) => selectPairing(e.target.value)}
             >
@@ -487,22 +488,22 @@ export default function RostersPage() {
               ))}
             </select>
             {pairingsStatus === "LOADING" ? (
-              <p className="mt-2 text-sm text-black">Loading pairings...</p>
+              <p className="mt-2 text-sm text-neutral-700">Loading pairings...</p>
             ) : pairingsStatus === "UNAVAILABLE" ? (
-              <p className="mt-2 text-sm text-black">
+              <p className="mt-2 text-sm text-neutral-700">
                 Pairings could not be loaded for this tournament. Reload the page, then try again.
               </p>
             ) : pairings.length === 0 ? (
-              <p className="mt-2 text-sm text-black">No pairings in this tournament yet.</p>
+              <p className="mt-2 text-sm text-neutral-700">No pairings in this tournament yet.</p>
             ) : null}
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-black">
+            <label className="block text-sm text-neutral-600">
               Side / Team
             </label>
             <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+              className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
               value={side}
               onChange={(e) => changeSide(e.target.value as "P" | "D")}
             >
@@ -518,25 +519,25 @@ export default function RostersPage() {
 
         <form
           onSubmit={saveRoster}
-          className="space-y-6 rounded-2xl border border-neutral-300 bg-white p-6"
+          className="space-y-6"
         >
           <div>
-            <h2 className="text-xl font-semibold text-black">
+            <h2 className="text-2xl font-semibold text-black">
               {caseSideLabel(side).full}
               {selectedTeam ? ` · Team ${selectedTeam.teamNumber}` : ""}
             </h2>
-            <p className="mt-1 text-sm text-black">
+            <p className="mt-1 max-w-3xl text-sm text-neutral-600">
               Assign opening, closing, witness performers, directing attorneys, and crossing attorneys. Leave a role Unassigned when the roster is not yet complete.
             </p>
           </div>
 
-          <section className="space-y-4">
-            <div className="rounded-xl border border-neutral-300 bg-white p-4">
+          <section className="border-t border-neutral-400">
+            <div className="border-b border-neutral-200 py-4 md:max-w-sm">
               <label className="block text-sm font-medium text-black">
                 {side === "P" ? "π Opening Attorney" : "Δ Opening Attorney"}
               </label>
               <select
-                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                 value={roles.find((role) => role.role === "opening")?.memberId || ""}
                 onChange={(e) =>
                   updateRole(makeKey(side, "opening", null), e.target.value)
@@ -567,13 +568,13 @@ export default function RostersPage() {
               return (
                 <div
                   key={slot}
-                  className="rounded-xl border border-neutral-300 bg-white p-4"
+                  className="border-b border-neutral-200 py-4"
                 >
-                  <div className="mb-4 border-b border-neutral-300 pb-3">
+                  <div className="mb-3">
                     <p className="font-semibold text-black">
                       Witness slot {slot}
                     </p>
-                    <p className="mt-1 text-sm text-black">
+                    <p className="mt-1 text-sm text-neutral-600">
                       Assign this side&apos;s witness performer and directing attorney, plus the attorney crossing the opposing side&apos;s witness in this slot.
                     </p>
                   </div>
@@ -584,7 +585,7 @@ export default function RostersPage() {
                         Witness Performer
                       </label>
                       <select
-                        className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                        className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                         value={witnessRole?.memberId || ""}
                         onChange={(e) =>
                           updateRole(
@@ -607,7 +608,7 @@ export default function RostersPage() {
                         Directing Attorney
                       </label>
                       <select
-                        className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                        className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                         value={directAttorneyRole?.memberId || ""}
                         onChange={(e) =>
                           updateRole(
@@ -630,7 +631,7 @@ export default function RostersPage() {
                         Crossing Attorney
                       </label>
                       <select
-                        className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                        className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                         value={crossAttorneyRole?.memberId || ""}
                         onChange={(e) =>
                           updateRole(
@@ -652,12 +653,12 @@ export default function RostersPage() {
               );
             })}
 
-            <div className="rounded-xl border border-neutral-300 bg-white p-4">
+            <div className="py-4 md:max-w-sm">
               <label className="block text-sm font-medium text-black">
                 {side === "P" ? "π Closing Attorney" : "Δ Closing Attorney"}
               </label>
               <select
-                className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
+                className="mt-1 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm text-black focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                 value={roles.find((role) => role.role === "closing")?.memberId || ""}
                 onChange={(e) =>
                   updateRole(makeKey(side, "closing", null), e.target.value)
@@ -676,13 +677,13 @@ export default function RostersPage() {
           <button
             type="submit"
             disabled={saving || !rosterReady}
-            className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:cursor-not-allowed disabled:opacity-60"
+            className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:opacity-60"
           >
             {saving ? "Saving..." : "Save Official Roster"}
           </button>
 
           {message && (
-            <p role="status" className="text-sm text-black">
+            <p role="status" className="text-sm text-neutral-700">
               {message}
             </p>
           )}
@@ -691,7 +692,6 @@ export default function RostersPage() {
           </>
         )}
       </div>
-    </main>
-    </>
+    </TournamentOperationsShell>
   );
 }
