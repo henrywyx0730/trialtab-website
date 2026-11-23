@@ -25,7 +25,7 @@ type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 // Schedule stay reachable by URL (and from Ballot Review's Edit), but are not dashboard entries.
 const dashboardGroups = [
   {
-    label: "Before the tournament",
+    label: "Setup",
     links: [
       {
         href: "/teams",
@@ -43,7 +43,7 @@ const dashboardGroups = [
     ],
   },
   {
-    label: "Each round",
+    label: "Rounds",
     links: [
       {
         href: "/pairings",
