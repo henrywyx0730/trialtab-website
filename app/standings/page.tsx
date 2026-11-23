@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
-import OfficialOperationsHeader from "@/components/official-operations-header";
+import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import ReconciliationSnapshotExport from "@/components/reconciliation-snapshot-export";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
@@ -113,11 +113,9 @@ function wrapCanvasText(
 }
 
 export default function StandingsPage() {
-  const { backHref } = useOperationsNavigation();
+  const { homeLink, navigation } = useOperationsNavigation();
   const [tournaments, setTournaments] = useState<Tournament[]>([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
-  const [activeTournamentId, setActiveTournamentId] = useState("");
-  const [activeTournamentName, setActiveTournamentName] = useState("");
   const [standings, setStandings] = useState<Standing[]>([]);
   const [formula, setFormula] = useState<RankingFormulaMetadata | null>(null);
   const [message, setMessage] = useState("");
@@ -140,8 +138,6 @@ export default function StandingsPage() {
       setTournaments(adminTournaments);
       const requestedId = new URLSearchParams(window.location.search).get("tournamentId");
       const storedId = window.localStorage.getItem("activeTournamentId") || "";
-      const storedName =
-        window.localStorage.getItem("activeTournamentName") || "";
       const requestedTournament = adminTournaments.find(
         (tournament: Tournament) => tournament.id === requestedId
       );
@@ -155,8 +151,6 @@ export default function StandingsPage() {
         adminTournaments[0];
 
       if (activeTournament) {
-        setActiveTournamentId(activeTournament.id);
-        setActiveTournamentName(requestedTournament ? activeTournament.name : storedName || activeTournament.name);
         setSelectedTournamentId(activeTournament.id);
         window.localStorage.setItem("activeTournamentId", activeTournament.id);
         window.localStorage.setItem("activeTournamentName", activeTournament.name);
@@ -322,68 +316,45 @@ export default function StandingsPage() {
     setMessage("Exported standings image.");
   }
 
+  const secondaryActionClass =
+    "inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400";
+  const numericColumns = new Set<StandingColumnKey>([
+    "rankingWins",
+    "rawWins",
+    "allLossPenaltyCount",
+    "rawLosses",
+    "CS",
+    "OAP",
+    "PD",
+    "S",
+  ]);
+
   return (
-    <>
-    <OfficialOperationsHeader />
-    <main className="min-h-screen bg-white p-10 text-black">
-      <div className="mx-auto max-w-7xl space-y-8">
-        <div>
-          <Link href={backHref} className="text-sm text-black hover:underline">
-            ← Back
-          </Link>
-          <h1 className="mt-6 text-3xl font-semibold text-black">Standings</h1>
-          <p className="mt-2 text-black">
-            Review official team rankings using the formula saved for this tournament.
-          </p>
-          {activeTournamentId === selectedTournamentId && activeTournamentName && (
-            <p className="mt-2 text-sm text-black">
-              Active Tournament: {activeTournamentName}
+    <TournamentOperationsShell navigation={navigation}>
+      <div className="py-8 sm:py-10">
+        <section className="grid gap-6 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end">
+          <div>
+            <Link
+              href={homeLink.href}
+              className="text-sm font-semibold text-neutral-600 hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
+            >
+              ← {homeLink.backLabel}
+            </Link>
+            <h1 className="mt-4 text-4xl font-semibold tracking-tight sm:text-5xl">
+              Standings
+            </h1>
+            <p className="mt-3 max-w-2xl text-sm leading-6 text-neutral-600 sm:text-base">
+              Review official team rankings using the formula saved for this tournament.
             </p>
-          )}
-        </div>
-
-        <section className="flex flex-col gap-4 rounded-2xl border border-neutral-300 bg-white p-6 md:flex-row md:items-end md:justify-between">
-          <div className="w-full md:max-w-xl">
-            <label className="block text-sm font-medium text-black">Tournament</label>
-            <select
-              className="mt-2 w-full rounded-xl border border-neutral-400 bg-white px-4 py-3 text-black"
-              value={selectedTournamentId}
-              onChange={(e) => {
-                const tournamentId = e.target.value;
-                setSelectedTournamentId(tournamentId);
-                const selected = tournaments.find(
-                  (item) => item.id === tournamentId
-                );
-                if (selected) {
-                  window.localStorage.setItem("activeTournamentId", selected.id);
-                  window.localStorage.setItem("activeTournamentName", selected.name);
-                }
-                if (!tournamentId) {
-                  setStandings([]);
-                  setFormula(null);
-                  setMessage("");
-                }
-              }}
-            >
-              <option value="">Please Select</option>
-              {tournaments.map((tournament) => (
-                <option key={tournament.id} value={tournament.id}>
-                  {tournament.name} · {tournament.format} · {tournament.rounds} rounds
-                </option>
-              ))}
-            </select>
           </div>
-
-          <div className="flex flex-col gap-3 md:flex-row">
-            <button
-              onClick={refreshStandings}
-              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100"
-            >
+          <div className="flex flex-wrap gap-2 sm:justify-self-end">
+            <button type="button" onClick={refreshStandings} className={secondaryActionClass}>
               Refresh Standings
             </button>
             <button
+              type="button"
               onClick={exportStandingsImage}
-              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 disabled:opacity-50"
+              className={secondaryActionClass}
               disabled={!formula || standings.length === 0}
             >
               Export Standings Image
@@ -395,52 +366,95 @@ export default function StandingsPage() {
                   : undefined
               }
               aria-disabled={!selectedTournamentId}
-              className="rounded-xl border border-black bg-white px-5 py-3 font-medium text-black hover:bg-neutral-100 aria-disabled:pointer-events-none aria-disabled:opacity-50"
+              className={`${secondaryActionClass} aria-disabled:pointer-events-none aria-disabled:border-neutral-300 aria-disabled:text-neutral-400`}
             >
               Download Ballots CSV
             </a>
           </div>
         </section>
 
-        {formula && (
-          <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-            <p className="text-sm font-medium text-black">Ranking formula (read-only)</p>
-            <h2 className="mt-1 text-xl font-semibold text-black">
-              {formula.displayName}
-            </h2>
-            <p className="mt-2 text-sm text-black">{formula.shortExplanation}</p>
-            <p className="mt-2 text-sm text-black">
-              Ranking order: {formula.rankingOrder}
-            </p>
-            <p className="mt-1 font-medium text-black">{formula.primaryFormula}</p>
+        <section className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-[minmax(0,1fr)_8rem_8rem] sm:items-end">
+          <div>
+            <p className="text-neutral-600">Tournament</p>
+            <label className="mt-1 block font-semibold">
+              <span className="sr-only">Selected tournament</span>
+              <select
+                className="w-full max-w-md rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm font-semibold focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                value={selectedTournamentId}
+                onChange={(e) => {
+                  const tournamentId = e.target.value;
+                  setSelectedTournamentId(tournamentId);
+                  const selected = tournaments.find(
+                    (item) => item.id === tournamentId
+                  );
+                  if (selected) {
+                    window.localStorage.setItem("activeTournamentId", selected.id);
+                    window.localStorage.setItem("activeTournamentName", selected.name);
+                  }
+                  if (!tournamentId) {
+                    setStandings([]);
+                    setFormula(null);
+                    setMessage("");
+                  }
+                }}
+              >
+                <option value="">Please Select</option>
+                {tournaments.map((tournament) => (
+                  <option key={tournament.id} value={tournament.id}>
+                    {tournament.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </div>
+          <div>
+            <p className="text-neutral-600">Format</p>
+            <p className="mt-1 font-semibold">{selectedTournament?.format ?? "—"}</p>
+          </div>
+          <div>
+            <p className="text-neutral-600">Rounds</p>
+            <p className="mt-1 font-semibold">{selectedTournament?.rounds ?? "—"}</p>
+          </div>
+        </section>
 
-            <details className="mt-4 border-t border-neutral-300 pt-4">
-              <summary className="cursor-pointer font-medium text-black">
-                Full formula explanation
-              </summary>
-              <p className="mt-3 whitespace-pre-line text-sm leading-6 text-black">
-                {formula.fullExplanation}
+        <section aria-labelledby="team-ranking-heading" className="mt-8">
+          <div className="flex items-end justify-between gap-4">
+            <div>
+              <h2 id="team-ranking-heading" className="text-2xl font-semibold">
+                Team Ranking
+              </h2>
+              {formula ? (
+                <p className="mt-2 text-sm text-neutral-600">
+                  Calculated with {formula.displayName}.
+                </p>
+              ) : null}
+            </div>
+            {standings.length > 0 && formula ? (
+              <p className="shrink-0 text-sm text-neutral-600">
+                {standings.length} {standings.length === 1 ? "team" : "teams"}
               </p>
-            </details>
-          </section>
-        )}
-
-        <section className="rounded-2xl border border-neutral-300 bg-white p-6">
-          <h2 className="text-xl font-semibold text-black">Team Ranking</h2>
+            ) : null}
+          </div>
 
           {standings.length === 0 || !formula ? (
-            <div className="mt-6 rounded-xl border border-neutral-300 bg-white p-4 text-black">
-              No standings yet. Add teams, pairings, and submitted ballots first.
+            <div className="mt-5 border-y border-neutral-300 py-14 text-center">
+              <h3 className="text-lg font-semibold">No standings yet</h3>
+              <p className="mx-auto mt-2 max-w-md text-sm leading-6 text-neutral-600">
+                Add teams, pairings, and submitted ballots first.
+              </p>
             </div>
           ) : (
-            <div className="mt-6 overflow-x-auto">
-              <table className="w-full border-collapse text-left text-sm text-black">
+            <div className="-mx-5 mt-5 overflow-x-auto px-5 sm:mx-0 sm:px-0">
+              <table className="w-full min-w-[56rem] border-collapse text-left text-sm text-black">
                 <thead>
-                  <tr>
+                  <tr className="border-b border-neutral-400">
                     {formula.columns.map((column) => (
                       <th
                         key={column.key}
-                        className="border border-neutral-400 bg-white px-3 py-2 font-semibold"
+                        scope="col"
+                        className={`whitespace-nowrap px-3 py-2.5 text-xs font-semibold text-neutral-600 first:pl-0 last:pr-0 ${
+                          numericColumns.has(column.key) ? "text-right" : ""
+                        }`}
                       >
                         {column.label}
                       </th>
@@ -449,11 +463,13 @@ export default function StandingsPage() {
                 </thead>
                 <tbody>
                   {standings.map((standing) => (
-                    <tr key={standing.teamId}>
+                    <tr key={standing.teamId} className="border-b border-neutral-200">
                       {formula.columns.map((column) => (
                         <td
                           key={column.key}
-                          className="border border-neutral-300 px-3 py-2 align-top"
+                          className={`px-3 py-3 align-top tabular-nums first:pl-0 last:pr-0 ${
+                            numericColumns.has(column.key) ? "text-right" : ""
+                          } ${column.key === "rank" || column.key === "team" ? "font-semibold" : ""}`}
                         >
                           {standingCell(
                             standing,
@@ -469,14 +485,53 @@ export default function StandingsPage() {
             </div>
           )}
 
-          {message && <p className="mt-4 text-sm text-black">{message}</p>}
+          {message && (
+            <p role="status" className="mt-4 text-sm text-neutral-700">
+              {message}
+            </p>
+          )}
         </section>
 
+        {formula && (
+          <section
+            aria-labelledby="ranking-formula-heading"
+            className="mt-10 border-t border-neutral-300 pt-6"
+          >
+            <p className="text-sm text-neutral-600">Ranking formula (read-only)</p>
+            <h2 id="ranking-formula-heading" className="mt-1 text-lg font-semibold">
+              {formula.displayName}
+            </h2>
+            <p className="mt-2 max-w-3xl text-sm leading-6 text-neutral-700">
+              {formula.shortExplanation}
+            </p>
+            <dl className="mt-4 grid gap-x-8 gap-y-3 text-sm sm:grid-cols-2">
+              <div>
+                <dt className="text-neutral-600">Ranking order</dt>
+                <dd className="mt-1 font-semibold">{formula.rankingOrder}</dd>
+              </div>
+              <div>
+                <dt className="text-neutral-600">Formula</dt>
+                <dd className="mt-1 font-semibold">{formula.primaryFormula}</dd>
+              </div>
+            </dl>
+
+            <details className="mt-5 border-t border-neutral-200 pt-4">
+              <summary className="cursor-pointer text-sm font-semibold focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]">
+                Full formula explanation
+              </summary>
+              <p className="mt-3 max-w-3xl whitespace-pre-line text-sm leading-6 text-neutral-700">
+                {formula.fullExplanation}
+              </p>
+            </details>
+          </section>
+        )}
+
         {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official" && selectedTournamentId ? (
-          <ReconciliationSnapshotExport tournamentId={selectedTournamentId} />
+          <div className="mt-10">
+            <ReconciliationSnapshotExport tournamentId={selectedTournamentId} />
+          </div>
         ) : null}
       </div>
-    </main>
-    </>
+    </TournamentOperationsShell>
   );
 }

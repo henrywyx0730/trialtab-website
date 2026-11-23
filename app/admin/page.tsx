@@ -11,79 +11,89 @@ import {
   type AdminDashboardResult,
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
+import {
+  loadAdminDashboardStatus,
+  type DashboardStatus,
+  type DashboardStatusKey,
+  type DashboardStatusLine,
+} from "@/lib/authorization/admin-dashboard-status";
 import { recentAdminDashboardResult } from "@/lib/identity/recent-access-results";
 
 type PageState = AdminDashboardResult | Readonly<{ kind: "LOADING" }>;
 
-const workflowLinks = [
+// One column in tournament order. Paper Ballot entry, the Official Roster, and the Courtroom
+// Schedule stay reachable by URL (and from Ballot Review's Edit), but are not dashboard entries.
+const dashboardGroups = [
   {
-    href: "/teams",
-    title: "Teams",
-    description: "Manage team numbers, school names, and team members.",
+    label: "Before the tournament",
+    links: [
+      {
+        href: "/teams",
+        title: "Teams",
+        description: "Team numbers, schools, and members",
+        status: "teams",
+      },
+      {
+        href: "/judges",
+        title: "Judges",
+        description: "Invitations and access",
+        status: "judges",
+        includeTournament: true,
+      },
+    ],
   },
   {
-    href: "/judges",
-    title: "Judges",
-    description: "Invite Judges and manage their tournament access.",
-    includeTournament: true,
+    label: "Each round",
+    links: [
+      {
+        href: "/pairings",
+        title: "Pairings",
+        description: "Matchups, rooms, and Judges",
+        status: "pairings",
+      },
+      {
+        href: "/ballot-review",
+        title: "Ballot review",
+        description: "Check and correct Ballots",
+        status: "ballotReview",
+      },
+    ],
   },
   {
-    href: "/pairings",
-    title: "Pairings",
-    description: "Build round matchups and assign Presiding and Scoring Judges.",
-  },
-  {
-    href: "/ballots",
-    title: "Ballots",
-    description: "Enter paper Ballots and review submitted scoring.",
-  },
-  {
-    href: "/standings",
-    title: "Standings",
-    description: "Calculate, review, and export tournament results.",
+    label: "Results",
+    links: [
+      {
+        href: "/standings",
+        title: "Standings",
+        description: "Team rankings and exports",
+        status: "standings",
+      },
+      {
+        href: "/awards",
+        title: "Individual awards",
+        description: "Outstanding attorneys and witnesses",
+      },
+      {
+        href: "/championship",
+        title: "Championship",
+        description: "Final round, separate from standings",
+        status: "championship",
+      },
+    ],
   },
 ] as const;
 
-const roundTools = [
-  {
-    href: "/rosters",
-    title: "Roster review",
-    description: "Review official round rosters and role assignments.",
-  },
-  {
-    href: "/courtrooms",
-    title: "Courtroom schedule",
-    description: "Manage rooms and legacy display assignments.",
-  },
-  {
-    href: "/ballot-review",
-    title: "Ballot review",
-    description: "Inspect Ballot details and audited correction history.",
-  },
-] as const;
-
-const resultsTools = [
-  {
-    href: "/awards",
-    title: "Awards",
-    description: "Review individual award nominations.",
-  },
-  {
-    href: "/championship",
-    title: "Championship",
-    description: "Manage the championship round workflow.",
-  },
-  // Reconciliation compares against Official Scoring and exists only in Beta.
-  ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
+// Reconciliation compares against Official Scoring and exists only in Beta.
+const betaTools =
+  PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
     ? ([
         {
           href: "/reconciliation",
           title: "Scoring reconciliation",
-          description: "Compare an Official snapshot with Beta, pairing by pairing.",
+          description: "Compare an Official snapshot with Beta",
         },
       ] as const)
-    : []),
-] as const;
+    : [];
 
 function rankingFormulaLabel(value: AdminTournament["rankingFormulaVersion"]) {
   return value === "legacy_v1"
@@ -106,16 +116,58 @@ function replaceTournamentPreference(tournamentId: string) {
   window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
+const dashboardRowClass =
+  "group grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-1 py-3.5 outline-none focus-visible:ring-2 focus-visible:ring-[#0727bd] focus-visible:ring-offset-4 sm:grid-cols-[minmax(0,1fr)_auto_auto]";
+
+function DashboardRow({
+  title,
+  description,
+  status,
+}: Readonly<{
+  title: string;
+  description: string;
+  status?: DashboardStatusLine;
+}>) {
+  return (
+    <>
+      <span className="col-start-1 row-start-1 min-w-0">
+        <span className="block font-semibold text-black group-hover:text-[#0727bd]">{title}</span>
+        <span className="mt-0.5 block text-sm text-neutral-600">{description}</span>
+      </span>
+      {status ? (
+        <span className="col-start-1 row-start-2 text-sm text-neutral-700 sm:col-start-2 sm:row-start-1 sm:pt-0.5 sm:text-right">
+          {status.map((part, index) => (
+            <span key={part.text}>
+              {index > 0 ? " · " : null}
+              <span className={part.attention ? "font-semibold text-amber-800" : undefined}>
+                {part.text}
+              </span>
+            </span>
+          ))}
+        </span>
+      ) : null}
+      <span
+        aria-hidden="true"
+        className="col-start-2 row-start-1 text-lg leading-6 text-neutral-400 transition group-hover:translate-x-1 group-hover:text-[#0727bd] motion-reduce:transform-none sm:col-start-3"
+      >
+        →
+      </span>
+    </>
+  );
+}
+
 function DashboardLink({
   href,
   title,
   description,
+  status,
   tournament,
   includeTournament,
 }: Readonly<{
   href: string;
   title: string;
   description: string;
+  status?: DashboardStatusLine;
   tournament: AdminTournament;
   includeTournament?: boolean;
 }>) {
@@ -126,22 +178,9 @@ function DashboardLink({
     <Link
       href={destination}
       onClick={() => rememberTournament(tournament)}
-      className="group flex min-h-24 items-start justify-between gap-5 py-5 outline-none focus-visible:ring-2 focus-visible:ring-[#0727bd] focus-visible:ring-offset-4"
+      className={dashboardRowClass}
     >
-      <div>
-        <h3 className="font-semibold text-black group-hover:text-[#0727bd]">
-          {title}
-        </h3>
-        <p className="mt-1 max-w-xl text-sm leading-6 text-neutral-600">
-          {description}
-        </p>
-      </div>
-      <span
-        aria-hidden="true"
-        className="mt-0.5 text-lg text-neutral-400 transition group-hover:translate-x-1 group-hover:text-[#0727bd] motion-reduce:transform-none"
-      >
-        →
-      </span>
+      <DashboardRow title={title} description={description} status={status} />
     </Link>
   );
 }
@@ -225,6 +264,29 @@ export default function AdminPage() {
       pageState.tournaments[0]
     );
   }, [pageState, selectedTournamentId]);
+
+  // Progress lines are read-only extras: they load after the dashboard is authorized, ignore a
+  // late answer for a tournament that is no longer selected, and simply stay hidden on failure.
+  const [status, setStatus] = useState<
+    Readonly<{ tournamentId: string; lines: DashboardStatus }> | null
+  >(null);
+  const statusTournamentId = selectedTournament?.id ?? "";
+  const statusTournamentRounds = selectedTournament?.rounds ?? 0;
+  useEffect(() => {
+    if (!statusTournamentId) return;
+    let current = true;
+    void loadAdminDashboardStatus({
+      id: statusTournamentId,
+      rounds: statusTournamentRounds,
+    }).then((lines) => {
+      if (current) setStatus({ tournamentId: statusTournamentId, lines });
+    });
+    return () => {
+      current = false;
+    };
+  }, [statusTournamentId, statusTournamentRounds]);
+  const statusLines =
+    status && status.tournamentId === statusTournamentId ? status.lines : {};
 
   function selectTournament(id: string) {
     if (pageState.kind !== "AUTHORIZED") return;
@@ -342,24 +404,25 @@ export default function AdminPage() {
         ) : null}
 
         {pageState.kind === "AUTHORIZED" && selectedTournament ? (
-          <div className="py-8 sm:py-10">
-            <section className="grid gap-7 lg:grid-cols-[minmax(0,1fr)_18rem] lg:items-end">
-              <div>
-                <p className="text-sm font-medium text-neutral-600">
-                  Admin dashboard
-                </p>
-                <h1 className="mt-2 max-w-4xl text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
-                  {selectedTournament.name}
-                </h1>
-              </div>
-
+          <div className="mx-auto max-w-4xl py-8 sm:py-10">
+            <h1 className="text-4xl font-semibold leading-tight tracking-tight sm:text-5xl">
+              {selectedTournament.name}
+            </h1>
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+              <p className="text-sm text-neutral-600 sm:text-base">
+                {selectedTournament.format} · {selectedTournament.rounds}{" "}
+                {selectedTournament.rounds === 1 ? "round" : "rounds"}
+                {selectedTournament.rankingFormulaVersion === "legacy_v1"
+                  ? ` · ${rankingFormulaLabel(selectedTournament.rankingFormulaVersion)}`
+                  : ""}
+              </p>
               {pageState.tournaments.length > 1 ? (
-                <label className="block text-sm font-medium">
-                  Tournament
+                <label className="block text-sm">
+                  <span className="sr-only">Tournament</span>
                   <select
                     value={selectedTournament.id}
                     onChange={(event) => selectTournament(event.target.value)}
-                    className="mt-2 w-full rounded-md border border-neutral-400 bg-white px-3 py-2.5 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+                    className="w-full min-w-56 rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
                   >
                     {pageState.tournaments.map((tournament) => (
                       <option key={tournament.id} value={tournament.id}>
@@ -369,30 +432,7 @@ export default function AdminPage() {
                   </select>
                 </label>
               ) : null}
-            </section>
-
-            <dl className="mt-7 grid gap-x-8 gap-y-4 border-y border-neutral-300 py-5 text-sm sm:grid-cols-3">
-              <div>
-                <dt className="text-neutral-600">Format</dt>
-                <dd className="mt-1 font-semibold">
-                  {selectedTournament.format}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-neutral-600">Rounds</dt>
-                <dd className="mt-1 font-semibold">
-                  {selectedTournament.rounds}
-                </dd>
-              </div>
-              <div>
-                <dt className="text-neutral-600">Ranking method</dt>
-                <dd className="mt-1 font-semibold">
-                  {rankingFormulaLabel(
-                    selectedTournament.rankingFormulaVersion
-                  )}
-                </dd>
-              </div>
-            </dl>
+            </div>
 
             {/* Carried over from the retired Classic home: Official scoring requires the current
                 formula (the server enforces it; this keeps the warning visible). */}
@@ -407,107 +447,57 @@ export default function AdminPage() {
               </p>
             ) : null}
 
-            <div className="mt-10 grid gap-10 lg:grid-cols-[minmax(0,1.55fr)_minmax(17rem,0.75fr)] lg:gap-14">
-              <section aria-labelledby="workflow-heading">
-                <div className="max-w-2xl">
-                  <h2
-                    id="workflow-heading"
-                    className="text-2xl font-semibold"
-                  >
-                    Tournament workflow
-                  </h2>
-                  <p className="mt-2 text-sm leading-6 text-neutral-600">
-                    Move through the core tab-room sequence. Every destination
-                    revalidates your ADMIN membership against current data.
-                  </p>
-                </div>
+            <nav aria-labelledby="workflow-heading" className="mt-8">
+              <h2 id="workflow-heading" className="sr-only">
+                Tournament workflow
+              </h2>
+              {dashboardGroups.map((group) => (
+                <section key={group.label} aria-label={group.label}>
+                  <p className="pb-1 pt-5 text-xs text-neutral-500">{group.label}</p>
+                  <ul className="divide-y divide-neutral-200 border-y border-t-neutral-400 border-b-neutral-200">
+                    {group.links.map((link) => (
+                      <li key={link.href}>
+                        <DashboardLink
+                          {...link}
+                          status={
+                            "status" in link
+                              ? statusLines[link.status as DashboardStatusKey]
+                              : undefined
+                          }
+                          tournament={selectedTournament}
+                        />
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
 
-                <ol className="mt-5 divide-y divide-neutral-300 border-y border-neutral-300">
-                  {workflowLinks.map((link, index) => (
-                    <li
-                      key={link.href}
-                      className="grid grid-cols-[2rem_minmax(0,1fr)] gap-3"
-                    >
-                      <span
-                        className="pt-5 text-sm font-semibold text-[#0727bd]"
-                        aria-hidden="true"
+              {/* Beta-only tools. Official's legacy setup page is retired (it redirects here). */}
+              {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta" ? (
+                <section aria-label="Beta tools">
+                  <p className="pb-1 pt-5 text-xs text-neutral-500">Beta tools</p>
+                  <ul className="divide-y divide-neutral-200 border-y border-t-neutral-400 border-b-neutral-200">
+                    {betaTools.map((link) => (
+                      <li key={link.href}>
+                        <DashboardLink {...link} tournament={selectedTournament} />
+                      </li>
+                    ))}
+                    <li>
+                      <Link
+                        href="/setup"
+                        onClick={() => rememberTournament(selectedTournament)}
+                        className={dashboardRowClass}
                       >
-                        {index + 1}
-                      </span>
-                      <DashboardLink
-                        {...link}
-                        tournament={selectedTournament}
-                      />
+                        <DashboardRow
+                          title="Review tournament setup"
+                          description="Create a tournament and see its saved formula"
+                        />
+                      </Link>
                     </li>
-                  ))}
-                </ol>
-              </section>
-
-              <div className="space-y-9 lg:border-l lg:border-neutral-300 lg:pl-9">
-                <section aria-labelledby="round-tools-heading">
-                  <h2
-                    id="round-tools-heading"
-                    className="text-lg font-semibold"
-                  >
-                    Round operations
-                  </h2>
-                  <div className="mt-2 divide-y divide-neutral-200">
-                    {roundTools.map((link) => (
-                      <DashboardLink
-                        key={link.href}
-                        {...link}
-                        tournament={selectedTournament}
-                      />
-                    ))}
-                  </div>
+                  </ul>
                 </section>
-
-                <section aria-labelledby="results-tools-heading">
-                  <h2
-                    id="results-tools-heading"
-                    className="text-lg font-semibold"
-                  >
-                    Results and awards
-                  </h2>
-                  <div className="mt-2 divide-y divide-neutral-200">
-                    {resultsTools.map((link) => (
-                      <DashboardLink
-                        key={link.href}
-                        {...link}
-                        tournament={selectedTournament}
-                      />
-                    ))}
-                  </div>
-                </section>
-
-                <section
-                  className="border-t border-neutral-300 pt-6"
-                  aria-labelledby="configuration-heading"
-                >
-                  <h2
-                    id="configuration-heading"
-                    className="text-lg font-semibold"
-                  >
-                    Tournament configuration
-                  </h2>
-                  <p className="mt-2 text-sm leading-6 text-neutral-600">
-                    Review the active tournament and its saved ranking method.
-                    Tournament creation remains a separate operator-controlled
-                    action.
-                  </p>
-                  {/* Official's legacy setup page is retired (it redirects here). */}
-                  {PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta" ? (
-                  <Link
-                    href="/setup"
-                    onClick={() => rememberTournament(selectedTournament)}
-                    className="mt-4 inline-flex text-sm font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd]"
-                  >
-                    Review tournament setup
-                  </Link>
-                  ) : null}
-                </section>
-              </div>
-            </div>
+              ) : null}
+            </nav>
           </div>
         ) : null}
 
