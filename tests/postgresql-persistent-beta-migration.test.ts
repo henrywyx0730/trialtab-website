@@ -1180,7 +1180,13 @@ test("CLI fails closed without a TTY and without valid arguments, before any net
   const badArgs = runCli(["migrate"]);
   assert.match(badArgs.stderr, /^pb-migration: FAIL stage=CONFIG_INVALID reason=arguments writes=none\n$/u);
   const forbidden = runCli(["validate", "--baseline", "/tmp/x.json"], { PGPASSWORD: "secret" });
-  assert.match(forbidden.stderr, /^pb-migration: FAIL stage=CONFIG_INVALID reason=env\.forbidden-variable writes=none\n$/u);
+  // The forbidden-variable check runs after the host check, so other hosts refuse the host first.
+  assert.match(
+    forbidden.stderr,
+    onRequiredHost
+      ? /^pb-migration: FAIL stage=CONFIG_INVALID reason=env\.forbidden-variable writes=none\n$/u
+      : /^pb-migration: FAIL stage=LOCAL_MIGRATION_MISMATCH reason=platform writes=none\n$/u
+  );
   for (const result of [noTty, badArgs, forbidden]) {
     assert.equal(result.stdout, "");
     assert.doesNotMatch(result.stderr, /acl-recovery:/u);
