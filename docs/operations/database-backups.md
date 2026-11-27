@@ -39,14 +39,18 @@ shasum -a 256 -c <backup-name>.dump.gpg.sha256
 security find-generic-password -s trialtab-backup-passphrase -w \
   | gpg --batch --pinentry-mode loopback --passphrase-fd 0 \
         --decrypt --output backup.dump <backup-name>.dump.gpg
-pg_restore --list backup.dump | head
+# Neon's internal cloud_admin default privileges cannot be restored by neondb_owner; skip them.
+pg_restore --list backup.dump | grep -v 'DEFAULT ACL' > restore.list
 ```
 
 Keep decrypted dumps out of iCloud-synced folders and out of this repository, and delete them when you are done. They contain participant names, emails, and password hashes.
 
-You need a PostgreSQL 18 client (`brew install libpq`).
+You need a PostgreSQL 18 client and GnuPG (`brew install libpq gnupg`).
 
 ## Restore
+
+This procedure was rehearsed on 2026-11-27 against a scratch branch: 24 of 26 tables matched `main` exactly, the two token tables came back empty as intended, and the runtime role's grants were restored.
+
 
 Never restore over production without first preserving its current state.
 
@@ -57,6 +61,7 @@ Never restore over production without first preserving its current state.
 
    ```bash
    pg_restore --clean --if-exists --no-owner --single-transaction \
+     --exit-on-error --use-list=restore.list \
      --dbname "<scratch branch neondb_owner direct URL>" backup.dump
    ```
 
@@ -73,10 +78,11 @@ Use this only when the live data is unusable.
 
    ```bash
    pg_restore --clean --if-exists --no-owner --single-transaction \
+     --exit-on-error --use-list=restore.list \
      --dbname "<main neondb_owner direct URL>" backup.dump
    ```
 
-   `--single-transaction` rolls back the whole restore if any statement fails.
+   `--single-transaction` rolls back the whole restore if any statement fails. If the restore stops with an error, nothing was changed.
 4. Verify:
    - row counts for `Tournament`, `Pairing`, `Ballot`, and `BallotRevision`;
    - that `_prisma_migrations` matches the deployed code;
