@@ -110,3 +110,46 @@ test("Ballot Review translates lifecycle conflicts into operation-specific guida
     "TrialTab could not reopen this Ballot. Try again."
   );
 });
+
+test("Ballot Review list loads report failures instead of rendering error bodies", async () => {
+  const { loadBallotReviewList } = await import("../lib/ballots/ballot-review-errors");
+  const respond = (status: number, body: unknown) => async () =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  assert.deepEqual(await loadBallotReviewList("/api/ballots", respond(200, [{ id: "b" }])), {
+    kind: "OK",
+    items: [{ id: "b" }],
+  });
+
+  const expired = await loadBallotReviewList("/api/ballots", respond(401, { error: "AUTHENTICATION_REQUIRED" }));
+  assert.equal(expired.kind, "ERROR");
+  assert.match(expired.kind === "ERROR" ? expired.message : "", /Sign in again/);
+
+  const forbidden = await loadBallotReviewList("/api/ballots", respond(403, { error: "FORBIDDEN" }));
+  assert.match(forbidden.kind === "ERROR" ? forbidden.message : "", /no longer authorized/);
+
+  for (const failing of [
+    respond(500, { error: "INTERNAL" }),
+    respond(200, { error: "unexpected object" }),
+    async () => new Response("<html>", { status: 200 }),
+    async () => { throw new TypeError("Failed to fetch"); },
+  ]) {
+    const result = await loadBallotReviewList("/api/ballots", failing);
+    assert.equal(result.kind, "ERROR");
+    assert.match(result.kind === "ERROR" ? result.message : "", /could not load/);
+  }
+});
+
+test("Ballot Review page guards every list load and every mutation request", async () => {
+  const { readFileSync } = await import("node:fs");
+  const page = readFileSync("app/ballot-review/page.tsx", "utf8");
+  // No raw res.json() of a list response reaches React state.
+  assert.doesNotMatch(page, /await (pairingsRes|ballotsRes|res)\.json\(\);\n/);
+  assert.match(page, /loadBallotReviewList\(\s*"\/api\/tournaments"/);
+  assert.match(page, /loadBallotReviewList\(\s*`\/api\/pairings\?tournamentId=/);
+  assert.match(page, /loadBallotReviewList\(\s*`\/api\/ballots\?tournamentId=/);
+  // The empty state is not claimed when the list failed to load.
+  assert.match(page, /filteredBallots\.length === 0 && listNotice\?\.kind !== "ERROR"/);
+  // A network failure during delete or reopen is reported, not thrown away.
+  assert.equal((page.match(/ballotReviewUnconfirmedMessage\("(DELETE|REOPEN)"\)/g) ?? []).length, 2);
+});

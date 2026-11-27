@@ -209,10 +209,19 @@ export function purgeRecoveryDrafts(storage: RecoveryStorage, keepUserId: string
 
 export function classifyRecovery(
   draft: RecoveryDraft,
-  server: Readonly<{ ballotId: string | null; revisionNumber: number | null; submitted: boolean }>
+  server: Readonly<{ ballotId: string | null; revisionNumber: number | null; submitted: boolean }>,
+  // false after the Judge reloads on purpose: the saved Ballot is shown and the
+  // device copy is offered, so a reload never silently re-applies or loses it.
+  options: Readonly<{ applyAutomatically?: boolean }> = {}
 ): RecoveryDecision {
   if (server.submitted) return "DISCARD";
-  if (draft.ballotId === server.ballotId && draft.baseRevision === server.revisionNumber) return "APPLY";
+  if (
+    options.applyAutomatically !== false &&
+    draft.ballotId === server.ballotId &&
+    draft.baseRevision === server.revisionNumber
+  ) {
+    return "APPLY";
+  }
   return "OFFER";
 }
 

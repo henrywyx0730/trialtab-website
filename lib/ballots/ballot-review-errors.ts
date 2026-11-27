@@ -79,3 +79,46 @@ export function ballotReviewErrorMessage(
     ? "TrialTab could not reopen this Ballot. Try again."
     : "TrialTab could not delete this Ballot. Try again.";
 }
+
+// Read-only list loads (tournaments, Pairings, Ballots). A failed or unexpected
+// response becomes a message; an error body never reaches the rendered list.
+export type BallotReviewListResult =
+  | Readonly<{ kind: "OK"; items: unknown[] }>
+  | Readonly<{ kind: "ERROR"; message: string }>;
+
+export function ballotReviewLoadErrorMessage(status?: number) {
+  if (status === 401) {
+    return "Your Session expired. Sign in again to load Ballot Review.";
+  }
+  if (status === 403) {
+    return "Your account is no longer authorized to review Ballots for this tournament.";
+  }
+  return "TrialTab could not load Ballot Review. Nothing was changed. Check your connection and reload the page.";
+}
+
+export async function loadBallotReviewList(
+  url: string,
+  fetchImplementation: (input: string) => Promise<Response> = (input) => fetch(input)
+): Promise<BallotReviewListResult> {
+  let response: Response;
+  try {
+    response = await fetchImplementation(url);
+  } catch {
+    return { kind: "ERROR", message: ballotReviewLoadErrorMessage() };
+  }
+  if (!response.ok) {
+    return { kind: "ERROR", message: ballotReviewLoadErrorMessage(response.status) };
+  }
+  const body: unknown = await response.json().catch(() => null);
+  if (!Array.isArray(body)) {
+    return { kind: "ERROR", message: ballotReviewLoadErrorMessage() };
+  }
+  return { kind: "OK", items: body };
+}
+
+// The request may or may not have reached TrialTab (connection lost).
+export function ballotReviewUnconfirmedMessage(operation: BallotReviewOperation) {
+  return operation === "REOPEN"
+    ? "TrialTab could not confirm whether this Ballot was reopened. Reload Ballot Review to check its status before trying again."
+    : "TrialTab could not confirm whether this Ballot was deleted. Reload Ballot Review to check before trying again.";
+}

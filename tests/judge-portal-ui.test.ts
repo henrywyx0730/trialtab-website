@@ -52,3 +52,20 @@ test("Judge Portal uses an accessible modal and explicit notices", () => {
   assert.match(source, /notice\.kind === "ERROR"/);
   assert.match(source, /\{props\.entries\.length\} assigned/);
 });
+
+test("Refresh after a save conflict keeps this device's unsaved changes and offers them back", () => {
+  const refresh = source.slice(
+    source.indexOf("async function refreshSelectedBallot()"),
+    source.indexOf("function restoreFocusAfterSubmissionDialog()")
+  );
+  assert.ok(refresh.length > 0);
+  // A lost save confirmation followed by a conflict must not wipe the device copy.
+  assert.doesNotMatch(refresh, /clearOpenRecoveryDraft\(\)/);
+  assert.doesNotMatch(refresh, /Discard unsaved changes/);
+  assert.match(refresh, /stay on this device/);
+  assert.match(refresh, /recover: true, offerOnly: hadUnsavedChanges/);
+  assert.match(source, /applyAutomatically: !options\.offerOnly/);
+  const conflict = source.slice(source.indexOf('if (kind === "CONFLICT")'), source.indexOf('if (kind === "FORBIDDEN")'));
+  assert.match(conflict, /Refresh/);
+  assert.match(conflict, /stay on this device/);
+});

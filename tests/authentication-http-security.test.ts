@@ -43,6 +43,33 @@ test("pre-authentication mutation guard requires exact same-origin JSON", () => 
     validatePreAuthenticationMutationRequest(post(), origin)
   );
 
+  // Safari before 16.4 sends no Sec-Fetch-Site; the exact Origin and JSON checks still apply.
+  const withoutFetchMetadata = (changes: Record<string, string> = {}) => {
+    const request = post("{}", changes);
+    const headers = new Headers(request.headers);
+    headers.delete("sec-fetch-site");
+    return new Request(request.url, { method: "POST", headers, body: "{}" });
+  };
+  assert.doesNotThrow(() =>
+    validatePreAuthenticationMutationRequest(withoutFetchMetadata(), origin)
+  );
+  expectHttpError(
+    () =>
+      validatePreAuthenticationMutationRequest(
+        withoutFetchMetadata({ origin: "https://attacker.example" }),
+        origin
+      ),
+    "REQUEST_REJECTED"
+  );
+  expectHttpError(
+    () =>
+      validatePreAuthenticationMutationRequest(
+        withoutFetchMetadata({ "content-type": "text/plain" }),
+        origin
+      ),
+    "REQUEST_REJECTED"
+  );
+
   for (const invalidOrigin of [
     "",
     "null",

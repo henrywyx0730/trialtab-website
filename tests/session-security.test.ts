@@ -126,8 +126,14 @@ test("authenticated mutation validation enforces origin, metadata, JSON, and exa
   const missingMetadata = {...headers} as Record<string,string>;
   delete missingMetadata["sec-fetch-site"];
   const input = {request: new Request("https://numt.example/api/future",{method: "POST",headers:missingMetadata}),configuration:configuration(),session,user:{status:"ACTIVE"},csrfKeyring:ring,now};
-  assert.throws(() => validateAuthenticatedMutationRequest(input));
-  assert.equal(validateAuthenticatedMutationRequest({...input,allowMissingFetchMetadata:true}).kind,"PROTECTED_MUTATION");
+  // Safari before 16.4 sends no Fetch Metadata. The exact Origin, JSON content type, and
+  // session-bound CSRF token still protect the request, so an absent header is accepted.
+  assert.equal(validateAuthenticatedMutationRequest(input).kind,"PROTECTED_MUTATION");
+  const missingMetadataBadOrigin = {...missingMetadata, origin: "https://attacker.example"};
+  assert.throws(() => validateAuthenticatedMutationRequest({...input,request:new Request("https://numt.example/api/future",{method:"POST",headers:missingMetadataBadOrigin})}));
+  const missingMetadataNoToken = {...missingMetadata} as Record<string,string>;
+  delete missingMetadataNoToken["x-numt-csrf"];
+  assert.throws(() => validateAuthenticatedMutationRequest({...input,request:new Request("https://numt.example/api/future",{method:"POST",headers:missingMetadataNoToken})}));
 });
 
 test("session and CSRF facades are server-only and no route imports them yet", () => {
