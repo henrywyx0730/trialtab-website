@@ -100,7 +100,7 @@ test("Vercel builds production only; previews have no database and are skipped",
   // Vercel skips the build when the ignore command exits 0 and builds when it exits non-zero.
   const exitCode = (vercelEnv: string) =>
     spawnSync("sh", ["-c", vercel.ignoreCommand], {
-      env: { PATH: process.env.PATH ?? "", VERCEL_ENV: vercelEnv },
+      env: { PATH: process.env.PATH ?? "", VERCEL_ENV: vercelEnv } as unknown as NodeJS.ProcessEnv,
     }).status;
   assert.equal(exitCode("production"), 1);
   assert.equal(exitCode("preview"), 0);
