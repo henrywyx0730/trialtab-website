@@ -26,6 +26,9 @@ export function championshipErrorMessage(
   if (error === "MUTATION_CONFLICT" && operation === "SAVE_FINALISTS") {
     return "The finalists cannot change after championship ballots are saved.";
   }
+  if (error === "DUPLICATE_JUDGE_BALLOT") {
+    return "This championship round already has a saved ballot from this Judge, so it was not saved again. Reload the page to see it, and correct that ballot if it needs changes.";
+  }
   if (error === "INVALID_SCORING") {
     return "Complete every score with a whole number from 0 to 10.";
   }
@@ -45,5 +48,5 @@ export function championshipErrorMessage(
   }
   return operation === "SAVE_FINALISTS"
     ? "TrialTab could not save the championship pairing. Try again."
-    : "TrialTab could not save this championship ballot. Try again.";
+    : "TrialTab could not confirm this championship ballot was saved. Reload the page to check before saving it again.";
 }

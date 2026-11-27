@@ -1355,3 +1355,216 @@ test("ADMIN paper entry and corrections never accept a missing score", () =>
       "INVALID_SCORING"
     );
   }));
+
+function scoresWithoutComments(offset = 0): BallotScoreInput[] {
+  return completeScores(offset).map(({ side, category, slot, value }) => ({
+    side,
+    category,
+    slot,
+    value,
+  }));
+}
+
+test("ADMIN correction keeps General Comments, score Comments and awards it was not sent", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: commentedScores("Judge wrote"),
+      awardNominations: [
+        { category: "attorney", side: "P", rank: 1, studentName: "Alice" },
+        { category: "witness", side: "D", rank: 2, studentName: "Bob" },
+      ],
+      generalComments: "Both teams were well prepared.",
+    });
+    assert.equal(created.ballot.winnerTeamId, "team-a1");
+
+    // Scores without a comment key and no awards or General Comments, as the
+    // Championship page and the Paper Ballot correction send them. The new
+    // scores flip the winner to the defense.
+    const corrected = await lifecycle.correctSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: created.ballot.id,
+      expectedRevisionNumber: 1,
+      reason: "Prosecution opening was copied wrong",
+      judgeName: "Paper Judge",
+      scores: scoresWithoutComments(-3),
+    });
+
+    assert.equal(corrected.ballot.generalComments, "Both teams were well prepared.");
+    assert.equal(corrected.ballot.winnerTeamId, "team-a2");
+    assert.equal(corrected.ballot.scores.length, completeScores().length);
+    for (const score of corrected.ballot.scores) {
+      assert.equal(
+        score.comment,
+        `Judge wrote ${score.side} ${score.category} ${score.slot ?? "none"}`
+      );
+    }
+    const awards = await database.awardNomination.findMany({
+      where: { ballotId: created.ballot.id },
+      orderBy: { category: "asc" },
+    });
+    assert.deepEqual(
+      awards.map(({ category, side, rank, studentName, points }) => ({
+        category,
+        side,
+        rank,
+        studentName,
+        points,
+      })),
+      [
+        // Rank points stay; the winner bonus follows the corrected winner.
+        { category: "attorney", side: "P", rank: 1, studentName: "Alice", points: 4 },
+        { category: "witness", side: "D", rank: 2, studentName: "Bob", points: 4 },
+      ]
+    );
+  }));
+
+test("ADMIN correction still clears General Comments, score Comments and awards sent empty", () =>
+  fixture(async ({ lifecycle }) => {
+    const created = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: commentedScores("Judge wrote"),
+      awardNominations: [
+        { category: "attorney", side: "P", rank: 1, studentName: "Alice" },
+      ],
+      generalComments: "Remove me",
+    });
+
+    const corrected = await lifecycle.correctSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: created.ballot.id,
+      expectedRevisionNumber: 1,
+      reason: "Clear feedback entered on the wrong ballot",
+      judgeName: "Paper Judge",
+      scores: completeScores().map((score) => ({ ...score, comment: null })),
+      awardNominations: [],
+      generalComments: null,
+    });
+
+    assert.equal(corrected.ballot.generalComments, null);
+    assert.ok(corrected.ballot.scores.every((score) => score.comment === null));
+    assert.equal(corrected.ballot.awardNominations.length, 0);
+  }));
+
+test("a second submitted paper Ballot from the same Judge on one pairing is refused", () =>
+  fixture(async ({ database, lifecycle }) => {
+    await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    await rejectsWithCode(
+      lifecycle.createAdminPaperBallot({
+        userId: "admin-user",
+        pairingId: "pairing-a",
+        judgeName: "  paper   JUDGE ",
+        scores: completeScores(1),
+        awardNominations: [],
+      }),
+      "DUPLICATE_JUDGE_BALLOT"
+    );
+
+    // Other Judges on the same pairing and the same Judge elsewhere still work.
+    await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Second Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await database.pairing.create({
+      data: {
+        id: "pairing-a-round-2",
+        tournamentId: "tournament-a",
+        roundNumber: 2,
+        prosecutionId: "team-a2",
+        defenseId: "team-a1",
+      },
+    });
+    await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a-round-2",
+      judgeName: "Paper Judge",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(await database.ballot.count({ where: { pairingId: "pairing-a" } }), 2);
+  }));
+
+test("a paper Ballot cannot double count a Judge's submitted online Ballot but may replace a reopened one", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const draft = await lifecycle.createJudgeDraft({
+      userId: "judge-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    await lifecycle.submitJudgeBallot({
+      userId: "judge-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 1,
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+
+    await rejectsWithCode(
+      lifecycle.createAdminPaperBallot({
+        userId: "admin-user",
+        pairingId: "pairing-a",
+        judgeName: "Judge A",
+        scores: completeScores(),
+        awardNominations: [],
+      }),
+      "DUPLICATE_JUDGE_BALLOT"
+    );
+
+    await lifecycle.reopenSubmittedBallotAsAdmin({
+      userId: "admin-user",
+      ballotId: draft.ballot.id,
+      expectedRevisionNumber: 2,
+      reason: "Judge left before resubmitting",
+    });
+    const replacement = await lifecycle.createAdminPaperBallot({
+      userId: "admin-user",
+      pairingId: "pairing-a",
+      judgeName: "Judge A",
+      scores: completeScores(),
+      awardNominations: [],
+    });
+    assert.equal(replacement.ballot.lifecycleStatus, "SUBMITTED");
+    assert.equal(
+      await database.ballot.count({
+        where: { pairingId: "pairing-a", lifecycleStatus: "SUBMITTED" },
+      }),
+      1
+    );
+  }));
+
+test("a double-submitted paper Ballot is stored once", () =>
+  fixture(async ({ database, lifecycle }) => {
+    const submit = () =>
+      lifecycle.createAdminPaperBallot({
+        userId: "admin-user",
+        pairingId: "pairing-a",
+        judgeName: "Paper Judge",
+        scores: completeScores(),
+        awardNominations: [],
+      });
+    const results = await Promise.allSettled([submit(), submit()]);
+
+    assert.equal(results.filter((result) => result.status === "fulfilled").length, 1);
+    const rejected = results.find((result) => result.status === "rejected");
+    assert.ok(rejected && rejected.status === "rejected");
+    assert.ok(rejected.reason instanceof BallotLifecycleError);
+    assert.equal(rejected.reason.code, "DUPLICATE_JUDGE_BALLOT");
+    assert.equal(await database.ballot.count({ where: { pairingId: "pairing-a" } }), 1);
+  }));

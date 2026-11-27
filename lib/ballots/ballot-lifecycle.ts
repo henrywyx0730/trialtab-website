@@ -31,6 +31,16 @@ type BallotContentInput = Readonly<{
   generalComments?: string | null;
 }>;
 
+// An ADMIN correction keeps whatever it does not send: General Comments, the
+// Comment of any score sent without a `comment` key, and award nominations.
+// Sending null or [] still clears them.
+type AdminCorrectionContentInput = Readonly<{
+  judgeName: string;
+  scores: readonly BallotScoreInput[];
+  awardNominations?: readonly BallotAwardInput[];
+  generalComments?: string | null;
+}>;
+
 type JudgeBallotContentInput = Readonly<{
   scores: readonly BallotScoreInput[];
   awardNominations: readonly BallotAwardInput[];
@@ -49,6 +59,7 @@ export type BallotLifecycleErrorCode =
   | "INVALID_TRANSITION"
   | "CONCURRENT_MODIFICATION"
   | "COMMITTED_HISTORY"
+  | "DUPLICATE_JUDGE_BALLOT"
   | "SERVICE_UNAVAILABLE";
 
 const messages: Record<BallotLifecycleErrorCode, string> = {
@@ -60,6 +71,8 @@ const messages: Record<BallotLifecycleErrorCode, string> = {
   INVALID_TRANSITION: "The ballot lifecycle transition is not permitted.",
   CONCURRENT_MODIFICATION: "The ballot changed during this operation.",
   COMMITTED_HISTORY: "Committed ballot history cannot be deleted.",
+  DUPLICATE_JUDGE_BALLOT:
+    "This pairing already has a submitted ballot from this Judge.",
   SERVICE_UNAVAILABLE: "The ballot service is unavailable.",
 };
 
@@ -117,6 +130,11 @@ function requireJudgeName(value: string) {
   const judgeName = typeof value === "string" ? value.trim() : "";
   if (!judgeName) reject("INVALID_INPUT");
   return judgeName;
+}
+
+// Case, spacing and Unicode width never make two names different Judges.
+function judgeIdentityKey(name: string) {
+  return name.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
 }
 
 function requireReason(value: string) {
@@ -335,6 +353,46 @@ function snapshot(state: BallotState) {
       rank: award.rank,
       points: award.points,
     })),
+  };
+}
+
+function withPreservedFeedback(
+  ballot: BallotState,
+  input: AdminCorrectionContentInput
+): BallotContentInput {
+  const existingComments = new Map(
+    ballot.scores.map((score) => [
+      scoreKey({
+        side: score.side as BallotScoreInput["side"],
+        category: score.category,
+        slot: score.slot,
+      }),
+      score.comment,
+    ])
+  );
+  return {
+    judgeName: input.judgeName,
+    // JSON cannot carry undefined, so an undefined comment was never sent.
+    scores: Array.isArray(input.scores)
+      ? input.scores.map((score) =>
+          score && typeof score === "object" && score.comment === undefined
+            ? { ...score, comment: existingComments.get(scoreKey(score)) ?? null }
+            : score
+        )
+      : input.scores,
+    awardNominations:
+      input.awardNominations === undefined
+        ? ballot.awardNominations.map((award) => ({
+            category: award.category as BallotAwardInput["category"],
+            side: award.side as BallotAwardInput["side"],
+            rank: award.rank,
+            studentName: award.studentName,
+          }))
+        : input.awardNominations,
+    generalComments:
+      input.generalComments === undefined
+        ? ballot.generalComments
+        : input.generalComments,
   };
 }
 
@@ -690,10 +748,24 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     const scores = normalizeScores(input.scores, pairing.tournament.format, true);
     const awards = normalizeAwards(input.awardNominations);
     const facts = calculateFacts(pairing, scores);
+    const judgeName = requireJudgeName(input.judgeName);
+    // One Judge scores a pairing once. A second submitted Ballot under the same
+    // name is a double entry (a repeated click, or a retry after a lost
+    // response) that would count twice and can never be deleted. A REOPENED
+    // Ballot is not counted, so a paper replacement for it is still allowed.
+    // The service runs this Serializable, so concurrent entries cannot both pass.
+    const counted = await database.ballot.findMany({
+      where: { pairingId: pairing.id, lifecycleStatus: "SUBMITTED", submitted: true },
+      select: { judgeName: true },
+    });
+    const identity = judgeIdentityKey(judgeName);
+    if (counted.some((ballot) => judgeIdentityKey(ballot.judgeName) === identity)) {
+      reject("DUPLICATE_JUDGE_BALLOT");
+    }
     const created = await database.ballot.create({
       data: {
         pairingId: pairing.id,
-        judgeName: requireJudgeName(input.judgeName),
+        judgeName,
         prosecutionTotal: facts.prosecutionTotal,
         defenseTotal: facts.defenseTotal,
         winnerTeamId: facts.winnerTeamId,
@@ -821,7 +893,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     userId: string;
     ballotId: string;
     reason: string;
-  } & ExpectedRevision & BallotContentInput) {
+  } & ExpectedRevision & AdminCorrectionContentInput) {
     await requireAdminForBallot(input.userId, input.ballotId);
     const reason = requireReason(input.reason);
     const ballot = await loadBallot(database, input.ballotId);
@@ -837,7 +909,7 @@ function createTransactionOperations(database: Prisma.TransactionClient) {
     const updated = await replaceContent(
       database,
       ballot,
-      input,
+      withPreservedFeedback(ballot, input),
       "SUBMITTED",
       true
     );
@@ -933,7 +1005,11 @@ export function createBallotLifecycleService(input: { database: PrismaClient }) 
     ) => run((service) => service.submitJudgeBallot(value)),
     createAdminPaperBallot: (
       value: Parameters<ReturnType<typeof createTransactionOperations>["createAdminPaperBallot"]>[0]
-    ) => run((service) => service.createAdminPaperBallot(value)),
+    ) =>
+      run(
+        (service) => service.createAdminPaperBallot(value),
+        Prisma.TransactionIsolationLevel.Serializable
+      ),
     reopenSubmittedBallotAsAdmin: (
       value: Parameters<ReturnType<typeof createTransactionOperations>["reopenSubmittedBallotAsAdmin"]>[0]
     ) =>

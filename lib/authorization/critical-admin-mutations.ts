@@ -106,11 +106,19 @@ function errorResponse(error: unknown) {
       INVALID_TRANSITION: 409,
       CONCURRENT_MODIFICATION: 409,
       COMMITTED_HISTORY: 409,
+      DUPLICATE_JUDGE_BALLOT: 409,
       SERVICE_UNAVAILABLE: 503,
     };
     return response({ error: error.code }, statuses[error.code]);
   }
   return response({ error: "SERVICE_UNAVAILABLE" }, 503);
+}
+
+// undefined = not sent (keep the stored value); null or a string replaces it.
+function optionalGeneralComments(value: unknown) {
+  if (value === undefined) return undefined;
+  if (value === null || typeof value === "string") return value;
+  reject("INVALID_REQUEST");
 }
 
 function requiredString(value: unknown) {
@@ -674,7 +682,9 @@ export function createCriticalAdminMutationHandlers(
         reason: String(input.reason ?? ""),
         judgeName,
         scores: input.scores as BallotScoreInput[],
-        awardNominations: (input.awardNominations ?? []) as BallotAwardInput[],
+        // Omitted feedback is kept; only an explicit value replaces it.
+        awardNominations: input.awardNominations as BallotAwardInput[] | undefined,
+        generalComments: optionalGeneralComments(input.generalComments),
       });
       return response(
         { ...result.ballot, revisionNumber: result.revision.revisionNumber },
@@ -806,7 +816,7 @@ export function createCriticalAdminMutationHandlers(
           reason: String(input.reason ?? ""),
           judgeName,
           scores: input.scores as BallotScoreInput[],
-          awardNominations: [],
+          // The Championship form has no Comments or awards; keep any stored.
         });
       } else {
         await ballotLifecycle.createAdminPaperBallot({

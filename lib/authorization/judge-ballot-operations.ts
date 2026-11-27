@@ -99,6 +99,7 @@ function errorResponse(error: unknown) {
       INVALID_TRANSITION: 409,
       CONCURRENT_MODIFICATION: 409,
       COMMITTED_HISTORY: 409,
+      DUPLICATE_JUDGE_BALLOT: 409,
       SERVICE_UNAVAILABLE: 503,
     };
     return response({ error: error.code }, statuses[error.code]);

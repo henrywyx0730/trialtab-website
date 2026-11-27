@@ -118,6 +118,9 @@ function mutationMessage(
   result: Exclude<AdminBallotMutationResult, { kind: "SUCCESS" }>
 ) {
   if (result.kind === "CONFLICT") {
+    if (result.error === "DUPLICATE_JUDGE_BALLOT") {
+      return "This pairing already has a submitted ballot from this Judge, so this one was not saved. It may already have been entered. Check Ballot Review, and correct that ballot if it needs changes.";
+    }
     return result.error === "CONCURRENT_MODIFICATION"
       ? "This ballot changed after you opened it. Reload before correcting it."
       : "This ballot could not be submitted because its current state changed.";
@@ -126,7 +129,9 @@ function mutationMessage(
     return "Review every score and award nomination, then try again.";
   }
   if (result.kind === "UNAVAILABLE") {
-    return "TrialTab could not save this ballot. No success was recorded.";
+    // The connection can fail after the server saved the ballot, so never say
+    // it was not saved: a blind retry would enter it twice.
+    return "TrialTab could not confirm whether this ballot was saved. Check Ballot Review for this pairing before submitting it again.";
   }
   return "Your tournament access changed. Refresh the page to continue.";
 }

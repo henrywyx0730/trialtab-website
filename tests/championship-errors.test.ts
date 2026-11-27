@@ -9,6 +9,7 @@ const codes = [
   "MUTATION_CONFLICT",
   "CONCURRENT_MODIFICATION",
   "COMMITTED_HISTORY",
+  "DUPLICATE_JUDGE_BALLOT",
   "INVALID_SCORING",
   "REASON_REQUIRED",
   "INVALID_REQUEST",
@@ -54,4 +55,21 @@ test("saved championship ballots offer correction, not deletion", () => {
   assert.match(source, /Saved ballots are kept for audit/);
   assert.match(source, /championshipErrorMessage/);
   assert.doesNotMatch(source, /setMessage\(\s*data\.error \|\|/);
+});
+
+test("a repeated or unconfirmed championship ballot save points to the saved ballots", () => {
+  assert.match(
+    championshipErrorMessage("DUPLICATE_JUDGE_BALLOT", "SAVE_BALLOT"),
+    /already has a saved ballot from this Judge/
+  );
+  assert.match(
+    championshipErrorMessage(undefined, "SAVE_BALLOT"),
+    /could not confirm/
+  );
+});
+
+test("the championship save button cannot send a ballot twice", () => {
+  const source = readFileSync("app/championship/page.tsx", "utf8");
+  assert.match(source, /savingBallotIndex/);
+  assert.match(source, /disabled=\{savingBallotIndex !== null\}/);
 });

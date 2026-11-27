@@ -997,6 +997,65 @@ test("ADMIN championship mutations remain scoped and return current championship
     assert.equal(await database.ballot.count({ where: { id: newBallot.id } }), 1);
   }));
 
+test("a repeated championship ballot save is refused instead of counting twice", () =>
+  fixture(async ({ database, handlers, request }) => {
+    const save = () =>
+      handlers.saveChampionshipBallot(
+        request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "New Final Judge", scores: scores(10, 9) } })
+      );
+    assert.equal((await save()).status, 200);
+    const repeated = await save();
+    assert.equal(repeated.status, 409);
+    assert.deepEqual(await repeated.json(), { error: "DUPLICATE_JUDGE_BALLOT" });
+    assert.equal(
+      await database.ballot.count({ where: { pairingId: "championship-a", judgeName: "New Final Judge" } }),
+      1
+    );
+  }));
+
+test("ADMIN corrections keep Judge feedback the correction form does not send", () =>
+  fixture(async ({ database, handlers, request }) => {
+    assert.equal(
+      (await handlers.saveChampionshipBallot(
+        request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", judgeName: "Commenting Judge", scores: scores(10, 9) } })
+      )).status,
+      200
+    );
+    const ballot = await database.ballot.findFirstOrThrow({ where: { pairingId: "championship-a", judgeName: "Commenting Judge" } });
+    await database.ballot.update({ where: { id: ballot.id }, data: { generalComments: "Strong final." } });
+    await database.score.updateMany({ where: { ballotId: ballot.id, category: "opening", side: "P" }, data: { comment: "Clear theory." } });
+    await database.awardNomination.create({
+      data: { ballotId: ballot.id, teamId: "team-a1", studentName: "Member A", category: "attorney", side: "P", rank: 1, points: 5 },
+    });
+
+    // The Championship page sends scores without comments and no awards.
+    const championship = await handlers.saveChampionshipBallot(
+      request({ method: "PUT", path: "/api/championship", userId: "admin-a", body: { pairingId: "championship-a", ballotId: ballot.id, expectedRevisionNumber: 1, reason: "Score typo", judgeName: "Commenting Judge", scores: scores(9, 9) } })
+    );
+    assert.equal(championship.status, 200);
+    const afterChampionship = await database.ballot.findUniqueOrThrow({
+      where: { id: ballot.id },
+      include: { scores: true, awardNominations: true },
+    });
+    assert.equal(afterChampionship.generalComments, "Strong final.");
+    assert.equal(afterChampionship.scores.find((score) => score.side === "P" && score.category === "opening")?.comment, "Clear theory.");
+    assert.equal(afterChampionship.awardNominations.length, 1);
+    // Paper Ballot Entry sends scores and awards but no General Comments.
+    const paperEntry = await handlers.updateBallot(
+      request({ method: "PUT", path: "/api/ballots", userId: "admin-a", body: { ballotId: ballot.id, expectedRevisionNumber: 2, reason: "Second typo", judgeName: "Commenting Judge", scores: scores(10, 8).map((score) => ({ ...score, comment: score.side === "P" && score.category === "opening" ? "Clear theory." : null })), awardNominations: [{ category: "attorney", side: "P", rank: 1, studentName: "Member A" }] } })
+    );
+    assert.equal(paperEntry.status, 200);
+
+    const stored = await database.ballot.findUniqueOrThrow({
+      where: { id: ballot.id },
+      include: { scores: true, awardNominations: true },
+    });
+    assert.equal(stored.generalComments, "Strong final.");
+    assert.equal(stored.scores.find((score) => score.side === "P" && score.category === "opening")?.comment, "Clear theory.");
+    assert.equal(stored.awardNominations.length, 1);
+    assert.equal(stored.awardNominations[0].studentName, "Member A");
+  }));
+
 test("live membership changes take effect on the next mutation without logout", () =>
   fixture(async ({ database, handlers, request }) => {
     async function rename(name: string) {
