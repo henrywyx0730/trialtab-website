@@ -31,6 +31,7 @@ import {
   PB_PRE_TABLES,
   PB_QUERIES,
   PB_RUNTIME_GRANT_STATEMENT,
+  PB_REQUIRED_HOST,
   PB_TARGET,
   PB_TARGET_COMPLETE_ACL,
   PB_WRITE_FREE_ATTESTATION,
@@ -573,7 +574,9 @@ async function run(options: RunOptions) {
     saveBaseline: options.mode === "preflight" ? async (b) => { savedBaseline = structuredClone(b); } : undefined,
     loadCheckpoint: options.mode === "dry-run" || options.mode === "migrate" ? async () => structuredClone(options.checkpoint) : undefined,
     saveCheckpoint: options.mode === "checkpoint-verify" ? async (r) => { savedCheckpoint = structuredClone(r); } : undefined,
-    host: options.host ? () => options.host! : undefined,
+    // The tool runs only on the operator's macOS arm64 host. Tests exercise its logic on any
+    // CI host by reporting that host; refusal of other hosts has its own test below.
+    host: () => options.host ?? PB_REQUIRED_HOST,
     runGuardedMigration: async (env, onStarted) => {
       migrationCalls.push(env);
       if (options.spawned !== false) onStarted();
@@ -1168,8 +1171,12 @@ test("CLI fails closed without a TTY and without valid arguments, before any net
   const noTty = runCli(["postflight", "--baseline", "/tmp/trialtab-pb-test-missing.json"]);
   assert.equal(noTty.status, 1);
   // Since 0003 is committed, this 0002-only runner refuses the checkout at its
-  // local migration check, before reading the baseline or any network call.
-  assert.match(noTty.stderr, /^pb-migration: FAIL stage=LOCAL_MIGRATION_MISMATCH reason=migration-directories writes=none\n$/u);
+  // local migration check, before reading the baseline or any network call. On any
+  // host other than macOS arm64 (for example CI) it refuses the host even earlier.
+  const onRequiredHost =
+    process.platform === PB_REQUIRED_HOST.platform && process.arch === PB_REQUIRED_HOST.arch;
+  const refusal = onRequiredHost ? "migration-directories" : "platform";
+  assert.match(noTty.stderr, new RegExp(`^pb-migration: FAIL stage=LOCAL_MIGRATION_MISMATCH reason=${refusal} writes=none\\n$`, "u"));
   const badArgs = runCli(["migrate"]);
   assert.match(badArgs.stderr, /^pb-migration: FAIL stage=CONFIG_INVALID reason=arguments writes=none\n$/u);
   const forbidden = runCli(["validate", "--baseline", "/tmp/x.json"], { PGPASSWORD: "secret" });
