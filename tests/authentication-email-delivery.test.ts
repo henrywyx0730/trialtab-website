@@ -104,7 +104,12 @@ test("ambiguous provider failure leaves the challenge active and exposes only bo
   const result=await service.issueAndSend({purpose:"SIGN_IN",email:"active@example.test",now});
   assert.deepEqual(result.delivery,{kind:"FAILED",providerName:"email-provider",failureCode:"EMAIL_SENDER_FAILED",failureMessage:"Authentication email sender failed."});
   assert.equal((await db.authenticationChallenge.findUniqueOrThrow({where:{id:result.challenge.id}})).status,"ACTIVE");assert.equal(await db.session.count(),0);
-  assert.doesNotMatch(JSON.stringify(result),/[A-Z2-9]{4}-[A-Z2-9]{4}|Provider leaked/);
+  // Check for the exact OTP that was sent: a generic OTP-shaped pattern also matches random
+  // challenge UUID groups such as "5559-4574" and made this test flaky.
+  const sentOtp=messages.at(-1)!.text.match(/[A-Z2-9]{4}-[A-Z2-9]{4}/)![0];
+  const serialized=JSON.stringify(result);
+  assert.ok(!serialized.includes(sentOtp),"the sent OTP must not be exposed");
+  assert.doesNotMatch(serialized,/Provider leaked/);
   await service.issueAndSend({purpose:"SIGN_IN",email:"active@example.test",now:new Date(now.getTime()+1)});
   assert.equal((await db.authenticationChallenge.findUniqueOrThrow({where:{id:result.challenge.id}})).status,"INVALIDATED");
 }));
