@@ -1,0 +1,96 @@
+name: Back up Official PostgreSQL
+
+# Encrypted logical backups of the Official Neon database.
+# Restore procedure: docs/operations/database-backups.md
+
+on:
+  schedule:
+    # Every 6 hours, offset from the top of the hour to avoid GitHub's busiest minutes.
+    - cron: "17 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      label:
+        description: Optional label added to the backup name (for example before-round-3)
+        required: false
+        type: string
+  pull_request:
+    # Validate changes to this workflow with a real backup before they reach main.
+    paths:
+      - .github/workflows/postgresql-backup.yml
+
+permissions: {}
+
+concurrency:
+  group: postgresql-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check backup secrets
+        env:
+          TRIALTAB_BACKUP_DATABASE_URL: ${{ secrets.TRIALTAB_BACKUP_DATABASE_URL }}
+          TRIALTAB_BACKUP_PASSPHRASE: ${{ secrets.TRIALTAB_BACKUP_PASSPHRASE }}
+        run: |
+          test -n "$TRIALTAB_BACKUP_DATABASE_URL" || { echo "::error::TRIALTAB_BACKUP_DATABASE_URL is not set"; exit 1; }
+          test -n "$TRIALTAB_BACKUP_PASSPHRASE" || { echo "::error::TRIALTAB_BACKUP_PASSPHRASE is not set"; exit 1; }
+
+      - name: Install PostgreSQL 18 client
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y -qq postgresql-client-18
+          /usr/lib/postgresql/18/bin/pg_dump --version
+
+      - name: Dump, verify, and encrypt
+        id: backup
+        env:
+          TRIALTAB_BACKUP_DATABASE_URL: ${{ secrets.TRIALTAB_BACKUP_DATABASE_URL }}
+          TRIALTAB_BACKUP_PASSPHRASE: ${{ secrets.TRIALTAB_BACKUP_PASSPHRASE }}
+          BACKUP_LABEL: ${{ inputs.label }}
+          BACKUP_EVENT: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          umask 077
+          PG_BIN=/usr/lib/postgresql/18/bin
+
+          label=$(printf '%s' "${BACKUP_LABEL:-}" | tr -c 'A-Za-z0-9._-' '-' | cut -c1-40)
+          if [ "$BACKUP_EVENT" = "pull_request" ]; then label="pr-check"; fi
+          name="trialtab-official-$(date -u +%Y%m%dT%H%MZ)${label:+-$label}"
+
+          # Session and AuthenticationChallenge rows are short-lived sign-in tokens; their
+          # tables are kept but their rows are left out. Everyone signs in again after a restore.
+          "$PG_BIN/pg_dump" --format=custom --no-password \
+            --exclude-table-data='"Session"' \
+            --exclude-table-data='"AuthenticationChallenge"' \
+            --file=backup.dump "$TRIALTAB_BACKUP_DATABASE_URL"
+
+          "$PG_BIN/pg_restore" --list backup.dump > toc.txt
+          for table in Tournament Team Pairing Ballot BallotRevision Score User _prisma_migrations; do
+            grep -Eq "TABLE DATA public \"?${table}\"? " toc.txt || { echo "::error::Backup is missing table data for ${table}"; exit 1; }
+          done
+          size=$(stat -c %s backup.dump)
+          [ "$size" -gt 10000 ] || { echo "::error::Backup is unexpectedly small (${size} bytes)"; exit 1; }
+
+          gpg --batch --yes --pinentry-mode loopback --passphrase-fd 3 \
+            --symmetric --cipher-algo AES256 \
+            --output "${name}.dump.gpg" backup.dump 3<<<"$TRIALTAB_BACKUP_PASSPHRASE"
+          sha256sum "${name}.dump.gpg" > "${name}.dump.gpg.sha256"
+          shred -u backup.dump toc.txt
+
+          echo "name=${name}" >> "$GITHUB_OUTPUT"
+          echo "Backup \`${name}\`: ${size} bytes before encryption." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload encrypted backup
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.backup.outputs.name }}
+          path: |
+            ${{ steps.backup.outputs.name }}.dump.gpg
+            ${{ steps.backup.outputs.name }}.dump.gpg.sha256
+          retention-days: 90
+          compression-level: 0
+          if-no-files-found: error
