@@ -18,6 +18,10 @@ import {
   judgeAvailabilityToWire,
   parseJudgeAvailability,
 } from "@/lib/judges/judge-availability";
+import {
+  parseJudgeConflictDeclaration,
+  resolveEffectiveConflictDeclaration,
+} from "@/lib/judges/judge-conflicts";
 
 import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
@@ -322,15 +326,21 @@ async function loadDirectory(
   tournamentId: string,
   now: Date
 ) {
-  const judges = await database.judge.findMany({
-    where: { tournamentId },
-    select: {
-      id: true,
-      tournamentId: true,
-      name: true,
-      email: true,
-      preferences: true,
-      _count: { select: { conflicts: true } },
+  const [judges, teams] = await Promise.all([
+    database.judge.findMany({
+      where: { tournamentId },
+      select: {
+        id: true,
+        tournamentId: true,
+        name: true,
+        email: true,
+        preferences: true,
+        notes: true,
+        conflicts: {
+          select: { teamId: true, note: true },
+          orderBy: [{ teamId: "asc" }, { id: "asc" }],
+        },
+        _count: { select: { conflicts: true } },
       tournamentIdentity: {
         select: {
           id: true,
@@ -401,8 +411,14 @@ async function loadDirectory(
         ],
       },
     },
-    orderBy: [{ name: "asc" }, { id: "asc" }],
-  });
+      orderBy: [{ name: "asc" }, { id: "asc" }],
+    }),
+    database.team.findMany({
+      where: { tournamentId },
+      select: { id: true, teamNumber: true, name: true },
+    }),
+  ]);
+  const teamById = new Map(teams.map((team) => [team.id, team]));
   // Legacy UserAccount rows reference a Judge by plain id (no foreign key).
   const legacyAccountJudgeIds = new Set(
     (
@@ -430,6 +446,32 @@ async function loadDirectory(
         ?.displayEmail ??
       identity?.claimedByUser?.emails[0]?.displayEmail ??
       null;
+    const judgeConflicts: {
+      teamId: string;
+      teamNumber: string;
+      teamName: string | null;
+      note: string | null;
+    }[] = [];
+    const seenConflictTeams = new Set<string>();
+    for (const conflict of judge.conflicts) {
+      if (!conflict.teamId || seenConflictTeams.has(conflict.teamId)) continue;
+      const team = teamById.get(conflict.teamId);
+      if (!team) continue;
+      seenConflictTeams.add(conflict.teamId);
+      judgeConflicts.push({
+        teamId: team.id,
+        teamNumber: team.teamNumber,
+        teamName: team.name,
+        note: conflict.note ?? null,
+      });
+    }
+    judgeConflicts.sort((a, b) =>
+      a.teamNumber.localeCompare(b.teamNumber, "en-US", { numeric: true })
+    );
+    const conflictDeclaration = resolveEffectiveConflictDeclaration(
+      parseJudgeConflictDeclaration(judge.notes),
+      judgeConflicts.length
+    );
     return {
       id: judge.id,
       name: judge.name,
@@ -447,6 +489,11 @@ async function loadDirectory(
       availability: judgeAvailabilityToWire(
         parseJudgeAvailability(judge.preferences)
       ),
+      conflictDeclaration: {
+        status: conflictDeclaration.status,
+        updatedAt: conflictDeclaration.updatedAt,
+      },
+      conflicts: judgeConflicts,
       deletable: judgeIsDeletable({
         tournamentId,
         identity: identity

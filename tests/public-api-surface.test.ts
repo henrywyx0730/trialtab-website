@@ -62,6 +62,7 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
   judges: { GET: ["ADMIN"], POST: ["ADMIN"], PATCH: ["ADMIN"] },
   "judge/ballots": { GET: ["JUDGE"], POST: ["JUDGE"], PATCH: ["JUDGE"] },
   "judge/pairings": { GET: ["JUDGE"] },
+  "judge/preferences": { GET: ["JUDGE"], PUT: ["JUDGE"] },
   login: { POST: ["PUBLIC"] },
   pairings: {
     GET: ["ADMIN", "PARTICIPANT"],
