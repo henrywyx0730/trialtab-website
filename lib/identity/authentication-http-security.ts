@@ -20,10 +20,13 @@ export function validatePreAuthenticationMutationRequest(
   request: Request,
   applicationOrigin: string
 ) {
+  // An absent Sec-Fetch-Site (Safari before 16.4) is accepted; the exact Origin and the
+  // JSON content type (which forces a CORS preflight cross-origin) still apply.
+  const site = request.headers.get("sec-fetch-site");
   if (
     request.method !== "POST" ||
     request.headers.get("origin") !== applicationOrigin ||
-    request.headers.get("sec-fetch-site") !== "same-origin"
+    (site !== null && site !== "same-origin")
   ) {
     reject("REQUEST_REJECTED");
   }

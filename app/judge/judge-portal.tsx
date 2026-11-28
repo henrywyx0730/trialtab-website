@@ -164,7 +164,7 @@ function resultLabel(preview: ReturnType<typeof calculateBallotPreview>) {
 
 function requestMessage(kind: string) {
   if (kind === "CONFLICT") {
-    return "This Ballot changed after you opened it. Refresh before making another change.";
+    return "This Ballot was saved again after you opened it, possibly by an earlier save whose confirmation was lost. Select Refresh to load the saved Ballot. Your unsaved changes stay on this device and can be restored after the refresh.";
   }
   if (kind === "FORBIDDEN") {
     return "Your current Judge assignment no longer permits this operation.";
@@ -294,7 +294,8 @@ export default function JudgePortal() {
     (
       entry: PairingEntry | null,
       tournament: TournamentOption | undefined,
-      options?: Readonly<{ recover?: boolean }>
+      // offerOnly: show the saved Ballot and only offer this device's copy.
+      options?: Readonly<{ recover?: boolean; offerOnly?: boolean }>
     ) => {
       editorRequestGeneration.current += 1;
       selectedPairingIdRef.current = entry?.pairing.id ?? "";
@@ -331,7 +332,7 @@ export default function JudgePortal() {
             ballotId: entry.ballot?.id ?? null,
             revisionNumber: entry.revisionNumber,
             submitted: entry.ballot?.lifecycleStatus === "SUBMITTED",
-          });
+          }, { applyAutomatically: !options.offerOnly });
           if (decision === "APPLY") {
             const restored = applyRecoveryContent(scores, awards, draft.content);
             shownScores = restored.scoreFields;
@@ -1148,12 +1149,16 @@ export default function JudgePortal() {
     const pairingId = selectedEntry.pairing.id;
     if (
       dirty &&
-      !window.confirm("Discard unsaved changes and reload the current Ballot?")
+      !window.confirm(
+        "Reload the saved Ballot? Your unsaved changes stay on this device, and you can restore them after the reload."
+      )
     ) {
       return;
     }
-    // A confirmed discard also removes this device's copy of those edits.
-    const discarded = dirty;
+    // Unsaved edits are kept on this device and offered after the reload. A
+    // save whose confirmation was lost ends in a conflict, and the Judge's
+    // Refresh must not delete the only copy of later edits.
+    const hadUnsavedChanges = dirty;
     const generation = ++editorRequestGeneration.current;
     setRequestState("LOADING");
     setNotice(null);
@@ -1182,8 +1187,7 @@ export default function JudgePortal() {
         entry.pairing.id === updated.pairing.id ? updated : entry
       )
     );
-    if (discarded) clearOpenRecoveryDraft();
-    applyEditor(updated, selectedTournament, { recover: !discarded });
+    applyEditor(updated, selectedTournament, { recover: true, offerOnly: hadUnsavedChanges });
     refreshRoster(pairingId);
   }
 
@@ -2315,7 +2319,7 @@ function RecoveryBanner(props: Readonly<{
     >
       <p className="font-medium text-black">
         {offer
-          ? `This device has unsaved changes for this Ballot from ${when}, but the Ballot was saved again after that. Restoring replaces what is on screen with those changes.`
+          ? `This device has unsaved changes for this Ballot from ${when} that are not in the saved Ballot shown. Restoring replaces what is on screen with those changes.`
           : `Unsaved changes from this device (${when}) were restored. Save Draft to keep them.`}
       </p>
       <div className="flex shrink-0 gap-2">

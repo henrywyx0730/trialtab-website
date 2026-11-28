@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
@@ -92,6 +92,26 @@ test("Vercel build configuration generates both Prisma clients without migration
   assert.match(packageJson.scripts["db:migrate:postgresql"], /migrate-deploy/);
   assert.equal(vercel.framework, "nextjs");
   assert.equal(vercel.buildCommand, "npm run build");
+});
+
+test("Vercel builds production only; previews have no database and are skipped", () => {
+  const vercel = JSON.parse(readFileSync("vercel.json", "utf8"));
+  assert.equal(typeof vercel.ignoreCommand, "string");
+  // Vercel skips the build when the ignore command exits 0 and builds when it exits non-zero.
+  const exitCode = (vercelEnv: string) =>
+    spawnSync("sh", ["-c", vercel.ignoreCommand], {
+      env: { PATH: process.env.PATH ?? "", VERCEL_ENV: vercelEnv } as unknown as NodeJS.ProcessEnv,
+    }).status;
+  assert.equal(exitCode("production"), 1);
+  assert.equal(exitCode("preview"), 0);
+  assert.equal(exitCode("development"), 0);
+  // Pull requests are checked by GitHub Actions instead, without any real database.
+  const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+  assert.match(workflow, /pull_request:/);
+  for (const step of ["npm ci", "npm run lint", "npm test", "npm run build"]) {
+    assert.ok(workflow.includes(`run: ${step}`), step);
+  }
+  assert.doesNotMatch(workflow, /secrets\./);
 });
 
 test("Vercel omits standalone output while other deployments preserve it", () => {

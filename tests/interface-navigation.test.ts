@@ -86,9 +86,7 @@ test("no interface switch is rendered and no presentation cookie is read; old co
   // A legacy Classic cookie is expired, never read, and never written again.
   assert.match(context, /document\.cookie = expiredInterfacePreferenceCookie\(/u);
   assert.equal(context.match(/document\.cookie =/gu)?.length, 1);
-  assert.doesNotMatch(context, /interfacePreferenceCookie\(|impliedInterfaceForPath|setPreference/u);
-  assert.match(context, /selected: "modern",\s*recorded: "modern",/u);
-  assert.match(context, /return \{ \.\.\.value, classic: false \};/u);
+  assert.doesNotMatch(context, /interfacePreferenceCookie\(|impliedInterfaceForPath|setPreference|selectInterface|canSwitch|classic:/u);
   assert.equal(
     expiredInterfacePreferenceCookie(true),
     `${INTERFACE_COOKIE_NAME}=; Path=/; Max-Age=0; SameSite=Lax; Secure`

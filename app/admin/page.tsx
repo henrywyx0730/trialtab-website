@@ -299,7 +299,6 @@ export default function AdminPage() {
 
   return (
     <TournamentOperationsShell
-      presentation="modern"
       navigation={[
         // In Official, "/" routes an ADMIN straight back here, so no Home link is needed.
         ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"

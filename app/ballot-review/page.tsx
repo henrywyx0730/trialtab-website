@@ -16,6 +16,8 @@ import {
   ballotReviewErrorMessage,
   ballotReviewLifecycleLabel,
   ballotReviewSourceLabel,
+  ballotReviewUnconfirmedMessage,
+  loadBallotReviewList,
 } from "@/lib/ballots/ballot-review-errors";
 import {
   buildJudgeFeedbackDocument,
@@ -191,12 +193,18 @@ export default function BallotReviewPage() {
 
   useEffect(() => {
     async function loadTournaments() {
-      const res = await fetch("/api/tournaments");
-      const data = await res.json();
+      const loaded = await loadBallotReviewList(
+        "/api/tournaments"
+      );
+      if (loaded.kind === "ERROR") {
+        setListNotice({ kind: "ERROR", text: loaded.message });
+        return;
+      }
 
-      const adminTournaments = Array.isArray(data)
-        ? data.filter((tournament: Tournament) => tournament.roles.includes("ADMIN"))
-        : [];
+      const adminTournaments = (loaded.items as Tournament[]).filter(
+        (tournament) =>
+          Array.isArray(tournament?.roles) && tournament.roles.includes("ADMIN")
+      );
       setTournaments(adminTournaments);
 
       const requestedId = new URLSearchParams(window.location.search).get(
@@ -242,23 +250,41 @@ export default function BallotReviewPage() {
     let current = true;
 
     async function loadData() {
-      const pairingsRes = await fetch(`/api/pairings?tournamentId=${selectedTournamentId}`);
-      const pairingsData = await pairingsRes.json();
-
-      const ballotsRes = await fetch(
-        `/api/ballots?tournamentId=${selectedTournamentId}`
-      );
-      const ballotsData = await ballotsRes.json();
+      const [pairingsResult, ballotsResult] = await Promise.all([
+        loadBallotReviewList(
+          `/api/pairings?tournamentId=${selectedTournamentId}`
+        ),
+        loadBallotReviewList(
+          `/api/ballots?tournamentId=${selectedTournamentId}`
+        ),
+      ]);
       if (!current) return;
 
-      setPairings(pairingsData);
-      setBallots(ballotsData);
       setRoundFilter("ALL");
       setPairingFilter("ALL");
-      setListNotice(null);
       setBallotNotices({});
       feedbackRequest.current = "";
       setFeedbackPanel(null);
+      // Never show a partial list: without both Pairings and Ballots the
+      // review could hide Ballots or mislabel them.
+      if (pairingsResult.kind === "ERROR" || ballotsResult.kind === "ERROR") {
+        setPairings([]);
+        setBallots([]);
+        setListNotice({
+          kind: "ERROR",
+          text:
+            pairingsResult.kind === "ERROR"
+              ? pairingsResult.message
+              : ballotsResult.kind === "ERROR"
+                ? ballotsResult.message
+                : "",
+        });
+        return;
+      }
+
+      setPairings(pairingsResult.items as Pairing[]);
+      setBallots(ballotsResult.items as Ballot[]);
+      setListNotice(null);
     }
 
     loadData();
@@ -302,11 +328,21 @@ export default function BallotReviewPage() {
       filteredBallots[currentIndex + 1]?.id ??
       filteredBallots[currentIndex - 1]?.id;
 
-    const res = await authenticatedMutationFetch(`/api/ballots?id=${ballot.id}`, {
-      method: "DELETE",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
-    });
+    let res: Response;
+    try {
+      res = await authenticatedMutationFetch(`/api/ballots?id=${ballot.id}`, {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+    } catch {
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: ballotReviewUnconfirmedMessage("DELETE"),
+      });
+      requestAnimationFrame(() => trigger.focus());
+      return;
+    }
 
     if (res.ok) {
       setBallots((current) =>
@@ -347,18 +383,29 @@ export default function BallotReviewPage() {
       delete next[ballot.id];
       return next;
     });
-    const res = await authenticatedMutationFetch("/api/ballots", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        ballotId: ballot.id,
-        expectedRevisionNumber: ballot.revisionNumber,
-        reason,
-      }),
-    });
-    if (res.ok) {
+    let res: Response;
+    let data: { revisionNumber: number } | null = null;
+    try {
+      res = await authenticatedMutationFetch("/api/ballots", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ballotId: ballot.id,
+          expectedRevisionNumber: ballot.revisionNumber,
+          reason,
+        }),
+      });
+      if (res.ok) data = (await res.json()) as { revisionNumber: number };
+    } catch {
+      setBallotNotice(ballot.id, {
+        kind: "ERROR",
+        text: ballotReviewUnconfirmedMessage("REOPEN"),
+      });
+      requestAnimationFrame(() => trigger.focus());
+      return;
+    }
+    if (res.ok && data && typeof data.revisionNumber === "number") {
       if (feedbackRequest.current === ballot.id) closeFeedback();
-      const data = (await res.json()) as { revisionNumber: number };
       setBallots((current) =>
         current.map((item) =>
           item.id === ballot.id
@@ -525,7 +572,7 @@ export default function BallotReviewPage() {
               </p>
             ) : null}
           </div>
-          {filteredBallots.length === 0 && (
+          {filteredBallots.length === 0 && listNotice?.kind !== "ERROR" && (
             <div className="border-b border-neutral-300 py-14 text-center text-sm text-neutral-600">
               No ballots found for this tournament.
             </div>

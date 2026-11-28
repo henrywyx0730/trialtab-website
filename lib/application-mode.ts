@@ -186,22 +186,11 @@ export const PUBLIC_TRIALTAB_APPLICATION_MODE =
       process.env.NEXT_PUBLIC_TRIALTAB_BETA_ORIGIN,
   });
 
-export function operationsHomeLink(mode: TrialTabApplicationMode) {
-  return mode === "official"
-    ? ({
-        href: "/",
-        navigationLabel: "Official workflow",
-        backLabel: "Official workflow",
-        returnLabel: "Return to Official workflow",
-      } as const)
-    : ({
-        href: "/admin",
-        navigationLabel: "Dashboard",
-        backLabel: "Admin dashboard",
-        returnLabel: "Return to dashboard",
-      } as const);
+export function operationsHomeLink() {
+  return {
+    href: "/admin",
+    navigationLabel: "Dashboard",
+    backLabel: "Admin dashboard",
+    returnLabel: "Return to dashboard",
+  } as const;
 }
-
-export const OPERATIONS_HOME_LINK = operationsHomeLink(
-  PUBLIC_TRIALTAB_APPLICATION_MODE.mode
-);

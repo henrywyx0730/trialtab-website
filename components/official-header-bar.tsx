@@ -1,29 +1,19 @@
 "use client";
 
-import Link from "next/link";
-import type { ComponentProps, ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import ApplicationModeSwitcher from "@/components/application-mode-switcher";
-import TrialTabBrand from "@/components/trialtab-brand";
 
-// One header for every Official page, in both interfaces. It sits outside each page's content
-// container, so its geometry never depends on a page's own width or padding:
-//   desktop: [brand] [flexible gap] [page links] [interface switch] [Sign out]
+// One header for every Official page. It sits outside each page's content container,
+// so its geometry never depends on a page's own width or padding:
+//   desktop: [brand] [flexible gap] [page links] [environment slot] [Sign out]
 //   mobile:  [brand] [page links] [Sign out]
-//            [interface switch, right-aligned on its own row]
-// The switch is anchored to the right, directly left of a fixed-width Sign out slot, so page links
-// and brand differences never move it. Pages without Sign out keep the slot empty.
+//            [environment slot, right-aligned on its own row]
+// Pages without Sign out keep the slot empty.
 export const OFFICIAL_HEADER_LINKS_CLASS =
   "flex flex-wrap items-center justify-end gap-x-4 gap-y-2 text-sm font-semibold";
 export const OFFICIAL_HEADER_ACTION_CLASS =
   "whitespace-nowrap text-sm font-semibold hover:text-[#0727bd] focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[#0727bd] disabled:text-neutral-400";
-
-// Classic is an interface of TrialTab, not a separate product: the same logo, linking to "/".
-export function ClassicTabulatorBrand({
-  onNavigate,
-}: Readonly<{ onNavigate?: ComponentProps<typeof Link>["onNavigate"] }>) {
-  return <TrialTabBrand href="/" onNavigate={onNavigate} />;
-}
 
 export default function OfficialHeaderBar({
   brand,

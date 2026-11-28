@@ -51,7 +51,7 @@ export function verifySessionCsrfToken(token: string, sessionId: string, keyring
 
 export function validateAuthenticatedMutationRequest(input: {
   request: Request; configuration: SessionSecurityConfiguration; session: SessionValidity;
-  user: {status: string}; csrfKeyring: CsrfKeyring; now: Date; allowMissingFetchMetadata?: boolean;
+  user: {status: string}; csrfKeyring: CsrfKeyring; now: Date;
 }): {kind: "SAFE_METHOD" | "PROTECTED_MUTATION"} {
   const {request} = input;
   if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return {kind: "SAFE_METHOD"};
@@ -60,8 +60,11 @@ export function validateAuthenticatedMutationRequest(input: {
   if (sessionInvalidReason(input.session, input.user, input.now)) reject();
   // Compare the canonical origin itself, not hostname suffixes or request Host headers.
   if (request.headers.get("origin") !== input.configuration.applicationOrigin) reject();
+  // Fetch Metadata is defense in depth: any value other than same-origin is rejected, but an
+  // absent header (Safari before 16.4) is accepted because the exact Origin, JSON content
+  // type, and session-bound CSRF token below still protect the request.
   const site = request.headers.get("sec-fetch-site");
-  if (site !== "same-origin" && !(site === null && input.allowMissingFetchMetadata === true)) reject();
+  if (site !== null && site !== "same-origin") reject();
   const contentType = request.headers.get("content-type") ?? "";
   if (contentType.split(";", 1)[0].trim().toLowerCase() !== "application/json") reject();
   if (!verifySessionCsrfToken(request.headers.get("x-numt-csrf") ?? "", input.session.id, input.csrfKeyring)) reject();

@@ -96,6 +96,15 @@ test("drafts apply only over the exact server revision they were edited from", (
   assert.equal(classifyRecovery(draft(), { ...base, submitted: true }), "DISCARD");
 });
 
+test("after a manual reload, a device copy is only offered, never re-applied or deleted", () => {
+  const base = { ballotId: "ballot-1", revisionNumber: 3, submitted: false };
+  const offerOnly = { applyAutomatically: false } as const;
+  assert.equal(classifyRecovery(draft(), base, offerOnly), "OFFER");
+  assert.equal(classifyRecovery(draft(), { ...base, revisionNumber: 4 }, offerOnly), "OFFER");
+  // A submitted Ballot is locked, so its stale device copy is still discarded.
+  assert.equal(classifyRecovery(draft(), { ...base, submitted: true }, offerOnly), "DISCARD");
+});
+
 test("recovered values overlay fresh fields by key; names come from the server", () => {
   const fresh = buildScoreFields("4v4", [], [
     { side: "P", role: "opening", witnessSlot: null, participantName: "Server Name" },
