@@ -12,7 +12,7 @@ import {
 import TeamMemberImport from "@/components/team-member-import";
 import TeamRosterPanel from "@/components/team-roster-panel";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import { useOperationsNavigation, useTrialTabInterface } from "@/components/trialtab-interface-context";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -120,7 +120,6 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 
 export default function TeamsPage() {
   const { homeLink, navigation } = useOperationsNavigation();
-  const { classic: classicLayout } = useTrialTabInterface();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [teamListState, setTeamListState] = useState<TeamListState>({
@@ -129,10 +128,7 @@ export default function TeamsPage() {
   const [teamNameDrafts, setTeamNameDrafts] = useState<Record<string, string>>(
     {}
   );
-  const [createOpen, setCreateOpen] = useState(classicLayout);
-  // Classic always shows the create form; Modern opens it on demand. Derived on every render so
-  // switching interfaces in place never hides the form behind a toggle that Classic lacks.
-  const formOpen = classicLayout || createOpen;
+  const [createOpen, setCreateOpen] = useState(false);
   const [teamNumber, setTeamNumber] = useState("");
   const [teamName, setTeamName] = useState("");
   const [creating, setCreating] = useState(false);
@@ -236,7 +232,7 @@ export default function TeamsPage() {
     setImportOpen(false);
     void loadRoster(tournament.id);
     rememberTournament(tournament);
-    setCreateOpen(classicLayout);
+    setCreateOpen(false);
     setTeamNumber("");
     setTeamName("");
   }
@@ -284,7 +280,7 @@ export default function TeamsPage() {
     }));
     setTeamNumber("");
     setTeamName("");
-    setCreateOpen(classicLayout);
+    setCreateOpen(false);
     setNotice({
       kind: "SUCCESS",
       text: `Team ${result.team.teamNumber} created.`,
@@ -365,7 +361,7 @@ export default function TeamsPage() {
               >
                 {importOpen ? "Close import" : "Import participants"}
               </button>
-              {!classicLayout ? <button
+              <button
                 type="button"
                 aria-expanded={createOpen}
                 aria-controls="create-team-form"
@@ -376,7 +372,7 @@ export default function TeamsPage() {
                 className="inline-flex min-h-11 items-center justify-center rounded-md bg-black px-5 py-2.5 text-sm font-semibold text-white hover:bg-neutral-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-black"
               >
                 {createOpen ? "Close form" : "Add team"}
-              </button> : null}
+              </button>
             </div>
           </section>
 
@@ -412,7 +408,7 @@ export default function TeamsPage() {
             </div>
           </section>
 
-          {formOpen ? (
+          {createOpen ? (
             <section
               id="create-team-form"
               aria-labelledby="create-team-heading"
@@ -546,7 +542,7 @@ export default function TeamsPage() {
                   Add the first team for {selectedTournament.name} to begin
                   building the tournament field.
                 </p>
-                {!formOpen ? (
+                {!createOpen ? (
                   <button
                     type="button"
                     onClick={() => setCreateOpen(true)}

@@ -11,7 +11,7 @@ import {
 
 import PairingJudgeAssignments from "@/components/pairing-judge-assignments";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
-import { useOperationsNavigation, useTrialTabInterface } from "@/components/trialtab-interface-context";
+import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
   loadAdminDashboard,
   selectAuthorizedAdminTournament,
@@ -284,7 +284,6 @@ function AccessState({ state }: Readonly<{ state: PageState }>) {
 
 export default function PairingsPage() {
   const { homeLink, navigation } = useOperationsNavigation();
-  const { classic: classicLayout } = useTrialTabInterface();
   const [pageState, setPageState] = useState<PageState>({ kind: "LOADING" });
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [workspaceState, setWorkspaceState] = useState<WorkspaceState>({
@@ -295,10 +294,7 @@ export default function PairingsPage() {
   const [prosecutionId, setProsecutionId] = useState("");
   const [defenseId, setDefenseId] = useState("");
   const [formRoom, setFormRoom] = useState("");
-  const [createOpen, setCreateOpen] = useState(classicLayout);
-  // Classic always shows the create form; Modern opens it on demand. Derived on every render so
-  // switching interfaces in place never hides the form behind a toggle that Classic lacks.
-  const formOpen = classicLayout || createOpen;
+  const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [deletingPairingId, setDeletingPairingId] = useState<string | null>(null);
   const [notice, setNotice] = useState<Notice | null>(null);
@@ -449,7 +445,7 @@ export default function PairingsPage() {
     setSelectedTournamentId(tournament.id);
     setSelectedRound(1);
     setFormRoundNumber(1);
-    setCreateOpen(classicLayout);
+    setCreateOpen(false);
     // A round from another tournament is not carried over; the URL follows
     // the selected tournament so a refresh reopens it.
     const url = new URL(withRoundParameter(window.location, null), window.location.origin);
@@ -463,7 +459,7 @@ export default function PairingsPage() {
     navigationVersion.current += 1;
     setSelectedRound(round);
     setFormRoundNumber(round);
-    setCreateOpen(classicLayout);
+    setCreateOpen(false);
     setNotice(null);
   }
 
@@ -586,7 +582,7 @@ export default function PairingsPage() {
     setSelectedRound(formRoundNumber);
     window.history.replaceState(window.history.state, "", withRoundParameter(window.location, formRoundNumber));
     setFormRoom("");
-    setCreateOpen(classicLayout);
+    setCreateOpen(false);
     await loadWorkspace(selectedTournament.id);
     setNotice({ kind: "SUCCESS", text: "Pairing created." });
   }
@@ -723,7 +719,7 @@ export default function PairingsPage() {
                 Presiding and Scoring Judges.
               </p>
             </div>
-            {!classicLayout && workspaceState.kind === "READY" && canCreatePairing ? (
+            {workspaceState.kind === "READY" && canCreatePairing ? (
               <button
                 type="button"
                 aria-expanded={createOpen}
@@ -805,7 +801,7 @@ export default function PairingsPage() {
             </div>
           </nav>
 
-          {formOpen && canCreatePairing ? (
+          {createOpen && canCreatePairing ? (
             <section
               id="create-pairing-form"
               aria-labelledby="create-pairing-heading"

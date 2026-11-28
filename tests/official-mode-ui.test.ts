@@ -3,7 +3,6 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 
-const officialHome = readFileSync("components/official-scoring-home.tsx", "utf8");
 const applicationHome = readFileSync("app/page.tsx", "utf8");
 const operationsShell = readFileSync(
   "components/tournament-operations-shell.tsx",
@@ -14,38 +13,6 @@ const officialOperationsHeader = readFileSync(
   "utf8"
 );
 const officialHeaderBar = readFileSync("components/official-header-bar.tsx", "utf8");
-
-test("Official Scoring recovers the authentic July 7 tab-room workflow order", () => {
-  const labels = [
-    "Setup Tournament",
-    "Teams",
-    "Pairings",
-    "Courtroom Schedule",
-    "Paper Ballot Entry",
-    "Ballot Review",
-    "Standings / Export",
-    "Individual Awards",
-    "Championship Round",
-  ];
-  let previous = -1;
-  for (const label of labels) {
-    const index = officialHome.indexOf(label);
-    assert.ok(index > previous, `${label} is missing or out of order`);
-    previous = index;
-  }
-  // The Classic brand lives in the shared Official header; the July workflow page is unchanged.
-  assert.match(officialHome, /<ClassicTabulatorBrand \/>/);
-  assert.match(officialHeaderBar, /<TrialTabBrand href="\/" onNavigate=\{onNavigate\} \/>/);
-  assert.match(officialHome, /Paper Ballot Tabulation System/);
-});
-
-test("Official mode uses current authenticated tournament data and refuses legacy rankings", () => {
-  assert.match(officialHome, /loadHomepage/);
-  assert.match(officialHome, /opponent_adjusted_v2/);
-  assert.match(officialHome, /Current opponent-adjusted scoring is required/);
-  assert.doesNotMatch(officialHome, /numtAccount/);
-  assert.doesNotMatch(officialHome, /accessCode/);
-});
 
 test("the root serves the Modern home in both modes; the Classic home is no longer routed", () => {
   assert.doesNotMatch(applicationHome, /OfficialScoringHome/);

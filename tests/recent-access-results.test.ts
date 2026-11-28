@@ -154,30 +154,8 @@ test("sign-out forgets reusable results, and pages always revalidate on mount", 
   // The mount effect still asks the server and replaces the initial state.
   assert.match(admin, /useEffect\(\(\) => \{\s*let active = true;\s*void loadAdminDashboard\(\)\.then\(\(result\) => \{\s*if \(!active\) return;\s*setPageState\(result\);/u);
 
-  const classic = read("components/official-scoring-home.tsx");
-  // Classic starts from the recent result unless "/" is about to open Modern for an ADMIN.
-  assert.match(classic, /const recent = recentHomepageResult\(\);\s*return recent && !\(opensModern && chooseInitialTournament\(recent\.tournaments\)\)\s*\? recent\s*: \{ kind: "LOADING" \};/u);
-  // It still always revalidates on mount before rendering or redirecting.
-  assert.match(classic, /void loadHomepage\(\)\.then\(\(result\) => \{\s*if \(!active\) return;/u);
-  assert.match(classic, /\n\s*setState\(result\);\n\s*if \(result\.kind === "AUTHENTICATED"\) \{/u);
-
   const store = read("lib/identity/recent-access-results.ts");
   assert.doesNotMatch(store, /localStorage|sessionStorage|document\.cookie|indexedDB/u);
-});
-
-test("switching changes presentation in place on shared pages and navigates client-side between homes", () => {
-  const switcher = read("components/interface-switcher.tsx");
-  assert.match(switcher, /if \(path === pathname\) \{\s*selectInterface\(target\);\s*return;\s*\}/u);
-  assert.match(switcher, /await \(target === "modern" \? loadAdminDashboard\(\) : loadHomepage\(\)\);/u);
-  assert.match(switcher, /router\.push\(destination\);/u);
-  assert.match(switcher, /event\.preventDefault\(\);/u);
-  assert.match(switcher, /if \(event\.button === 1\) void open\(event, id\);/u);
-  assert.doesNotMatch(switcher, /window\.location\.(?:assign|replace|reload|href\s*=)/u);
-
-  for (const path of ["app/teams/page.tsx", "app/pairings/page.tsx"]) {
-    const source = read(path);
-    assert.match(source, /const formOpen = classicLayout \|\| createOpen;/u, path);
-  }
 });
 
 test("every live check updates ADMIN link visibility; expiry, revocation and sign-out hide it", () =>

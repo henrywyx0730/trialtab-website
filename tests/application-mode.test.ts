@@ -144,14 +144,8 @@ test("the root server layout validates server and public mode together", () => {
   assert.match(source, /data-trialtab-mode=\{mode\.mode\}/u);
 });
 
-test("operations pages return to the home of their own mode", () => {
-  assert.deepEqual(operationsHomeLink("official"), {
-    href: "/",
-    navigationLabel: "Official workflow",
-    backLabel: "Official workflow",
-    returnLabel: "Return to Official workflow",
-  });
-  assert.deepEqual(operationsHomeLink("beta"), {
+test("operations pages return to the admin dashboard in every mode", () => {
+  assert.deepEqual(operationsHomeLink(), {
     href: "/admin",
     navigationLabel: "Dashboard",
     backLabel: "Admin dashboard",

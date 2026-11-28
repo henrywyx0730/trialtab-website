@@ -5,7 +5,6 @@ import { useState, type ComponentProps, type ReactNode } from "react";
 
 import TrialTabBrand from "@/components/trialtab-brand";
 import OfficialHeaderBar, {
-  ClassicTabulatorBrand,
   OFFICIAL_HEADER_ACTION_CLASS,
   OFFICIAL_HEADER_LINKS_CLASS,
 } from "@/components/official-header-bar";
@@ -23,24 +22,18 @@ export default function TournamentOperationsShell({
   onNavigate,
   onBeforeSignOut,
   onSignOutSuccess,
-  presentation,
 }: Readonly<{
   children: ReactNode;
   navigation: readonly OperationsNavigationItem[];
   onNavigate?: ComponentProps<typeof Link>["onNavigate"];
   onBeforeSignOut?: () => boolean;
   onSignOutSuccess?: () => void;
-  // Official pages follow the selected interface unless a page fixes one (the "/admin" home is
-  // always Modern). Presentation only: mode, partition and authorization are unaffected.
-  presentation?: "classic" | "modern";
 }>) {
   const [signOutState, setSignOutState] = useState<
     "IDLE" | "WORKING" | "FAILED"
   >("IDLE");
   const official = PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "official";
   const selectedInterface = useTrialTabInterface();
-  const classic =
-    official && (presentation ? presentation === "classic" : selectedInterface.classic);
 
   async function signOut() {
     if (signOutState === "WORKING" || onBeforeSignOut?.() === false) return;
@@ -87,28 +80,21 @@ export default function TournamentOperationsShell({
   const signOutItem = navigation.find((item) => item.action === "SIGN_OUT");
   const footer = (
     <footer className="border-t border-neutral-300 py-5 text-xs text-neutral-600">
-      {classic
-        ? "Official Scoring · Current opponent-adjusted scoring engine"
-        : "TrialTab · Secure tournament operations"}
+      TrialTab · Secure tournament operations
     </footer>
   );
 
-  // Official: the shared header sits outside the content container, so Classic and Modern keep
-  // their own content width and padding while the header (and its switch) never moves.
+  // Official: the shared header sits outside the content container so its position never shifts.
   if (official) {
     return (
       <div className="min-h-screen bg-white text-black">
         <OfficialHeaderBar
           brand={
-            classic ? (
-              <ClassicTabulatorBrand onNavigate={onNavigate} />
-            ) : (
-              // The dashboard is home only for a confirmed ADMIN; everyone else (Judges) uses "/".
-              <TrialTabBrand
-                href={selectedInterface.hasAdminAccess ? "/admin" : "/"}
-                onNavigate={onNavigate}
-              />
-            )
+            // The dashboard is home only for a confirmed ADMIN; everyone else (Judges) uses "/".
+            <TrialTabBrand
+              href={selectedInterface.hasAdminAccess ? "/admin" : "/"}
+              onNavigate={onNavigate}
+            />
           }
           links={
             <nav aria-label="Tournament operations" className={OFFICIAL_HEADER_LINKS_CLASS}>
@@ -117,7 +103,7 @@ export default function TournamentOperationsShell({
           }
           signOut={signOutItem ? signOutButton(signOutItem.label) : null}
         />
-        <main className={classic ? "px-6 pb-6 sm:px-10 sm:pb-10" : "px-5 pb-5 sm:px-8 lg:px-12"}>
+        <main className="px-5 pb-5 sm:px-8 lg:px-12">
           <div className="mx-auto max-w-6xl">
             {children}
             {footer}
