@@ -10,9 +10,23 @@
 ## [未发布 / Unreleased]
 
 ### 规划中
-- **春季第二版测试（`0.7.0`）**：
-  - Judge 自助填写 Availability 与 Conflicts，并在 Pairings 页硬拦截存在 Conflicts 的 Judge。
-  - 问卷星报名表自动接入系统，以及 4v4 散队按英语水平自动组队。
+- 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
+
+## [0.7.0] - 2026-11-28
+
+春季第二版测试（Spring Beta 2）筹备版本：新增 Judge 自助 Availability/Conflicts 管理与 TrialTab 原生赛事报名及自动分队系统。
+
+### 新增
+- **Judge 自助 Availability 与 Conflicts 管理**：
+  - 在 Judge Portal（`/judge`）新增 Availability（按 Round、Championship 与 Presiding/Scoring 位置）与 Conflicts（声明冲突队伍或确认「No conflicts」）自助表单及 `GET`/`PUT /api/judge/preferences` API。
+  - 保护已有排班（Option A）：若 Judge 已被分配至某 Round 或某支队伍，系统会拒绝取消该场 Availability 或新增冲突声明，并提示联系 Tab Room 管理员。
+  - 在 Pairings 页与 `/api/judge-assignments`（新建及重新激活）对存在 team conflict 的 Judge 执行服务端硬拦截（`JUDGE_TEAM_CONFLICT`），同时在 Judges 名册页只读展示每位 Judge 的 Availability 与 Conflicts 状态。
+  - 补充 PostgreSQL 最小权限运行角色授权文档（`docs/deployment/judge-self-service-privileges/README.md`）。
+- **原生赛事报名与自动分队系统（PostgreSQL 迁移 `0006`）**：
+  - 新增 `RegistrationForm` 与 `RegistrationSubmission` 双库 Schema 与增量迁移（SQLite + PostgreSQL `0006_add_tournament_registrations`），按 `(tournamentId, normalizedEmail)` 去重。
+  - 新增公开报名页 `/register/[slug]` 与 `/api/register/[slug]`：支持**整队报名**（队长一张表填齐全队 4–8 人）与**散队报名**（单人填报）；全员必填结构化英语水平（老托福 iBT `0–120`、2026 新托福 `1.0–6.0`、IELTS `0.0–9.0`、Duolingo `10–160` 或无标化 5 档背景），`Preferred Role`（`Attorney` / `Witness` / `Both`）为选填；公开提交带限流与请求体大小上限。
+  - 新增 Admin 报名管理页 `/registrations`（入口位于 Admin Dashboard `Setup` 区）与 `/api/registrations`、`/api/registrations/sync`：支持配置报名链接与开关状态、查看整队与基于 1D 精确连续 DP 的 4–8 人同级散队自动分队结果、手动覆盖英语分或移除退赛选手，以及一键按 `Team 1, Team 2, ...` 顺序同步写入 Official Teams 与 TeamMembers 并锁定报名表。
+  - 补充 PostgreSQL 部署与最小权限授权文档（`docs/deployment/registration-0006/README.md`）。
 
 ## [0.6.0] - 2026-11-27
 

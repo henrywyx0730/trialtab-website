@@ -78,6 +78,8 @@ export const POSTGRESQL_RUNTIME_ROLE_TABLE_PRIVILEGES = Object.freeze({
   Judge: ["SELECT", "INSERT", "DELETE"],
   TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   UserPassword: ["SELECT", "INSERT", "UPDATE"],
+  RegistrationForm: ["SELECT", "INSERT", "UPDATE"],
+  RegistrationSubmission: ["SELECT", "INSERT", "UPDATE", "DELETE"],
 } satisfies Readonly<Record<string, readonly TablePrivilege[]>>);
 
 export const POSTGRESQL_RUNTIME_ROLE_PRIVILEGE_QUERY = `

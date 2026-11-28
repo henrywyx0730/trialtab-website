@@ -110,6 +110,17 @@ enum BallotRevisionAction {
   CORRECTED
 }
 
+enum RegistrationFormStatus {
+  OPEN
+  CLOSED
+  LOCKED
+}
+
+enum RegistrationType {
+  FULL_TEAM
+  FREE_AGENT
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
@@ -125,6 +136,8 @@ model Tournament {
   memberships  TournamentMembership[]
   identities   TournamentIdentity[]
   adminBootstrapGrants AdminBootstrapGrant[]
+  registrationForm        RegistrationForm?
+  registrationSubmissions RegistrationSubmission[]
 }
 
 model User {
@@ -532,4 +545,48 @@ model UserAccount {
   createdAt    DateTime @default(now())
 
   tournament Tournament @relation(fields: [tournamentId], references: [id])
+}
+
+model RegistrationForm {
+  id           String                 @id @default(cuid())
+  tournamentId String                 @unique
+  slug         String                 @unique
+  status       RegistrationFormStatus @default(OPEN)
+  minTeamSize  Int                    @default(4)
+  maxTeamSize  Int                    @default(8)
+  createdAt    DateTime               @default(now())
+  updatedAt    DateTime               @updatedAt
+
+  tournament  Tournament               @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  submissions RegistrationSubmission[]
+}
+
+model RegistrationSubmission {
+  id                     String           @id @default(cuid())
+  registrationFormId     String
+  tournamentId           String
+  displayEmail           String
+  normalizedEmail        String
+  chineseName            String
+  englishName            String
+  preferredRole          String?
+  school                 String?
+  wechatId               String?
+  registrationType       RegistrationType
+  teamJoinCode           String?
+  teamName               String?
+  englishScoreType       String?
+  englishScoreRaw        String?
+  englishScoreNormalized Int?
+  englishScoreOverride   Int?
+  assignedTeamId         String?
+  createdAt              DateTime         @default(now())
+  updatedAt              DateTime         @updatedAt
+
+  registrationForm RegistrationForm @relation(fields: [registrationFormId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  tournament       Tournament       @relation(fields: [tournamentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([tournamentId, normalizedEmail])
+  @@index([tournamentId, registrationType, createdAt], map: "RegistrationSubmission_tournament_type_idx")
+  @@index([tournamentId, teamJoinCode], map: "RegistrationSubmission_tournament_teamCode_idx")
 }

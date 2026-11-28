@@ -28,6 +28,12 @@ const dashboardGroups = [
     label: "Setup",
     links: [
       {
+        href: "/registrations",
+        title: "Registrations",
+        description: "Public sign-up form and auto team formation",
+        includeTournament: true,
+      },
+      {
         href: "/teams",
         title: "Teams",
         description: "Team numbers, schools, and members",

@@ -187,6 +187,21 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 39,
         },
       },
+      {
+        // Adds native tournament registration forms and participant submissions;
+        // additive, no existing table or row changes.
+        name: "0006_add_tournament_registrations",
+        checksum:
+          "b5828d856f6ddaabf2b1ae6a7db64fb4d1516f8fe83e20dcc875ebd5fdb1a478",
+        introducedTables: ["RegistrationForm", "RegistrationSubmission"],
+        catalogAfter: {
+          tables: 27,
+          application_index_count: 62,
+          foreign_key_count: 35,
+          enum_count: 19,
+          check_count: 42,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 
