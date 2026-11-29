@@ -5,6 +5,7 @@ import {
   judgeAvailableFor,
   UNRESTRICTED_JUDGE_AVAILABILITY,
 } from "@/lib/judges/judge-availability";
+import { judgeHasTeamConflict } from "@/lib/judges/judge-conflicts";
 
 import type {
   AdminJudge,
@@ -39,6 +40,10 @@ export function judgeAssignmentPositionLabel(position: JudgeAssignmentPosition) 
 export function judgeEligibleForPairing(judge: AdminJudge, pairing: AdminPairing) {
   return (
     judge.accessStatus === "ACTIVE" &&
+    !judgeHasTeamConflict(
+      (judge.conflicts ?? []).map((conflict) => conflict.teamId),
+      pairing
+    ) &&
     !judge.assignments.some(
       (assignment) =>
         assignment.pairingId === pairing.id ||
@@ -93,6 +98,9 @@ export function judgeAssignmentMutationMessage(
     }
     if (result.error === "JUDGE_UNAVAILABLE") {
       return "This Judge is not available for this round or position. The latest Judge availability is shown.";
+    }
+    if (result.error === "JUDGE_TEAM_CONFLICT") {
+      return "This Judge has a declared conflict with a team in this pairing. The latest Judge conflicts are shown.";
     }
     if (
       result.error === "JUDGE_CONFLICT" ||

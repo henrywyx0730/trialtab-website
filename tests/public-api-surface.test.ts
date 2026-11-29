@@ -62,6 +62,7 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
   judges: { GET: ["ADMIN"], POST: ["ADMIN"], PATCH: ["ADMIN"] },
   "judge/ballots": { GET: ["JUDGE"], POST: ["JUDGE"], PATCH: ["JUDGE"] },
   "judge/pairings": { GET: ["JUDGE"] },
+  "judge/preferences": { GET: ["JUDGE"], PUT: ["JUDGE"] },
   login: { POST: ["PUBLIC"] },
   pairings: {
     GET: ["ADMIN", "PARTICIPANT"],
@@ -70,6 +71,9 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
     DELETE: ["ADMIN"],
   },
   "reconciliation/snapshot": { POST: ["ADMIN"] },
+  "register/[slug]": { GET: ["PUBLIC"], POST: ["PUBLIC"] },
+  registrations: { GET: ["ADMIN"], POST: ["ADMIN"], PATCH: ["ADMIN"] },
+  "registrations/sync": { POST: ["ADMIN"] },
   rosters: { GET: ["ADMIN", "PARTICIPANT"], POST: ["ADMIN", "PARTICIPANT"], PATCH: ["ADMIN", "JUDGE"] },
   standings: { GET: ["ADMIN"] },
   "team-members": {

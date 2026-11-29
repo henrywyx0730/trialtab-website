@@ -199,7 +199,7 @@ test("REOPENED_SAVED accepts only a Judge, REOPENED lifecycle, and complete snap
     assert.equal(deployCommittedMigrations(repositoryRoot, temporary).status, 0);
     assert.equal(
       readdirSync(migrationsRoot).filter((entry) => /^\d/.test(entry)).length,
-      24
+      25
     );
     seedRevisionFixture(database);
 

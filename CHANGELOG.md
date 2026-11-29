@@ -1,97 +1,113 @@
-# Changelog
+# 更新日志（Changelog）
 
-All notable changes to **TrialTab** (`numt-tabulator`) are documented in this file.
+本文档记录 **TrialTab**（`numt-tabulator`）的所有重要版本变更。
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
+格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，版本号遵循 [语义化版本（SemVer）](https://semver.org/lang/zh-CN/)：
 
-- **`0.x.y`** — Pre-GA releases and live tournament beta cycles (`0.4.0`–`0.6.0`: Fall Beta 1 and post-tournament hardening; `0.7.0` planned for Spring Beta 2).
-- **`1.0.0`** — Reserved for the Summer official GA launch.
+- **`0.x.y`** — 正式上线前的测试与迭代周期（`0.4.0`–`0.6.0` 为秋季第一版实测与赛后加固；`0.7.0` 规划为春季第二版测试）。
+- **`1.0.0`** — 留给暑假正式版 GA 上线。
 
-## [Unreleased]
+## [未发布 / Unreleased]
 
-### Planned
-- **Spring Beta 2 (`0.7.0`)**: Automatic import from tournament registration forms directly into TrialTab ahead of the Summer `1.0.0` official launch.
+### 规划中
+- 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
+
+## [0.7.0] - 2026-11-28
+
+春季第二版测试（Spring Beta 2）筹备版本：新增 Judge 自助 Availability/Conflicts 管理与 TrialTab 原生赛事报名及自动分队系统。
+
+### 新增
+- **Judge 自助 Availability 与 Conflicts 管理**：
+  - 在 Judge Portal（`/judge`）新增 Availability（按 Round、Championship 与 Presiding/Scoring 位置）与 Conflicts（声明冲突队伍或确认「No conflicts」）自助表单及 `GET`/`PUT /api/judge/preferences` API。
+  - 保护已有排班（Option A）：若 Judge 已被分配至某 Round 或某支队伍，系统会拒绝取消该场 Availability 或新增冲突声明，并提示联系 Tab Room 管理员。
+  - 在 Pairings 页与 `/api/judge-assignments`（新建及重新激活）对存在 team conflict 的 Judge 执行服务端硬拦截（`JUDGE_TEAM_CONFLICT`），同时在 Judges 名册页只读展示每位 Judge 的 Availability 与 Conflicts 状态。
+  - 补充 PostgreSQL 最小权限运行角色授权文档（`docs/deployment/judge-self-service-privileges/README.md`）。
+- **原生赛事报名与自动分队系统（PostgreSQL 迁移 `0006`）**：
+  - 新增 `RegistrationForm` 与 `RegistrationSubmission` 双库 Schema 与增量迁移（SQLite + PostgreSQL `0006_add_tournament_registrations`），按 `(tournamentId, normalizedEmail)` 去重。
+  - 新增公开报名页 `/register/[slug]` 与 `/api/register/[slug]`：支持**整队报名**（队长一张表填齐全队 4–8 人）与**散队报名**（单人填报）；全员必填结构化英语水平（老托福 iBT `0–120`、2026 新托福 `1.0–6.0`、IELTS `0.0–9.0`、Duolingo `10–160` 或无标化 5 档背景），`Preferred Role`（`Attorney` / `Witness` / `Both`）为选填；公开提交带限流与请求体大小上限。
+  - 新增 Admin 报名管理页 `/registrations`（入口位于 Admin Dashboard `Setup` 区）与 `/api/registrations`、`/api/registrations/sync`：支持配置报名链接与开关状态、查看整队与基于 1D 精确连续 DP 的 4–8 人同级散队自动分队结果、手动覆盖英语分或移除退赛选手，以及一键按 `Team 1, Team 2, ...` 顺序同步写入 Official Teams 与 TeamMembers 并锁定报名表。
+  - 补充 PostgreSQL 部署与最小权限授权文档（`docs/deployment/registration-0006/README.md`）。
 
 ## [0.6.0] - 2026-11-27
 
-Post-Fall Beta 1 hardening, optional password authentication, automated backups, and repository cleanup.
+秋季赛后韧性加固、可选密码登录、自动备份与仓库瘦身。
 
-### Added
-- Optional password sign-in for activated accounts alongside email OTP authentication (PostgreSQL migration `0005`), plus account password management at `/account/password`.
-- Automated 6-hourly AES-256 encrypted logical backups of the Official Neon PostgreSQL database via GitHub Actions (`.github/workflows/postgresql-backup.yml`) and restore runbook (`docs/operations/database-backups.md`).
-- Pull-request GitHub Actions CI workflow (`.github/workflows/ci.yml`) running lint, unit tests, and build in local SQLite mode, while restricting Vercel builds to production.
+### 新增
+- 已激活账号新增可选**密码登录**方式（与邮箱 OTP 验证码并存，PostgreSQL 迁移 `0005`），并提供 `/account/password` 密码管理页面。
+- 新增 GitHub Actions 定时任务（`.github/workflows/postgresql-backup.yml`），每 6 小时对 Official Neon 数据库执行 AES-256 加密逻辑备份，并附完整恢复手册（`docs/operations/database-backups.md`）。
+- 新增 PR 级 GitHub Actions CI 工作流（`.github/workflows/ci.yml`），在本地 SQLite 模式下运行 lint、单元测试与构建；Vercel 限制为仅构建生产环境。
 
-### Changed
-- Unified tournament operations workflow pages and simplified the Admin dashboard into `Setup` and `Rounds` groups.
-- Excluded local `.claude/**` and `data/**` directories from ESLint (`eslint.config.mjs`) and excluded `data/` from TypeScript checking (`tsconfig.json`).
-- Dropped the retired staging target from the PostgreSQL migration workflow.
+### 变更
+- 统一各赛务工作流页面，将 Admin 仪表盘精简为 `Setup` 与 `Rounds` 两组。
+- 在 `eslint.config.mjs` 中忽略本地 `.claude/**` 与 `data/**` 目录，并在 `tsconfig.json` 中排除 `data/`。
+- 从 PostgreSQL 迁移工作流中移除已下线的 staging 目标。
 
-### Fixed
-- Hardened Ballot Review, Judge draft recovery, and older Safari browser compatibility under failure conditions.
-- Made CI and migration verification tests portable across non-macOS hosts and tightened OTP delivery assertions.
+### 修复
+- 加固 Ballot Review、Judge 草稿恢复及旧版 Safari 浏览器在异常场景下的稳定性。
+- 修复 CI 与迁移验证测试在非 macOS 主机上的兼容性问题，并收紧 OTP 发送断言。
 
-### Removed
-- Unreachable retired Classic UI code (`components/official-scoring-home.tsx`, `components/interface-switcher.tsx`, `ClassicTabulatorBrand`, Classic layout/presentation branches, and unused interface-preference helpers), while retaining `expiredInterfacePreferenceCookie` to clear legacy browser cookies.
-- Obsolete `experiments/neon-postgres/` compatibility PoC directory and its `tsconfig.json` exclusion.
+### 移除
+- 彻底清理已退役且不可达的 Classic UI 代码（`components/official-scoring-home.tsx`、`components/interface-switcher.tsx`、`ClassicTabulatorBrand`、Classic 布局分支与旧界面偏好工具），保留 `expiredInterfacePreferenceCookie` 以自动过期清理历史浏览器 cookie。
+- 移除过时的 `experiments/neon-postgres/` 兼容性 PoC 目录及其 `tsconfig.json` 排除配置。
 
 ## [0.5.0] - 2026-11-22
 
-Fall Beta 1 live tournament feature upgrades and field fixes.
+秋季第一版实测（Fall Beta 1）赛期功能升级与现场修复。
 
-### Added
-- Redesigned Judge Ballot trial-sequence layout with Judge participant selection and live Round Roster integration on Judge Ballots.
-- Batch round feedback export and per-team confidential feedback ZIP/PDF downloads using Plaintiff/Defense terminology.
-- Round pairings PNG image export and URL-persisted round selection (`?round=N`) on Pairings.
-- Safe Judge deletion and identity retirement (PostgreSQL migration `0003`), inline courtroom editing on Pairings, and bulk participant roster import.
-- TrialTab SEO metadata, OpenGraph/Twitter social preview images, `robots.txt`, `sitemap.xml`, and `noindex` headers on private routes.
+### 新增
+- 重设计 Judge Ballot 按庭审顺序排列的打分界面，支持 Judge 选择上场选手并将 Round Roster 实时同步至 Judge Ballot。
+- 新增按 Round 批量导出 feedback 以及按队导出保密 feedback PDF/ZIP，统一采用 Plaintiff/Defense 术语。
+- 新增按 Round 导出 Pairings PNG 图片，并在 Pairings 页通过 URL（`?round=N`）持久化当前选中的 Round。
+- 新增安全删除 Judge 与身份退役机制（PostgreSQL 迁移 `0003`）、Pairings 页内联编辑 courtroom，以及参赛名单批量导入。
+- 补齐 TrialTab 的 SEO 元数据、OpenGraph/Twitter 社交预览图、`robots.txt`、`sitemap.xml`，并为私密页面添加 `noindex`。
 
-### Fixed
-- Prevented confidential scoring data from appearing in exported Judge feedback PDFs.
-- Added Judge draft recovery and wheel-safe score inputs to prevent accidental score changes.
-- Persisted Judge comments independently without requiring scores (PostgreSQL migration `0004`).
-- Kept pairings PNG export visible across all rounds and aligned Courtroom All Loss penalty test assertions.
+### 修复
+- 防止保密评分信息泄漏到导出的 Judge feedback PDF 中。
+- 新增 Judge 本地草稿恢复与防滚轮误触分数输入，避免误改分数。
+- 支持 Judge 评语在不填分数的情况下独立保存（PostgreSQL 迁移 `0004`）。
+- 修复跨 Round 切换时 Pairings PNG 导出按钮显示问题，并补齐 Courtroom All Loss 罚分测试覆盖。
 
 ## [0.4.0] - 2026-11-15
 
-Fall Beta 1 launch baseline.
+秋季第一版实测（Fall Beta 1）上线基线。
 
-### Added
-- Modern-only TrialTab production routing (retiring Classic from production navigation) and Judge availability management.
-- Independent multi-role tournament grants supporting dual `ADMIN` + `JUDGE` accounts without signing out.
-- Secure magic-link Judge invitation activation and guarded Official/Beta tournament provisioning and NUMT Fall importers.
-- Enforced approved PostgreSQL migration registry, guarded Persistent Beta migration and runtime ACL recovery tooling, and verified Official Neon initialization documentation.
+### 新增
+- 切换为 Modern-only 生产界面路由（正式将 Classic 界面移出线上导航），新增 Judge Availability 管理。
+- 引入独立多角色赛事授权，支持同一账号同时持有 `ADMIN` 与 `JUDGE` 角色且无需退出切换。
+- 新增安全 Magic-Link Judge 一键激活流程，以及带强护栏的 Official/Beta 赛事初始化与 NUMT 秋季赛数据导入工具。
+- 启用受控 PostgreSQL 迁移注册表、Persistent Beta 迁移与运行角色 ACL 修复流程，以及经验证的 Official Neon 初始化文档。
 
-### Changed
-- Separated Judge roster/access authority (`/judges`) from per-pairing Presiding and Scoring Judge assignments (`/pairings`).
+### 变更
+- 明确拆分页面权限边界：Judge 名册与访问权限归 `/judges`，单个 Pairing 的 Presiding/Scoring Judge 分派归 `/pairings`。
 
-### Fixed
-- Preserved tied competition ranks in standings, prevented concurrent team and pairing conflicts, repaired authenticated roster save/load races, and prevented stale tournament views when switching tournaments.
+### 修复
+- 修正 Standings 并列名次计算、防止并发创建 Team/Pairing 冲突、修复 Round Roster 保存/加载竞态，并防止切换赛事时显示过期数据。
 
 ## [0.3.0] - 2026-10-30
 
-TrialTab cloud architecture, authentication/authorization foundation, and Judge Portal.
+TrialTab 云端架构升级、认证授权体系与 Judge Portal 上线。
 
-### Added
-- Rebranded to **TrialTab** with approved gavel brand mark, Official/Beta application mode isolation, and Scoring Reconciliation workspace (`/reconciliation`).
-- Production authentication and authorization stack: opaque sessions, CSRF protection, email OTP sign-in, signed Resend invitation delivery and webhook reconciliation, first-admin bootstrap, Upstash rate limiting, and role-based access control across all routes.
-- Audited Ballot ownership and lifecycle services (including reopened draft revisions), Judge Ballot Portal (`/judge`), and redesigned Admin Dashboard, Teams, Pairings, and Paper Ballot Entry workspaces with per-score comments.
-- Neon PostgreSQL schema foundation, runtime adapter, Vercel deployment configuration, serializable transaction retries, PostgreSQL concurrency race harness, and isolated Playwright E2E test suite.
+### 新增
+- 正式升级品牌为 **TrialTab**（含法槌标识），实现 Official 与 Beta 双模式环境隔离，并新增 Scoring Reconciliation 工作台（`/reconciliation`）。
+- 建成完整生产级安全认证与权限体系：不透明 Session、CSRF 防护、邮箱 OTP 登录、Resend 签名邀请发送与 Webhook 状态对账、首个 Admin 引导激活、Upstash 限流与全接口 RBAC 鉴权。
+- 新增带审计记录的 Ballot 所有权与生命周期服务（含 reopened 草稿版本）、Judge Portal（`/judge`），以及重设计的 Admin Dashboard、Teams、Pairings 与 Paper Ballot Entry（支持逐项评语）。
+- 完成 Neon PostgreSQL 数据库基线、运行时适配器、Vercel 部署适配、可串行化事务重试、并发竞态压测框架与隔离版 Playwright 端到端测试。
 
 ## [0.2.0] - 2026-07-21
 
-NUMT 2026 Summer local tournament tabulator.
+NUMT 2026 暑假赛本地 Tabulator。
 
-### Added
-- Versioned tournament ranking engine (`opponent_adjusted_v2`) with reproducible verification.
-- Courtroom All Loss standings penalty, Championship round ballot workflow, editable team display names, active tournament switching, and summer roster import.
-- Dedicated Courtroom Schedule view, pairing Judge assignments, round exports, ballot editing, and zero-score support.
+### 新增
+- 引入版本化排名引擎（`opponent_adjusted_v2`）与可复现核验机制。
+- 新增 Courtroom All Loss 罚分、Championship Round Ballot 流程、可编辑队伍展示名、活跃赛事切换与暑假赛名单导入。
+- 拆出独立 Courtroom Schedule 页、Pairing Judge 登记、按 Round 导出、Ballot 编辑与 0 分录入支持。
 
-### Fixed
-- Tightened standings tiebreakers, individual award rules, and mid-tournament tabulation workflows.
+### 修复
+- 收紧 Standings 平分决胜规则、Individual Awards 计算逻辑与赛中计分流程。
 
 ## [0.1.0] - 2026-06-02
 
-Initial local paper-ballot prototype.
+初代本地 Paper Ballot Tabulator 原型。
 
-### Added
-- Initial Next.js, Prisma, and SQLite paper ballot tabulation prototype locked to the 4v4 summer format, including team setup, preliminary standings, and individual awards workflow.
+### 新增
+- 基于 Next.js、Prisma 与 SQLite 搭建初代 4v4 暑假赛 Paper Ballot 计分原型，包含基础建队、初赛 Standings 统计与 Individual Awards 流程。

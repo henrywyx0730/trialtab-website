@@ -12,6 +12,11 @@ import {
   judgeStatusTone,
   type JudgeStatusTone,
 } from "@/lib/authorization/admin-judges-presentation";
+import {
+  describeJudgeAvailability,
+  UNRESTRICTED_JUDGE_AVAILABILITY,
+} from "@/lib/judges/judge-availability";
+import { describeJudgeConflictSummary } from "@/lib/judges/judge-conflicts";
 
 const toneClass: Record<JudgeStatusTone, string> = {
   ACTIVE: "border-[#0727bd] bg-blue-50 text-[#0727bd]",
@@ -146,6 +151,26 @@ export default function JudgeRoster({
                     Ballot review needed
                   </p>
                 ) : null}
+                <p className="mt-3 text-neutral-500">Availability &amp; conflicts</p>
+                <p className="mt-0.5 font-medium">
+                  {describeJudgeAvailability(
+                    judge.availability ?? UNRESTRICTED_JUDGE_AVAILABILITY
+                  )}
+                </p>
+                <p
+                  className={`mt-0.5 text-xs ${
+                    (judge.conflicts?.length ?? 0) > 0
+                      ? "font-semibold text-amber-900"
+                      : judge.conflictDeclaration?.status === "NO_CONFLICTS"
+                        ? "text-[#0727bd]"
+                        : "text-neutral-600"
+                  }`}
+                >
+                  {describeJudgeConflictSummary(
+                    judge.conflictDeclaration,
+                    judge.conflicts
+                  )}
+                </p>
               </div>
 
               <div className="flex flex-wrap gap-2 md:col-span-2 lg:col-span-1 lg:flex-col lg:items-end">

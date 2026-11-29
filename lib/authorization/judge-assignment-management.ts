@@ -4,6 +4,7 @@ import {
   judgeAvailableFor,
   parseJudgeAvailability,
 } from "@/lib/judges/judge-availability";
+import { judgeHasTeamConflict } from "@/lib/judges/judge-conflicts";
 import {
   AuthenticationHttpError,
   readBoundedJsonObject,
@@ -35,7 +36,8 @@ type AssignmentManagementErrorCode =
   | "INVALID_REQUEST"
   | "RESOURCE_NOT_FOUND"
   | "ASSIGNMENT_CONFLICT"
-  | "JUDGE_UNAVAILABLE";
+  | "JUDGE_UNAVAILABLE"
+  | "JUDGE_TEAM_CONFLICT";
 
 class AssignmentManagementError extends Error {
   constructor(readonly code: AssignmentManagementErrorCode) {
@@ -114,6 +116,7 @@ function errorResponse(error: unknown) {
       RESOURCE_NOT_FOUND: 404,
       ASSIGNMENT_CONFLICT: 409,
       JUDGE_UNAVAILABLE: 409,
+      JUDGE_TEAM_CONFLICT: 409,
     };
     return jsonResponse({ error: error.code }, statuses[error.code]);
   }
@@ -209,6 +212,7 @@ export function createJudgeAssignmentManagementHandlers(
               id: true,
               tournamentId: true,
               preferences: true,
+              conflicts: { select: { teamId: true } },
               tournamentIdentity: {
                 select: {
                   tournamentId: true,
@@ -231,7 +235,14 @@ export function createJudgeAssignmentManagementHandlers(
           }),
           tx.pairing.findUnique({
             where: { id: pairingId },
-            select: { id: true, tournamentId: true, roundNumber: true, isChampionship: true },
+            select: {
+              id: true,
+              tournamentId: true,
+              roundNumber: true,
+              isChampionship: true,
+              prosecutionId: true,
+              defenseId: true,
+            },
           }),
         ]);
         const identity = judge?.tournamentIdentity;
@@ -265,6 +276,15 @@ export function createJudgeAssignmentManagementHandlers(
           )
         ) {
           reject("JUDGE_UNAVAILABLE");
+        }
+        // Hard-block assigning a Judge who declared a conflict with either team.
+        if (
+          judgeHasTeamConflict(
+            judge.conflicts.flatMap(({ teamId }) => (teamId ? [teamId] : [])),
+            pairing
+          )
+        ) {
+          reject("JUDGE_TEAM_CONFLICT");
         }
         const existing = await tx.judgeAssignment.findFirst({
           where: {
@@ -378,12 +398,19 @@ export function createJudgeAssignmentManagementHandlers(
             status: true,
             ballot: { select: { lifecycleStatus: true } },
             pairing: {
-              select: { tournamentId: true, roundNumber: true, isChampionship: true },
+              select: {
+                tournamentId: true,
+                roundNumber: true,
+                isChampionship: true,
+                prosecutionId: true,
+                defenseId: true,
+              },
             },
             judge: {
               select: {
                 tournamentId: true,
                 preferences: true,
+                conflicts: { select: { teamId: true } },
                 tournamentIdentity: {
                   select: {
                     tournamentId: true,
@@ -437,6 +464,16 @@ export function createJudgeAssignmentManagementHandlers(
           )
         ) {
           reject("JUDGE_UNAVAILABLE");
+        }
+        if (
+          judgeHasTeamConflict(
+            assignment.judge.conflicts.flatMap(({ teamId }) =>
+              teamId ? [teamId] : []
+            ),
+            assignment.pairing
+          )
+        ) {
+          reject("JUDGE_TEAM_CONFLICT");
         }
         const supersedingAssignment = await tx.judgeAssignment.findFirst({
           where: {

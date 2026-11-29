@@ -15,6 +15,7 @@ import {
 import AutoSizeTextarea from "@/components/auto-size-textarea";
 import BallotSubmittedConfirmation from "@/components/ballot-submitted-confirmation";
 import CaseSideMark from "@/components/case-side-mark";
+import JudgeAvailabilityConflicts from "@/components/judge-availability-conflicts";
 import JudgeBallotFeedbackRecord from "@/components/judge-ballot-print-record";
 import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import TrialTabBrand from "@/components/trialtab-brand";
@@ -1486,6 +1487,12 @@ export default function JudgePortal() {
                 <strong className="mt-1 block">{selectedTournament.rounds}</strong>
               </div>
             </section>
+
+            <JudgeAvailabilityConflicts
+              key={selectedTournament.id}
+              tournamentId={selectedTournament.id}
+              onSessionLost={() => setPageState("SIGNED_OUT")}
+            />
 
             <JudgeRoundOverview
               tournament={selectedTournament}

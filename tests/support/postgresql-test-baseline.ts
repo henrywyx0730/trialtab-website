@@ -40,6 +40,8 @@ export const POSTGRESQL_APPLICATION_TABLES = [
   "JudgeAssignment",
   "AwardNomination",
   "UserAccount",
+  "RegistrationForm",
+  "RegistrationSubmission",
 ] as const;
 
 export type PostgresqlBaselineMigration = Readonly<{

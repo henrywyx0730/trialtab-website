@@ -217,6 +217,8 @@ test("runtime-role table privileges match current application operations", () =>
     Judge: ["SELECT", "INSERT", "DELETE"],
     TeamMember: ["SELECT", "INSERT", "UPDATE", "DELETE"],
     UserPassword: ["SELECT", "INSERT", "UPDATE"],
+    RegistrationForm: ["SELECT", "INSERT", "UPDATE"],
+    RegistrationSubmission: ["SELECT", "INSERT", "UPDATE", "DELETE"],
   });
   // Only the two operations Team Roster needs were added; Team itself still
   // cannot be deleted by the runtime role.

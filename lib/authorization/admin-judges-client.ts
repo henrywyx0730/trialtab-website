@@ -6,6 +6,10 @@ import {
   judgeAvailabilityFromWire,
   type JudgeAvailability,
 } from "@/lib/judges/judge-availability";
+import type {
+  AdminJudgeConflict,
+  JudgeConflictDeclaration,
+} from "@/lib/judges/judge-conflicts";
 
 export type AdminJudgeAssignment = Readonly<{
   id: string;
@@ -40,6 +44,8 @@ export type AdminJudge = Readonly<{
   // Tournament-scoped round/position availability. Absent means the server
   // sent no restriction (unrestricted); the server remains the authority.
   availability?: JudgeAvailability;
+  conflictDeclaration?: JudgeConflictDeclaration;
+  conflicts?: readonly AdminJudgeConflict[];
   // Server-computed: never claimed, no assignments, conflicts, legacy login,
   // or consumed invitation. The server re-checks before deleting.
   deletable?: boolean;
@@ -259,6 +265,42 @@ function parseAssignment(value: unknown): AdminJudgeAssignment | null {
   };
 }
 
+function parseConflict(value: unknown): AdminJudgeConflict | null {
+  if (
+    !isObject(value) ||
+    typeof value.teamId !== "string" ||
+    typeof value.teamNumber !== "string" ||
+    !nullableString(value.teamName) ||
+    !nullableString(value.note)
+  ) {
+    return null;
+  }
+  return {
+    teamId: value.teamId,
+    teamNumber: value.teamNumber,
+    teamName: value.teamName,
+    note: value.note,
+  };
+}
+
+function parseConflictDeclaration(
+  value: unknown
+): JudgeConflictDeclaration | null {
+  if (
+    !isObject(value) ||
+    !["NOT_SUBMITTED", "NO_CONFLICTS", "HAS_CONFLICTS", "INVALID"].includes(
+      String(value.status)
+    ) ||
+    !nullableString(value.updatedAt)
+  ) {
+    return null;
+  }
+  return {
+    status: value.status as JudgeConflictDeclaration["status"],
+    updatedAt: value.updatedAt,
+  };
+}
+
 function parseJudge(value: unknown): AdminJudge | null {
   if (
     !isObject(value) ||
@@ -292,6 +334,21 @@ function parseJudge(value: unknown): AdminJudge | null {
   }
   const assignments = value.assignments.map(parseAssignment);
   if (assignments.some((assignment) => assignment === null)) return null;
+  let conflicts: AdminJudgeConflict[] | undefined;
+  if (value.conflicts !== undefined) {
+    if (!Array.isArray(value.conflicts)) return null;
+    const parsedConflicts = value.conflicts.map(parseConflict);
+    if (parsedConflicts.some((conflict) => conflict === null)) return null;
+    conflicts = parsedConflicts as AdminJudgeConflict[];
+  }
+  let conflictDeclaration: JudgeConflictDeclaration | undefined;
+  if (value.conflictDeclaration !== undefined) {
+    const parsedDeclaration = parseConflictDeclaration(
+      value.conflictDeclaration
+    );
+    if (!parsedDeclaration) return null;
+    conflictDeclaration = parsedDeclaration;
+  }
   return {
     id: value.id,
     name: value.name,
@@ -305,6 +362,8 @@ function parseJudge(value: unknown): AdminJudge | null {
     ...(value.availability === undefined
       ? {}
       : { availability: judgeAvailabilityFromWire(value.availability) }),
+    ...(conflictDeclaration === undefined ? {} : { conflictDeclaration }),
+    ...(conflicts === undefined ? {} : { conflicts }),
     // Fail closed: only an explicit server `true` offers deletion.
     deletable: value.deletable === true,
     assignments: assignments as AdminJudgeAssignment[],
