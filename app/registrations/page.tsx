@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import OperationNotice, {
   type OperationNoticeValue,
 } from "@/components/operation-notice";
+import RegistrationQrCode from "@/components/registration-qr-code";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import {
@@ -180,31 +181,34 @@ function FormSettingsEditor({
         )}
       </div>
 
-      {publicUrl ? (
-        <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-neutral-300 bg-neutral-50 px-4 py-3">
-          <div className="min-w-0">
-            <span className="block text-xs text-neutral-500">Shareable URL</span>
-            <span className="block break-all font-mono text-sm font-medium text-black">
-              {publicUrl}
-            </span>
+      {publicUrl && form ? (
+        <div className="mt-4 space-y-4 rounded-md border border-neutral-300 bg-neutral-50 px-4 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <span className="block text-xs text-neutral-500">Shareable URL</span>
+              <span className="block break-all font-mono text-sm font-medium text-black">
+                {publicUrl}
+              </span>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <button
+                type="button"
+                onClick={() => void handleCopy()}
+                className="min-h-10 rounded-md border border-black bg-white px-3.5 py-2 text-xs font-semibold hover:bg-neutral-100"
+              >
+                {copied ? "Copied" : "Copy link"}
+              </button>
+              <a
+                href={`/register/${encodeURIComponent(form.slug)}`}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex min-h-10 items-center rounded-md bg-[#0727bd] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#061f94]"
+              >
+                Open form ↗
+              </a>
+            </div>
           </div>
-          <div className="flex shrink-0 gap-2">
-            <button
-              type="button"
-              onClick={() => void handleCopy()}
-              className="min-h-10 rounded-md border border-black bg-white px-3.5 py-2 text-xs font-semibold hover:bg-neutral-100"
-            >
-              {copied ? "Copied" : "Copy link"}
-            </button>
-            <a
-              href={`/register/${encodeURIComponent(form!.slug)}`}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex min-h-10 items-center rounded-md bg-[#0727bd] px-3.5 py-2 text-xs font-semibold text-white hover:bg-[#061f94]"
-            >
-              Open form ↗
-            </a>
-          </div>
+          <RegistrationQrCode url={publicUrl} slug={form.slug} />
         </div>
       ) : null}
 
