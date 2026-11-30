@@ -12,6 +12,20 @@
 ### 规划中
 - 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
 
+## [0.7.2] - 2026-11-30
+
+新增统一赛事大厅（Tournaments Hub）、赛事状态分组（In Progress / Upcoming / Past）与仅限平台 Owner 的新建赛事权限。
+
+### 新增
+- **赛事生命周期状态（PostgreSQL 迁移 `0007_add_tournament_status`）**：为 `Tournament` 新增 `status` 枚举（`UPCOMING` / `IN_PROGRESS` / `PAST`），历史赛事默认保留为 `IN_PROGRESS`，新建赛事默认 `UPCOMING`。
+- **平台 Owner 建赛权限（`TRIALTAB_PLATFORM_ADMIN_EMAILS`）**：仅环境变量白名单内且已验证邮箱的平台 Owner 可通过 `POST /api/tournaments` 新建赛事并自动获得该赛事 `ADMIN` 权限（未配置时默认 fail-closed 拒绝所有创建请求）。
+- **赛事状态管理**：新增 `PATCH /api/tournaments`，允许对应赛事的 `ADMIN` 修改赛事名称与状态（`Upcoming` / `In Progress` / `Past`）。
+- 补充部署与最小权限授权文档（`docs/deployment/tournament-lifecycle-0007/README.md`）。
+
+### 变更
+- 登录后 `/` 统一进入「Your tournaments」赛事大厅（Admin 与 Judge 均先选赛事再进入 `/admin` 或 `/judge`），按 **In Progress → Upcoming → Past** 三组展示，并显示赛事创建日期。
+- 在 `/admin` 与 `/judge` 页面顶部均新增 **All tournaments** 返回入口。
+
 ## [0.7.1] - 2026-11-30
 
 为原生赛事报名系统补充二维码预览与高清 PNG 导出，方便嵌入微信公众号文章与海报。

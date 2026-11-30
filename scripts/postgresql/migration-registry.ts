@@ -202,6 +202,20 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 42,
         },
       },
+      {
+        // Adds explicit tournament lifecycle status (UPCOMING, IN_PROGRESS, PAST).
+        name: "0007_add_tournament_status",
+        checksum:
+          "921599fb98f3a5a3f31f9e7ab44dc9b170404a655ff424bfd3fef8bd47309616",
+        introducedTables: [],
+        catalogAfter: {
+          tables: 27,
+          application_index_count: 62,
+          foreign_key_count: 35,
+          enum_count: 20,
+          check_count: 42,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 

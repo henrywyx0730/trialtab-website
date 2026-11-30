@@ -121,11 +121,18 @@ enum RegistrationType {
   FREE_AGENT
 }
 
+enum TournamentStatus {
+  UPCOMING
+  IN_PROGRESS
+  PAST
+}
+
 model Tournament {
   id                    String                @id @default(cuid())
   name                  String
   rounds                Int
   format                String                // "6v6" or "4v4"
+  status                TournamentStatus      @default(UPCOMING)
   createdAt             DateTime              @default(now())
   rankingFormulaVersion RankingFormulaVersion @default(opponent_adjusted_v2)
 

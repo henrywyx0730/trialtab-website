@@ -1,10 +1,15 @@
-import type { Prisma, PrismaClient } from "@/app/generated/prisma/client";
+import type {
+  Prisma,
+  PrismaClient,
+  TournamentStatus,
+} from "@/app/generated/prisma/client";
 
 import {
   AuthenticationHttpError,
   authenticationJsonResponse,
   readBoundedJsonObject,
 } from "@/lib/identity/authentication-http-security";
+import { isPlatformAdminUser } from "@/lib/identity/platform-admin";
 import {
   BallotLifecycleError,
   createBallotLifecycleService,
@@ -35,6 +40,7 @@ type Dependencies = {
     now?: Date
   ) => Promise<AuthenticationContext>;
   now?: () => Date;
+  environment?: Readonly<Record<string, string | undefined>>;
 };
 
 type MutationErrorCode =
@@ -325,10 +331,154 @@ export function createCriticalAdminMutationHandlers(
     return readBoundedJsonObject(request, maximumBytes);
   }
 
+  function parseTournamentStatus(value: unknown): TournamentStatus {
+    if (value === "UPCOMING" || value === "IN_PROGRESS" || value === "PAST") {
+      return value;
+    }
+    reject("INVALID_REQUEST");
+  }
+
+  function parseTournamentFormat(value: unknown): "4v4" | "6v6" {
+    if (value === "4v4" || value === "6v6") return value;
+    reject("INVALID_REQUEST");
+  }
+
   async function createTournament(request: Request) {
     return run(async () => {
-      await authenticated(request);
-      return response({ error: "FORBIDDEN" }, 403);
+      const actor = await authenticated(request);
+      const allowed = await isPlatformAdminUser(
+        dependencies.database,
+        actor.userId,
+        dependencies.environment ?? process.env
+      );
+      if (!allowed) {
+        return response({ error: "FORBIDDEN" }, 403);
+      }
+
+      const input = await body(request);
+      const name = requiredString(input.name);
+      if (name.length > 120) reject("INVALID_REQUEST");
+      const rounds = Number(input.rounds);
+      if (!Number.isSafeInteger(rounds) || rounds < 1 || rounds > 20) {
+        reject("INVALID_REQUEST");
+      }
+      const format = parseTournamentFormat(input.format);
+      const status =
+        input.status === undefined
+          ? "UPCOMING"
+          : parseTournamentStatus(input.status);
+
+      const created = await serializableMutation(
+        dependencies.database,
+        async (tx) => {
+          const tournament = await tx.tournament.create({
+            data: {
+              name,
+              rounds,
+              format,
+              status,
+              rankingFormulaVersion: "opponent_adjusted_v2",
+            },
+            select: {
+              id: true,
+              name: true,
+              rounds: true,
+              format: true,
+              status: true,
+              createdAt: true,
+              rankingFormulaVersion: true,
+            },
+          });
+
+          const membership = await tx.tournamentMembership.create({
+            data: {
+              userId: actor.userId,
+              tournamentId: tournament.id,
+              role: "ADMIN",
+            },
+            select: { id: true },
+          });
+
+          await tx.tournamentRoleGrant.create({
+            data: {
+              membershipId: membership.id,
+              role: "ADMIN",
+            },
+          });
+
+          return tournament;
+        }
+      );
+
+      return response(
+        {
+          id: created.id,
+          name: created.name,
+          rounds: created.rounds,
+          format: created.format,
+          status: created.status,
+          createdAt: created.createdAt.toISOString(),
+          rankingFormulaVersion: created.rankingFormulaVersion,
+          roles: ["ADMIN"],
+        },
+        201
+      );
+    });
+  }
+
+  async function updateTournament(request: Request) {
+    return run(async () => {
+      const actor = await authenticated(request);
+      const input = await body(request);
+      const tournamentId = requiredString(input.tournamentId);
+
+      const data: { name?: string; status?: TournamentStatus } = {};
+      if ("name" in input && input.name !== undefined) {
+        const nextName = requiredString(input.name);
+        if (nextName.length > 120) reject("INVALID_REQUEST");
+        data.name = nextName;
+      }
+      if ("status" in input && input.status !== undefined) {
+        data.status = parseTournamentStatus(input.status);
+      }
+      if (Object.keys(data).length === 0) {
+        reject("INVALID_REQUEST");
+      }
+
+      const updated = await dependencies.database.$transaction(async (tx) => {
+        await createAuthorizationPolicyService({
+          database: tx,
+        }).requireTournamentAdmin({
+          userId: actor.userId,
+          tournamentId,
+        });
+        return tx.tournament.update({
+          where: { id: tournamentId },
+          data,
+          select: {
+            id: true,
+            name: true,
+            rounds: true,
+            format: true,
+            status: true,
+            createdAt: true,
+            rankingFormulaVersion: true,
+          },
+        });
+      });
+
+      return response(
+        {
+          id: updated.id,
+          name: updated.name,
+          rounds: updated.rounds,
+          format: updated.format,
+          status: updated.status,
+          createdAt: updated.createdAt.toISOString(),
+          rankingFormulaVersion: updated.rankingFormulaVersion,
+        },
+        200
+      );
     });
   }
 
@@ -843,6 +993,7 @@ export function createCriticalAdminMutationHandlers(
 
   return {
     createTournament,
+    updateTournament,
     createTeam,
     updateTeam,
     createTeamMember,

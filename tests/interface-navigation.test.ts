@@ -52,12 +52,12 @@ test("Official: ADMINs open the Modern dashboard; a single-tournament Judge open
   );
 });
 
-test("the root serves the Modern home in both modes and never routes the Classic home", () => {
+test("the root serves the Modern home in both modes and shows the Tournaments hub directly", () => {
   const home = read("app/page.tsx");
   assert.match(home, /export default function Home\(\) \{\s*return <ModernHome \/>;\s*\}/u);
   assert.doesNotMatch(home, /OfficialScoringHome|official-scoring-home"/u);
-  assert.match(home, /if \(official && result\.kind === "AUTHENTICATED"\) \{/u);
-  assert.match(home, /router\.replace\(destination\);/u);
+  assert.match(home, /Your tournaments/u);
+  assert.match(home, /STATUS_GROUPS/u);
   // Official has no interface switch row; Beta keeps its environment notice.
   assert.match(home, /\{official \? null : \(\s*<div className="flex justify-end border-b border-neutral-200 py-3">\s*<ApplicationModeSwitcher \/>/u);
 });
@@ -121,13 +121,15 @@ test("ADMIN access only redirects links; it is a live server check that grants n
   assert.match(header, /<TrialTabBrand href=\{hasAdminAccess \? "\/admin" : "\/"\} \/>/u);
 });
 
-test("ADMIN + JUDGE moves between administration and judging without signing out", () => {
+test("ADMIN + JUDGE moves between tournaments hub, administration, and judging without signing out", () => {
   const admin = read("app/admin/page.tsx");
+  assert.match(admin, /\{ href: "\/", label: "All tournaments" \}/u);
   assert.match(admin, /selectedTournament\?\.judge\s*\? \[\{ href: judgePortalHref\(selectedTournament\.id\), label: "Judge Portal" \}\]/u);
   const portal = read("app/judge/judge-portal.tsx");
+  assert.match(portal, /\{ href: "\/", label: "All tournaments" \}/u);
   assert.match(
     portal,
-    /hasAdminAccess\s*\? \{ href: "\/admin", label: "Admin dashboard" \}\s*: \{ href: "\/", label: "Home" \}/u
+    /hasAdminAccess\s*\? \[\{ href: "\/admin", label: "Admin dashboard" \}\]\s*: \[\]/u
   );
 });
 

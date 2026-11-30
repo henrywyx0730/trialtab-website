@@ -11,3 +11,10 @@ export async function POST(request: Request) {
   );
   return handleTournamentCreation(request);
 }
+
+export async function PATCH(request: Request) {
+  const { handleTournamentUpdate } = await import(
+    "@/lib/authorization/critical-admin-mutations.server"
+  );
+  return handleTournamentUpdate(request);
+}

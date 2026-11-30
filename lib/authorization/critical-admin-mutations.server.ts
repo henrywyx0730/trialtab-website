@@ -12,6 +12,7 @@ const handlers = createCriticalAdminMutationHandlers({
 });
 
 export const handleTournamentCreation = handlers.createTournament;
+export const handleTournamentUpdate = handlers.updateTournament;
 export const handleTeamCreation = handlers.createTeam;
 export const handleTeamUpdate = handlers.updateTeam;
 export const handleTeamMemberCreation = handlers.createTeamMember;

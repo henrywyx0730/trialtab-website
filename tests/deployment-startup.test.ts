@@ -266,7 +266,7 @@ test("the production migration runner deploys all committed migrations", async (
       .get() as { count: number };
     database.close();
 
-    assert.equal(migrationCount.count, 25);
+    assert.equal(migrationCount.count, 26);
   } finally {
     temporary.cleanup();
   }

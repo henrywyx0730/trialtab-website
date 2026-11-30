@@ -1792,8 +1792,9 @@ test("the integrity pins are unchanged, and the 0002-only runner refuses a check
     "0004_allow_draft_score_without_value",
     "0005_add_user_passwords",
     "0006_add_tournament_registrations",
+    "0007_add_tournament_status",
   ];
-  assert.ok(real.directories.includes("0006_add_tournament_registrations"));
+  assert.ok(real.directories.includes("0007_add_tournament_status"));
   assert.doesNotThrow(() =>
     assertLocalMigrations({
       ...real,

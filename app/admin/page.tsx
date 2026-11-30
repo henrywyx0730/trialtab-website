@@ -306,10 +306,7 @@ export default function AdminPage() {
   return (
     <TournamentOperationsShell
       navigation={[
-        // In Official, "/" routes an ADMIN straight back here, so no Home link is needed.
-        ...(PUBLIC_TRIALTAB_APPLICATION_MODE.mode === "beta"
-          ? ([{ href: "/", label: "Home" }] as const)
-          : []),
+        { href: "/", label: "All tournaments" },
         // ADMIN + JUDGE: the same account also judges this tournament (live server role grant).
         ...(pageState.kind === "AUTHORIZED" && selectedTournament?.judge
           ? [{ href: judgePortalHref(selectedTournament.id), label: "Judge Portal" }]

@@ -1,12 +1,19 @@
 import { restoreAuthenticationContext } from "./authentication-entry-client";
-import type { BrowserFetch } from "./authenticated-fetch";
+import {
+  authenticatedMutationFetch,
+  type BrowserFetch,
+} from "./authenticated-fetch";
 import { rememberHomepageResult } from "./recent-access-results";
+
+export type TournamentStatus = "UPCOMING" | "IN_PROGRESS" | "PAST";
 
 export type HomepageTournament = Readonly<{
   id: string;
   name: string;
   rounds: number;
   format: string;
+  status?: TournamentStatus;
+  createdAt?: string | null;
   rankingFormulaVersion: "legacy_v1" | "opponent_adjusted_v2";
   roles: readonly ("ADMIN" | "JUDGE" | "PARTICIPANT")[];
 }>;
@@ -22,6 +29,7 @@ export type HomepageLoadResult =
       kind: "AUTHENTICATED";
       userId: string;
       tournaments: readonly HomepageTournament[];
+      canCreateTournament?: boolean;
     }>
   | Readonly<{ kind: "FORBIDDEN" }>
   | Readonly<{ kind: "UNAVAILABLE" }>;
@@ -55,11 +63,24 @@ function parseTournament(value: unknown): HomepageTournament | null {
     return null;
   }
 
+  const status: TournamentStatus =
+    value.status === "UPCOMING" ||
+    value.status === "IN_PROGRESS" ||
+    value.status === "PAST"
+      ? value.status
+      : "IN_PROGRESS";
+  const createdAt =
+    typeof value.createdAt === "string" && value.createdAt.length > 0
+      ? value.createdAt
+      : null;
+
   return {
     id: value.id,
     name: value.name,
     rounds: value.rounds as number,
     format: value.format,
+    status,
+    createdAt,
     rankingFormulaVersion: value.rankingFormulaVersion,
     roles: value.roles as HomepageTournament["roles"],
   };
@@ -149,11 +170,89 @@ async function requestHomepage(
       tournaments.push(tournament);
     }
 
+    const canCreateTournament =
+      response.headers.get("x-trialtab-can-create-tournament") === "1";
+
     return {
       kind: "AUTHENTICATED",
       userId: authentication.context.user.id,
       tournaments,
+      canCreateTournament,
     };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export type TournamentMutationResult =
+  | Readonly<{ kind: "SUCCESS" }>
+  | Readonly<{ kind: "ANONYMOUS" }>
+  | Readonly<{ kind: "FORBIDDEN" }>
+  | Readonly<{ kind: "INVALID"; error: string }>
+  | Readonly<{ kind: "UNAVAILABLE" }>;
+
+export async function createPlatformTournament(
+  input: Readonly<{
+    name: string;
+    rounds: number;
+    format: "4v4" | "6v6";
+    status: TournamentStatus;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentMutationResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/tournaments",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      fetchImplementation
+    );
+    if (response.ok) return { kind: "SUCCESS" };
+    if (response.status === 401) return { kind: "ANONYMOUS" };
+    if (response.status === 403) return { kind: "FORBIDDEN" };
+    if (response.status === 400 || response.status === 409) {
+      const body = await readJson(response);
+      return {
+        kind: "INVALID",
+        error:
+          isObject(body) && typeof body.error === "string"
+            ? body.error
+            : "INVALID_REQUEST",
+      };
+    }
+    return { kind: "UNAVAILABLE" };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function updateTournamentStatus(
+  input: Readonly<{
+    tournamentId: string;
+    status: TournamentStatus;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentMutationResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/tournaments",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      fetchImplementation
+    );
+    if (response.ok) return { kind: "SUCCESS" };
+    if (response.status === 401) return { kind: "ANONYMOUS" };
+    if (response.status === 403) return { kind: "FORBIDDEN" };
+    if (response.status === 400 || response.status === 404) {
+      return { kind: "INVALID", error: "INVALID_REQUEST" };
+    }
+    return { kind: "UNAVAILABLE" };
   } catch {
     return { kind: "UNAVAILABLE" };
   }

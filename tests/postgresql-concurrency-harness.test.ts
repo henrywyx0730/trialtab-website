@@ -31,9 +31,9 @@ test("catalog verification separates application and Prisma migration indexes", 
     POSTGRESQL_CONCURRENCY_CATALOG_QUERY,
     /"tablename" = '_prisma_migrations'/u
   );
-  // The latest approved catalog (after 0006_add_tournament_registrations).
+  // The latest approved catalog (after 0007_add_tournament_status).
   const valid = {
-    enum_count: BigInt(19),
+    enum_count: BigInt(20),
     application_index_count: BigInt(62),
     migration_index_count: BigInt(1),
     foreign_key_count: BigInt(35),

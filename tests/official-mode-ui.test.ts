@@ -18,7 +18,7 @@ test("the root serves the Modern home in both modes; the Classic home is no long
   assert.doesNotMatch(applicationHome, /OfficialScoringHome/);
   assert.match(applicationHome, /PUBLIC_TRIALTAB_APPLICATION_MODE/);
   assert.match(applicationHome, /function ModernHome/);
-  assert.match(applicationHome, /officialHomeDestination/);
+  assert.match(applicationHome, /STATUS_GROUPS/);
 });
 
 test("Official workflow pages use the shared Modern header and keep the current scoring identity", () => {

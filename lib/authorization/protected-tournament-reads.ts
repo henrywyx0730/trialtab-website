@@ -14,6 +14,7 @@ import { AuthorizationError } from "./authorization";
 import { createAuthorizationPolicyService } from "./authorization-policy";
 import { judgeRosterProjection } from "./judge-pairing-reads";
 import { roundRosterVersion } from "./round-roster-version";
+import { isPlatformAdminUser } from "@/lib/identity/platform-admin";
 
 type AuthenticatedRead = (request: Request, now?: Date) => Promise<{
   userId: string;
@@ -238,12 +239,14 @@ export function createProtectedTournamentReadHandlers(options: {
               name: true,
               rounds: true,
               format: true,
+              status: true,
               rankingFormulaVersion: true,
               createdAt: true,
             },
           },
         },
       });
+      const canCreate = await isPlatformAdminUser(database, userId);
       const tournaments = memberships
         .sort(
           (a, b) =>
@@ -255,10 +258,18 @@ export function createProtectedTournamentReadHandlers(options: {
           name: tournament.name,
           rounds: tournament.rounds,
           format: tournament.format,
+          status: tournament.status,
+          createdAt: tournament.createdAt.toISOString(),
           rankingFormulaVersion: tournament.rankingFormulaVersion,
           roles: roleGrants.map(({ role }) => role),
         }));
-      return privateJson(tournaments);
+      return Response.json(tournaments, {
+        status: 200,
+        headers: {
+          ...privateHeaders,
+          "X-TrialTab-Can-Create-Tournament": canCreate ? "1" : "0",
+        },
+      });
     });
   }
 

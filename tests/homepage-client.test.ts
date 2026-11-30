@@ -86,7 +86,8 @@ test("homepage returns only validated membership-scoped tournaments", async () =
   assert.deepEqual(await loadHomepage(fetcher.implementation), {
     kind: "AUTHENTICATED",
     userId: "user-a",
-    tournaments: [tournament],
+    tournaments: [{ ...tournament, status: "IN_PROGRESS", createdAt: null }],
+    canCreateTournament: false,
   });
   assert.equal(fetcher.calls[1].input, "/api/tournaments");
   assert.equal(fetcher.calls[1].init?.cache, "no-store");
@@ -100,6 +101,7 @@ test("authenticated homepage distinguishes an empty membership list", async () =
     kind: "AUTHENTICATED",
     userId: "user-a",
     tournaments: [],
+    canCreateTournament: false,
   });
 });
 
@@ -166,12 +168,10 @@ test("homepage uses modern authentication and contains no browser-stored authori
   assert.match(source, /logoutAuthenticatedUser/);
   assert.match(source, /Signing out\.\.\.[\s\S]*Sign out/);
   assert.match(source, /homepageTournamentDestinations/);
-  assert.match(source, /cursor-pointer/);
-  assert.match(source, /hover:bg-neutral-50/);
-  assert.match(source, /focus-visible:ring-2 focus-visible:ring-\[#0727bd\]/);
+  assert.match(source, /STATUS_GROUPS/);
   assert.doesNotMatch(source, />\s*Open Judge Portal\s*<\/Link>/);
   assert.match(source, /href="\/login"/);
-  assert.match(source, /pageState\.tournaments\.map/);
+  assert.match(source, /pageState\.tournaments\.filter/);
   assert.match(
     source,
     /localStorage\.removeItem\("activeTournamentId"\)/

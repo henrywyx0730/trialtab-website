@@ -1254,11 +1254,12 @@ export default function JudgePortal() {
   return (
     <TournamentOperationsShell
       navigation={[
+        { href: "/", label: "All tournaments" },
         // ADMIN + JUDGE: return to administration without signing out. The dashboard picks a
         // tournament this account administers and authorizes it on the server.
-        hasAdminAccess
-          ? { href: "/admin", label: "Admin dashboard" }
-          : { href: "/", label: "Home" },
+        ...(hasAdminAccess
+          ? [{ href: "/admin", label: "Admin dashboard" }]
+          : []),
         { action: "SIGN_OUT", label: "Sign out" },
       ]}
       onNavigate={guardUnsavedNavigation}
