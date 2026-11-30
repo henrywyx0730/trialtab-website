@@ -98,13 +98,18 @@ test("Vercel builds production only; previews have no database and are skipped",
   const vercel = JSON.parse(readFileSync("vercel.json", "utf8"));
   assert.equal(typeof vercel.ignoreCommand, "string");
   // Vercel skips the build when the ignore command exits 0 and builds when it exits non-zero.
-  const exitCode = (vercelEnv: string) =>
+  const exitCode = (vercelEnv: string, gitRef = "") =>
     spawnSync("sh", ["-c", vercel.ignoreCommand], {
-      env: { PATH: process.env.PATH ?? "", VERCEL_ENV: vercelEnv } as unknown as NodeJS.ProcessEnv,
+      env: {
+        PATH: process.env.PATH ?? "",
+        VERCEL_ENV: vercelEnv,
+        VERCEL_GIT_COMMIT_REF: gitRef,
+      } as unknown as NodeJS.ProcessEnv,
     }).status;
   assert.equal(exitCode("production"), 1);
-  assert.equal(exitCode("preview"), 0);
-  assert.equal(exitCode("development"), 0);
+  assert.equal(exitCode("", "main"), 1);
+  assert.equal(exitCode("preview", "feat/something"), 0);
+  assert.equal(exitCode("development", "feat/something"), 0);
   // Pull requests are checked by GitHub Actions instead, without any real database.
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
   assert.match(workflow, /pull_request:/);
