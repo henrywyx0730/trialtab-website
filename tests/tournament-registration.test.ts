@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { PrismaBetterSqlite3 } from "@prisma/adapter-better-sqlite3";
+import * as XLSX from "xlsx";
 
 import { PrismaClient } from "../app/generated/prisma/client";
 import { createAuthorizationPolicyService } from "../lib/authorization/authorization-policy";
@@ -11,6 +13,8 @@ import { parseSessionSecurityConfiguration } from "../lib/identity/session-cooki
 import { createSessionLifecycleService } from "../lib/identity/session-lifecycle";
 import { createSessionRequestService } from "../lib/identity/session-request";
 import { normalizeStructuredEnglishScore } from "../lib/registration/english-level";
+import type { AdminRegistrationsData } from "../lib/registration/registration-client";
+import { buildRegistrationWorkbook } from "../lib/registration/registration-excel";
 import {
   createRegistrationHandlers,
   type RegistrationRateLimiter,
@@ -258,7 +262,50 @@ async function createIntegrationFixture(customRateLimit?: RegistrationRateLimite
   };
 }
 
-test("full lifecycle: captain submits whole team with English levels & optional roles, free agents, sync & lock", async () => {
+function makeMemberPayload(
+  overrides: Partial<{
+    email: string;
+    chineseName: string;
+    englishName: string;
+    certificateName: string;
+    gender: "男" | "女";
+    school: string;
+    graduationYear: string;
+    phone: string;
+    wechatId: string;
+    parentPhone: string;
+    counselorSupport: "是" | "否" | "无留学顾问";
+    mockTrialExperience: string;
+    preferredRole: string;
+    englishScoreType: string;
+    englishScoreRaw: string;
+  }> = {}
+) {
+  return {
+    email: "member@example.com",
+    chineseName: "张三",
+    englishName: "Alex Zhang",
+    certificateName: "ZHANG SAN",
+    gender: "男" as const,
+    school: "Shanghai High",
+    graduationYear: "2027",
+    phone: "13800000001",
+    wechatId: "alex_wx",
+    parentPhone: "13900000001",
+    counselorSupport: "是" as const,
+    mockTrialExperience: "无",
+    englishScoreType: "TOEFL_IBT",
+    englishScoreRaw: "105",
+    ...overrides,
+  };
+}
+
+test("public registration page hides internal English-level team-formation rules from participants", () => {
+  const source = readFileSync("app/register/[slug]/page.tsx", "utf8");
+  assert.doesNotMatch(source, /按英语水平|同级分队|同级组队/u);
+});
+
+test("full lifecycle: captain submits whole team with all required teacher fields, free agents, Excel export, sync & lock", async () => {
   const fx = await createIntegrationFixture();
   try {
     const { handlers, tournament, adminRead, adminMutate, publicSubmit, judgeAuth } =
@@ -297,7 +344,7 @@ test("full lifecycle: captain submits whole team with English levels & optional 
     );
     assert.equal(configRes.status, 200);
 
-    // 3. Public GET returns only tournament + form metadata (no PII, no team code fields).
+    // 3. Public GET returns only tournament + form metadata (no PII).
     const pubGet = await handlers.readPublicForm(
       new Request(`${ORIGIN}/api/register/spring-2026`),
       "spring-2026"
@@ -311,81 +358,85 @@ test("full lifecycle: captain submits whole team with English levels & optional 
     assert.equal(pubBody.form.minTeamSize, 4);
     assert.equal(pubBody.form.maxTeamSize, 8);
 
-    // 4. Full Team with <4 members or missing English score is rejected.
+    // 4. Full Team with <4 members or missing required fields is rejected.
     const tooSmallRes = await handlers.submitPublicRegistration(
       publicSubmit("spring-2026", {
         registrationType: "FULL_TEAM",
-        members: [1, 2, 3].map((i) => ({
-          email: `small${i}@example.com`,
-          chineseName: `小队${i}`,
-          englishName: `Small ${i}`,
-          englishScoreType: "TOEFL_IBT",
-          englishScoreRaw: "100",
-        })),
+        members: [1, 2, 3].map((i) =>
+          makeMemberPayload({
+            email: `small${i}@example.com`,
+            chineseName: `小队${i}`,
+            englishName: `Small ${i}`,
+          })
+        ),
       }),
       "spring-2026"
     );
     assert.equal(tooSmallRes.status, 400);
 
-    const missingEnglishRes = await handlers.submitPublicRegistration(
+    const missingCertRes = await handlers.submitPublicRegistration(
       publicSubmit("spring-2026", {
-        registrationType: "FULL_TEAM",
-        members: [1, 2, 3, 4].map((i) => ({
-          email: `noeng${i}@example.com`,
-          chineseName: `无分${i}`,
-          englishName: `NoEng ${i}`,
-        })),
+        registrationType: "FREE_AGENT",
+        members: [makeMemberPayload({ email: "nocert@example.com", certificateName: "" })],
       }),
       "spring-2026"
     );
-    assert.equal(missingEnglishRes.status, 400);
+    assert.equal(missingCertRes.status, 400);
 
-    // 5. Captain submits a valid 5-member Full Team in one request (role optional, English required).
+    // 5. Captain submits a valid 5-member Full Team in one request (role optional, all 14 teacher fields required).
     const fullTeamRes = await handlers.submitPublicRegistration(
       publicSubmit("spring-2026", {
         registrationType: "FULL_TEAM",
-        school: "Shanghai High",
-        wechatId: "captain_wx",
         members: [
-          {
+          makeMemberPayload({
             email: "alice@example.com",
             chineseName: "张雨桐",
             englishName: "Alice Zhang",
+            certificateName: "Yutong Zhang",
+            gender: "女",
+            school: "Shanghai High",
+            wechatId: "captain_wx",
             preferredRole: "Attorney",
             englishScoreType: "TOEFL_IBT",
             englishScoreRaw: "110",
-          },
-          {
+            mockTrialExperience: "2025 Fall NUMT Attorney",
+          }),
+          makeMemberPayload({
             email: "brian@example.com",
             chineseName: "李明轩",
             englishName: "Brian Li",
-            // preferredRole omitted -> optional!
+            certificateName: "Mingxuan Li",
             englishScoreType: "IELTS",
             englishScoreRaw: "7.5",
-          },
-          {
+          }),
+          makeMemberPayload({
             email: "cathy@example.com",
             chineseName: "王思涵",
             englishName: "Cathy Wang",
+            certificateName: "Sihan Wang",
+            gender: "女",
             preferredRole: "",
             englishScoreType: "TOEFL_NEW_6",
             englishScoreRaw: "5.0",
-          },
-          {
+          }),
+          makeMemberPayload({
             email: "david@example.com",
             chineseName: "陈子豪",
             englishName: "David Chen",
+            certificateName: "Zihao Chen",
             preferredRole: "Witness",
             englishScoreType: "DUOLINGO",
             englishScoreRaw: "130",
-          },
-          {
+          }),
+          makeMemberPayload({
             email: "emma@example.com",
             chineseName: "刘欣怡",
             englishName: "Emma Liu",
+            certificateName: "Xinyi Liu",
+            gender: "女",
             englishScoreType: "QUALITATIVE",
             englishScoreRaw: "INTERNATIONAL_SCHOOL",
-          },
+          }),
         ],
       }),
       "spring-2026"
@@ -405,13 +456,11 @@ test("full lifecycle: captain submits whole team with English levels & optional 
       publicSubmit("spring-2026", {
         registrationType: "FREE_AGENT",
         members: [
-          {
+          makeMemberPayload({
             email: "ALICE@example.com",
             chineseName: "张雨桐",
             englishName: "Alice Zhang",
-            englishScoreType: "TOEFL_IBT",
-            englishScoreRaw: "110",
-          },
+          }),
         ],
       }),
       "spring-2026"
@@ -419,7 +468,7 @@ test("full lifecycle: captain submits whole team with English levels & optional 
     assert.equal(dupRes.status, 409);
     assert.equal(((await dupRes.json()) as { error: string }).error, "ALREADY_REGISTERED");
 
-    // 6. Add 4 Free Agents (English required, role optional).
+    // 6. Add 4 Free Agents.
     const freeAgentSpecs = [
       { email: "fa1@example.com", zh: "散队一", en: "Free One", type: "TOEFL_IBT", raw: "110" },
       { email: "fa2@example.com", zh: "散队二", en: "Free Two", type: "TOEFL_NEW_6", raw: "5.5" },
@@ -431,13 +480,13 @@ test("full lifecycle: captain submits whole team with English levels & optional 
         publicSubmit("spring-2026", {
           registrationType: "FREE_AGENT",
           members: [
-            {
+            makeMemberPayload({
               email: spec.email,
               chineseName: spec.zh,
               englishName: spec.en,
               englishScoreType: spec.type,
               englishScoreRaw: spec.raw,
-            },
+            }),
           ],
         }),
         "spring-2026"
@@ -445,14 +494,26 @@ test("full lifecycle: captain submits whole team with English levels & optional 
       assert.equal(res.status, 201);
     }
 
-    // 7. Admin reads registrations and overrides one Free Agent's English score.
+    // 7. Admin reads registrations, exports Excel workbook, and overrides one Free Agent's score.
     const adminListRes = await handlers.readAdminRegistrations(
       adminRead(`${ORIGIN}/api/registrations?tournamentId=${tournament.id}`)
     );
     assert.equal(adminListRes.status, 200);
-    const adminData = (await adminListRes.json()) as {
-      submissions: Array<{ id: string; displayEmail: string }>;
-    };
+    const adminData = (await adminListRes.json()) as AdminRegistrationsData;
+
+    const workbook = buildRegistrationWorkbook(adminData, 1);
+    assert.deepEqual(workbook.SheetNames, ["全部报名明细", "分队结果"]);
+    const detailRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets["全部报名明细"]
+    );
+    assert.equal(detailRows.length, 9);
+    assert.equal(detailRows[0]["证书姓名"], "Yutong Zhang");
+    assert.equal(detailRows[0]["模拟法庭/辩论经验"], "2025 Fall NUMT Attorney");
+    const teamRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(
+      workbook.Sheets["分队结果"]
+    );
+    assert.equal(teamRows.length, 2);
+
     const fa4 = adminData.submissions.find((s) => s.displayEmail === "fa4@example.com");
     assert.ok(fa4);
 
@@ -520,19 +581,11 @@ test("full lifecycle: captain submits whole team with English levels & optional 
     });
     assert.equal(unassignedCount, 0);
 
-    // 9. After locking: public submission, admin re-open, and re-sync are blocked.
+    // 9. After locking: public submission and re-sync are blocked.
     const postLockSubmit = await handlers.submitPublicRegistration(
       publicSubmit("spring-2026", {
         registrationType: "FREE_AGENT",
-        members: [
-          {
-            email: "late@example.com",
-            chineseName: "迟到",
-            englishName: "Late Comer",
-            englishScoreType: "TOEFL_IBT",
-            englishScoreRaw: "100",
-          },
-        ],
+        members: [makeMemberPayload({ email: "late@example.com" })],
       }),
       "spring-2026"
     );
@@ -574,15 +627,7 @@ test("public submission respects rate limiting and CLOSED form status", async ()
     const limited = await fx.handlers.submitPublicRegistration(
       fx.publicSubmit("rate-limit-test", {
         registrationType: "FREE_AGENT",
-        members: [
-          {
-            email: "a@example.com",
-            chineseName: "测试",
-            englishName: "Test",
-            englishScoreType: "TOEFL_IBT",
-            englishScoreRaw: "100",
-          },
-        ],
+        members: [makeMemberPayload({ email: "a@example.com" })],
       }),
       "rate-limit-test"
     );
@@ -593,15 +638,7 @@ test("public submission respects rate limiting and CLOSED form status", async ()
     const closed = await fx.handlers.submitPublicRegistration(
       fx.publicSubmit("rate-limit-test", {
         registrationType: "FREE_AGENT",
-        members: [
-          {
-            email: "a@example.com",
-            chineseName: "测试",
-            englishName: "Test",
-            englishScoreType: "TOEFL_IBT",
-            englishScoreRaw: "100",
-          },
-        ],
+        members: [makeMemberPayload({ email: "a@example.com" })],
       }),
       "rate-limit-test"
     );

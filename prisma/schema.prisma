@@ -576,6 +576,13 @@ model RegistrationSubmission {
   normalizedEmail        String
   chineseName            String
   englishName            String
+  certificateName        String?
+  gender                 String?
+  graduationYear         String?
+  phone                  String?
+  parentPhone            String?
+  counselorSupport       String?
+  mockTrialExperience    String?
   preferredRole          String?
   school                 String?
   wechatId               String?

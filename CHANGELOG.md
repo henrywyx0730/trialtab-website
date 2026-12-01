@@ -12,6 +12,17 @@
 ### 规划中
 - 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
 
+## [0.7.3] - 2026-11-30
+
+对齐组委会报名表必填字段、隐藏公开页分队规则说明，并在 Admin 报名管理页新增 Excel（`.xlsx`）导出。
+
+### 新增
+- **完整选手必填字段（PostgreSQL 迁移 `0008_add_registration_participant_details`）**：在 `RegistrationSubmission` 中新增 `certificateName`（证书姓名）、`gender`（性别）、`graduationYear`（高中毕业年份）、`phone`（手机号）、`parentPhone`（父母手机号）、`counselorSupport`（留学顾问老师是否支持参赛）与 `mockTrialExperience`（模拟法庭/辩论比赛经验），并将 `school` 与 `wechatId` 调整为每人必填。
+- **Admin Excel 导出**：在 `/registrations` 管理页新增 **Export Excel (.xlsx)** 按钮，一键导出含「全部报名明细」与「分队结果」两个工作表的 `.xlsx` 文件。
+
+### 变更
+- 公开报名页（`/register/[slug]`）移除所有「按英语水平自动分队 / 同级分队」的文案提示，仅显示由赛事组委会统一安排组队（后台仍保留 Tab Room 自动分队引擎）。
+
 ## [0.7.2] - 2026-11-30
 
 新增统一赛事大厅（Tournaments Hub）、赛事状态分组（In Progress / Upcoming / Past）与仅限平台 Owner 的新建赛事权限。

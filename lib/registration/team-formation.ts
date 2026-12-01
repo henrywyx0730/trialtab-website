@@ -456,6 +456,13 @@ export type CodeBasedRegistrationRecord = Readonly<{
   displayEmail: string;
   chineseName: string;
   englishName: string;
+  certificateName?: string | null;
+  gender?: string | null;
+  graduationYear?: string | null;
+  phone?: string | null;
+  parentPhone?: string | null;
+  counselorSupport?: string | null;
+  mockTrialExperience?: string | null;
   preferredRole: string | null;
   school: string | null;
   wechatId: string | null;

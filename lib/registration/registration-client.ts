@@ -27,6 +27,15 @@ export type PublicRegistrationMemberInput = Readonly<{
   email: string;
   chineseName: string;
   englishName: string;
+  certificateName: string;
+  gender: "男" | "女";
+  school: string;
+  graduationYear: string;
+  phone: string;
+  wechatId: string;
+  parentPhone: string;
+  counselorSupport: "是" | "否" | "无留学顾问";
+  mockTrialExperience: string;
   preferredRole?: "Attorney" | "Witness" | "Both" | "";
   englishScoreType: StructuredEnglishScoreType;
   englishScoreRaw: string;
@@ -34,8 +43,6 @@ export type PublicRegistrationMemberInput = Readonly<{
 
 export type PublicRegistrationSubmitInput = Readonly<{
   registrationType: "FULL_TEAM" | "FREE_AGENT";
-  school?: string;
-  wechatId?: string;
   members: readonly PublicRegistrationMemberInput[];
 }>;
 

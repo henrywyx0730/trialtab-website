@@ -90,6 +90,8 @@ const GROUP_KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const GROUP_KEY_LENGTH = 10;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 const PREFERRED_ROLES = new Set(["Attorney", "Witness", "Both"]);
+const GENDER_OPTIONS = new Set(["男", "女"]);
+const COUNSELOR_SUPPORT_OPTIONS = new Set(["是", "否", "无留学顾问"]);
 const ABSOLUTE_MAX_MEMBERS = 20;
 
 const privateHeaders = {
@@ -276,6 +278,15 @@ type ParsedMember = Readonly<{
   normalizedEmail: string;
   chineseName: string;
   englishName: string;
+  certificateName: string;
+  gender: string;
+  school: string;
+  graduationYear: string;
+  phone: string;
+  wechatId: string;
+  parentPhone: string;
+  counselorSupport: string;
+  mockTrialExperience: string;
   preferredRole: string | null;
   englishScoreType: string;
   englishScoreRaw: string;
@@ -308,6 +319,60 @@ function parseMember(raw: unknown, index: number): ParsedMember {
     maxLength: 80,
     label: `${label}: English name`,
   })!;
+  const certificateName = normalizeText(raw.certificateName, {
+    required: true,
+    maxLength: 100,
+    label: `${label}: Certificate name`,
+  })!;
+  const gender = normalizeText(raw.gender, {
+    required: true,
+    maxLength: 10,
+    label: `${label}: Gender`,
+  })!;
+  if (!GENDER_OPTIONS.has(gender)) {
+    reject("INVALID_REQUEST", `${label}: Gender must be 男 or 女.`);
+  }
+  const school = normalizeText(raw.school, {
+    required: true,
+    maxLength: 120,
+    label: `${label}: School`,
+  })!;
+  const graduationYear = normalizeText(raw.graduationYear, {
+    required: true,
+    maxLength: 20,
+    label: `${label}: Graduation year`,
+  })!;
+  const phone = normalizeText(raw.phone, {
+    required: true,
+    maxLength: 40,
+    label: `${label}: Phone`,
+  })!;
+  const wechatId = normalizeText(raw.wechatId, {
+    required: true,
+    maxLength: 80,
+    label: `${label}: WeChat ID`,
+  })!;
+  const parentPhone = normalizeText(raw.parentPhone, {
+    required: true,
+    maxLength: 40,
+    label: `${label}: Parent phone`,
+  })!;
+  const counselorSupport = normalizeText(raw.counselorSupport, {
+    required: true,
+    maxLength: 20,
+    label: `${label}: Counselor support`,
+  })!;
+  if (!COUNSELOR_SUPPORT_OPTIONS.has(counselorSupport)) {
+    reject(
+      "INVALID_REQUEST",
+      `${label}: Counselor support must be 是, 否, or 无留学顾问.`
+    );
+  }
+  const mockTrialExperience = normalizeText(raw.mockTrialExperience, {
+    required: true,
+    maxLength: 500,
+    label: `${label}: Mock Trial / debate experience`,
+  })!;
   const preferredRole = parsePreferredRole(raw.preferredRole, label);
 
   // English level is required for every participant (Full Team and Free Agent).
@@ -327,6 +392,15 @@ function parseMember(raw: unknown, index: number): ParsedMember {
     normalizedEmail,
     chineseName,
     englishName,
+    certificateName,
+    gender,
+    school,
+    graduationYear,
+    phone,
+    wechatId,
+    parentPhone,
+    counselorSupport,
+    mockTrialExperience,
     preferredRole,
     englishScoreType: score.type,
     englishScoreRaw: score.rawStored,
@@ -340,6 +414,13 @@ function serializeSubmission(row: {
   displayEmail: string;
   chineseName: string;
   englishName: string;
+  certificateName: string | null;
+  gender: string | null;
+  graduationYear: string | null;
+  phone: string | null;
+  parentPhone: string | null;
+  counselorSupport: string | null;
+  mockTrialExperience: string | null;
   preferredRole: string | null;
   school: string | null;
   wechatId: string | null;
@@ -358,6 +439,13 @@ function serializeSubmission(row: {
     displayEmail: row.displayEmail,
     chineseName: row.chineseName,
     englishName: row.englishName,
+    certificateName: row.certificateName,
+    gender: row.gender,
+    graduationYear: row.graduationYear,
+    phone: row.phone,
+    parentPhone: row.parentPhone,
+    counselorSupport: row.counselorSupport,
+    mockTrialExperience: row.mockTrialExperience,
     preferredRole: row.preferredRole,
     school: row.school,
     wechatId: row.wechatId,
@@ -513,23 +601,12 @@ export function createRegistrationHandlers(
         );
       }
 
-      const input = await readBoundedJsonObject(request, 32 * 1024);
+      const input = await readBoundedJsonObject(request, 64 * 1024);
 
       const registrationType = input.registrationType;
       if (registrationType !== "FULL_TEAM" && registrationType !== "FREE_AGENT") {
         reject("INVALID_REQUEST", "Please choose Full Team or Free Agent.");
       }
-
-      const school = normalizeText(input.school, {
-        required: false,
-        maxLength: 120,
-        label: "School",
-      });
-      const wechatId = normalizeText(input.wechatId, {
-        required: false,
-        maxLength: 80,
-        label: "WeChat ID",
-      });
 
       if (
         !Array.isArray(input.members) ||
@@ -632,9 +709,16 @@ export function createRegistrationHandlers(
                 normalizedEmail: member.normalizedEmail,
                 chineseName: member.chineseName,
                 englishName: member.englishName,
+                certificateName: member.certificateName,
+                gender: member.gender,
+                graduationYear: member.graduationYear,
+                phone: member.phone,
+                parentPhone: member.parentPhone,
+                counselorSupport: member.counselorSupport,
+                mockTrialExperience: member.mockTrialExperience,
                 preferredRole: member.preferredRole,
-                school,
-                wechatId: index === 0 ? wechatId : null,
+                school: member.school,
+                wechatId: member.wechatId,
                 registrationType,
                 teamJoinCode: groupKey,
                 teamName: null,

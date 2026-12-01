@@ -216,6 +216,21 @@ export const APPROVED_POSTGRESQL_MIGRATIONS: readonly ApprovedPostgresqlMigratio
           check_count: 42,
         },
       },
+      {
+        // Adds participant detail columns (certificateName, gender, graduationYear,
+        // phone, parentPhone, counselorSupport, mockTrialExperience) to RegistrationSubmission.
+        name: "0008_add_registration_participant_details",
+        checksum:
+          "40f7b6e1c575d8f6a2e8531ba7b2668aa381f42bdf225f9be3fbd2a9e195a49e",
+        introducedTables: [],
+        catalogAfter: {
+          tables: 27,
+          application_index_count: 62,
+          foreign_key_count: 35,
+          enum_count: 20,
+          check_count: 42,
+        },
+      },
     ].map(deepFreezeMigration)
   );
 

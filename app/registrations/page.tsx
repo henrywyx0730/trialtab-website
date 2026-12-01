@@ -16,6 +16,7 @@ import {
   type AdminTournament,
 } from "@/lib/authorization/admin-dashboard-client";
 import { formatStructuredEnglishScoreLabel } from "@/lib/registration/english-level";
+import { downloadRegistrationExcel } from "@/lib/registration/registration-excel";
 import {
   configureAdminRegistrationForm,
   deleteAdminRegistrationSubmission,
@@ -323,6 +324,13 @@ function SubmissionRow({
         <div className="font-semibold">
           {record.englishName} ({record.chineseName})
         </div>
+        {record.certificateName ? (
+          <div className="text-xs text-neutral-700">
+            Cert: {record.certificateName}
+            {record.gender ? ` · ${record.gender}` : ""}
+            {record.graduationYear ? ` · Class of ${record.graduationYear}` : ""}
+          </div>
+        ) : null}
         <div className="text-xs text-neutral-600 break-all">
           {record.displayEmail}
         </div>
@@ -341,8 +349,13 @@ function SubmissionRow({
       </td>
       <td className="py-3 pr-3 text-xs text-neutral-700">
         {record.school ? <div>{record.school}</div> : null}
+        {record.phone ? <div>Tel: {record.phone}</div> : null}
         {record.wechatId ? <div>WeChat: {record.wechatId}</div> : null}
-        {!record.school && !record.wechatId ? "—" : null}
+        {record.parentPhone ? <div>Parent: {record.parentPhone}</div> : null}
+        {record.counselorSupport ? (
+          <div>Counselor: {record.counselorSupport}</div>
+        ) : null}
+        {!record.school && !record.wechatId && !record.phone ? "—" : null}
       </td>
       <td className="py-3 pr-3">
         <div className="space-y-1.5">
@@ -754,6 +767,16 @@ export default function AdminRegistrationsPage() {
                   <strong className="mt-1 block">{selectedTournament.name}</strong>
                 </div>
               )}
+              <button
+                type="button"
+                disabled={busy || !data || data.submissions.length === 0}
+                onClick={() => {
+                  if (data) downloadRegistrationExcel(data, startNumberPreview);
+                }}
+                className="min-h-11 shrink-0 rounded-md bg-[#0727bd] px-4 py-2 text-sm font-semibold text-white hover:bg-[#061f94] disabled:cursor-not-allowed disabled:bg-neutral-400"
+              >
+                Export Excel (.xlsx)
+              </button>
               <button
                 type="button"
                 disabled={busy}

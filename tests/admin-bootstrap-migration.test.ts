@@ -98,7 +98,7 @@ test("fresh bootstrap migration enforces grant and challenge invariants", () => 
     assert.equal(deployCommittedMigrations(repositoryRoot, temporary).status, 0);
     assert.equal(
       readdirSync(migrationsRoot).filter((entry) => /^\d/.test(entry)).length,
-      26
+      27
     );
     database
       .prepare(

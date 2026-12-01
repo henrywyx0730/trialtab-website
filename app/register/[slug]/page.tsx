@@ -25,10 +25,19 @@ type MemberDraft = Readonly<{
   key: number;
   chineseName: string;
   englishName: string;
+  certificateName: string;
+  gender: "" | "男" | "女";
+  school: string;
+  graduationYear: string;
+  phone: string;
+  wechatId: string;
+  parentPhone: string;
   email: string;
-  preferredRole: "" | "Attorney" | "Witness" | "Both";
+  counselorSupport: "" | "是" | "否" | "无留学顾问";
   englishScoreType: StructuredEnglishScoreType;
   englishScoreRaw: string;
+  mockTrialExperience: string;
+  preferredRole: "" | "Attorney" | "Witness" | "Both";
 }>;
 
 const SCORE_TYPE_OPTIONS: readonly Readonly<{
@@ -74,10 +83,19 @@ function createEmptyMember(key: number): MemberDraft {
     key,
     chineseName: "",
     englishName: "",
+    certificateName: "",
+    gender: "",
+    school: "",
+    graduationYear: "",
+    phone: "",
+    wechatId: "",
+    parentPhone: "",
     email: "",
-    preferredRole: "",
+    counselorSupport: "",
     englishScoreType: "TOEFL_IBT",
     englishScoreRaw: "",
+    mockTrialExperience: "",
+    preferredRole: "",
   };
 }
 
@@ -135,9 +153,10 @@ function MemberFieldsCard({
       </div>
 
       <div className="mt-4 space-y-4">
+        {/* 1-2: Chinese & English Name */}
         <div className="grid gap-4 sm:grid-cols-2">
           <label className="block text-sm font-medium">
-            中文姓名 *
+            中文名 *
             <input
               type="text"
               required
@@ -151,7 +170,7 @@ function MemberFieldsCard({
             />
           </label>
           <label className="block text-sm font-medium">
-            英文名（English Name）*
+            英文名 *
             <input
               type="text"
               required
@@ -166,25 +185,162 @@ function MemberFieldsCard({
           </label>
         </div>
 
+        {/* 3: Certificate Name */}
         <label className="block text-sm font-medium">
-          常用邮箱（用于去重与赛事通知）*
+          证书姓名（填写身份证/护照正式姓名，拼音/英文）*
           <input
-            type="email"
+            type="text"
             required
-            maxLength={254}
-            value={member.email}
+            maxLength={100}
+            value={member.certificateName}
             onChange={(event) =>
-              onChange({ ...member, email: event.target.value })
+              onChange({ ...member, certificateName: event.target.value })
             }
-            placeholder="you@example.com"
+            placeholder="例如：San Zhang / ZHANG SAN"
             className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
           />
         </label>
 
-        {/* English Proficiency — required for EVERY participant */}
+        {/* 4-6: Gender, School, Graduation Year */}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <label className="block text-sm font-medium">
+            性别 *
+            <select
+              required
+              value={member.gender}
+              onChange={(event) =>
+                onChange({
+                  ...member,
+                  gender: event.target.value as MemberDraft["gender"],
+                })
+              }
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            >
+              <option value="">请选择</option>
+              <option value="男">男</option>
+              <option value="女">女</option>
+            </select>
+          </label>
+          <label className="block text-sm font-medium sm:col-span-2">
+            就读学校 *
+            <input
+              type="text"
+              required
+              maxLength={120}
+              value={member.school}
+              onChange={(event) =>
+                onChange({ ...member, school: event.target.value })
+              }
+              placeholder="例如：某某中学"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block text-sm font-medium">
+            高中毕业年份 *
+            <input
+              type="text"
+              required
+              maxLength={20}
+              value={member.graduationYear}
+              onChange={(event) =>
+                onChange({ ...member, graduationYear: event.target.value })
+              }
+              placeholder="例如：2027"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+          <label className="block text-sm font-medium">
+            留学顾问老师是否支持参赛 *
+            <select
+              required
+              value={member.counselorSupport}
+              onChange={(event) =>
+                onChange({
+                  ...member,
+                  counselorSupport: event.target
+                    .value as MemberDraft["counselorSupport"],
+                })
+              }
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            >
+              <option value="">请选择</option>
+              <option value="是">是</option>
+              <option value="否">否</option>
+              <option value="无留学顾问">无留学顾问</option>
+            </select>
+          </label>
+        </div>
+
+        {/* 7-9 + Email: Contact Info */}
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block text-sm font-medium">
+            手机号 *
+            <input
+              type="tel"
+              required
+              maxLength={40}
+              value={member.phone}
+              onChange={(event) =>
+                onChange({ ...member, phone: event.target.value })
+              }
+              placeholder="选手本人手机号"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+          <label className="block text-sm font-medium">
+            微信号 *
+            <input
+              type="text"
+              required
+              maxLength={80}
+              value={member.wechatId}
+              onChange={(event) =>
+                onChange({ ...member, wechatId: event.target.value })
+              }
+              placeholder="微信号"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <label className="block text-sm font-medium">
+            父母手机号 *
+            <input
+              type="tel"
+              required
+              maxLength={40}
+              value={member.parentPhone}
+              onChange={(event) =>
+                onChange({ ...member, parentPhone: event.target.value })
+              }
+              placeholder="紧急联系家长手机号"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+          <label className="block text-sm font-medium">
+            常用邮箱 *
+            <input
+              type="email"
+              required
+              maxLength={254}
+              value={member.email}
+              onChange={(event) =>
+                onChange({ ...member, email: event.target.value })
+              }
+              placeholder="you@example.com"
+              className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+            />
+          </label>
+        </div>
+
+        {/* 11: English Proficiency */}
         <div className="space-y-2.5 rounded-md border border-neutral-200 bg-neutral-50/70 p-3.5">
           <label className="block text-sm font-medium">
-            英语水平（必填）*
+            英语能力（托福 / 雅思 / 其他）*
             <select
               value={member.englishScoreType}
               onChange={(event) => {
@@ -246,6 +402,22 @@ function MemberFieldsCard({
           )}
         </div>
 
+        {/* 14: Mock Trial / Debate Experience */}
+        <label className="block text-sm font-medium">
+          是否有模拟法庭、辩论比赛经验，请详细说明 *
+          <textarea
+            required
+            rows={2}
+            maxLength={500}
+            value={member.mockTrialExperience}
+            onChange={(event) =>
+              onChange({ ...member, mockTrialExperience: event.target.value })
+            }
+            placeholder="请简要说明参赛经历或获奖情况；若无相关经验请填写「无」"
+            className="mt-1.5 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
+          />
+        </label>
+
         {/* Preferred Role — optional */}
         <label className="block text-sm font-medium">
           角色意向（Preferred Role，选填）
@@ -286,8 +458,6 @@ export default function PublicTournamentRegistrationPage() {
   const [freeAgentMember, setFreeAgentMember] = useState<MemberDraft>(() =>
     createEmptyMember(100)
   );
-  const [school, setSchool] = useState("");
-  const [wechatId, setWechatId] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -358,12 +528,22 @@ export default function PublicTournamentRegistrationPage() {
 
     const result = await submitPublicRegistrationForm(slug, {
       registrationType,
-      ...(school.trim() ? { school: school.trim() } : {}),
-      ...(wechatId.trim() ? { wechatId: wechatId.trim() } : {}),
       members: activeMembers.map((m) => ({
         email: m.email.trim(),
         chineseName: m.chineseName.trim(),
         englishName: m.englishName.trim(),
+        certificateName: m.certificateName.trim(),
+        gender: (m.gender || "男") as "男" | "女",
+        school: m.school.trim(),
+        graduationYear: m.graduationYear.trim(),
+        phone: m.phone.trim(),
+        wechatId: m.wechatId.trim(),
+        parentPhone: m.parentPhone.trim(),
+        counselorSupport: (m.counselorSupport || "无留学顾问") as
+          | "是"
+          | "否"
+          | "无留学顾问",
+        mockTrialExperience: m.mockTrialExperience.trim(),
         ...(m.preferredRole ? { preferredRole: m.preferredRole } : {}),
         englishScoreType: m.englishScoreType,
         englishScoreRaw:
@@ -429,7 +609,7 @@ export default function PublicTournamentRegistrationPage() {
                 {loadState.data.tournament.name}
               </h1>
               <p className="mt-2 text-sm leading-6 text-neutral-700">
-                支持整队报名（由队长统一填写全队 {minTeamSize}–{maxTeamSize} 人信息）与散队报名（单人填写，按英语水平自动同级分队）。队伍将在报名截止后统一按 Team 1、Team 2… 编号，本表单不涉及线上缴费。
+                支持整队报名（由队长统一填写全队 {minTeamSize}–{maxTeamSize} 人信息）与个人散队报名（由组委会统一安排组队）。队伍将在报名截止后统一分配 Team 编号，本表单不涉及线上缴费。
               </p>
             </header>
 
@@ -447,7 +627,7 @@ export default function PublicTournamentRegistrationPage() {
                 <p className="mt-2 text-sm leading-6 text-neutral-700">
                   {receipt.registrationType === "FULL_TEAM"
                     ? `已收到你们整队共 ${receipt.memberCount} 位队员的报名信息。赛事组委会将在报名截止后统一分配 Team 编号并公布。`
-                    : "已收到你的散队报名信息。Tab Room 将在报名截止后按同级英语水平为你自动分队，并统一分配 Team 编号。"}
+                    : "已收到你的报名信息。赛事组委会将在报名截止后统一安排组队并公布 Team 编号。"}
                 </p>
 
                 <ul className="mt-4 divide-y divide-emerald-200 border-y border-emerald-200 text-sm">
@@ -498,7 +678,7 @@ export default function PublicTournamentRegistrationPage() {
                 {/* 1. Registration Type */}
                 <fieldset className="space-y-3">
                   <legend className="text-lg font-semibold">
-                    1. 选择报名方式
+                    1. 是否已组队
                   </legend>
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label
@@ -517,7 +697,7 @@ export default function PublicTournamentRegistrationPage() {
                           onChange={() => setRegistrationType("FULL_TEAM")}
                           className="h-4 w-4 accent-[#0727bd]"
                         />
-                        整队报名（Full Team）
+                        已组队（整队报名）
                       </span>
                       <span className="mt-1.5 text-xs leading-5 text-neutral-600">
                         由队长一人提交，在一张表内填齐全队 {minTeamSize}–{maxTeamSize} 人信息。
@@ -540,10 +720,10 @@ export default function PublicTournamentRegistrationPage() {
                           onChange={() => setRegistrationType("FREE_AGENT")}
                           className="h-4 w-4 accent-[#0727bd]"
                         />
-                        散队报名（Free Agent）
+                        未组队（个人散队报名）
                       </span>
                       <span className="mt-1.5 text-xs leading-5 text-neutral-600">
-                        单人报名，系统按英语水平自动同级组队（每队 {minTeamSize}–{maxTeamSize} 人）。
+                        单人填报信息，报名截止后由赛事组委会统一安排组队（每队 {minTeamSize}–{maxTeamSize} 人）。
                       </span>
                     </label>
                   </div>
@@ -604,39 +784,6 @@ export default function PublicTournamentRegistrationPage() {
                   )}
                 </fieldset>
 
-                {/* 3. Optional Contact Info */}
-                <fieldset className="space-y-4 border-t border-neutral-200 pt-6">
-                  <legend className="text-lg font-semibold">
-                    3. 补充联系信息（选填）
-                  </legend>
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <label className="block text-sm font-medium">
-                      学校（选填）
-                      <input
-                        type="text"
-                        maxLength={120}
-                        value={school}
-                        onChange={(event) => setSchool(event.target.value)}
-                        placeholder="例如：某某中学"
-                        className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
-                      />
-                    </label>
-                    <label className="block text-sm font-medium">
-                      {registrationType === "FULL_TEAM"
-                        ? "队长微信号（WeChat ID，选填）"
-                        : "微信号（WeChat ID，选填）"}
-                      <input
-                        type="text"
-                        maxLength={80}
-                        value={wechatId}
-                        onChange={(event) => setWechatId(event.target.value)}
-                        placeholder="方便赛事组委会联系"
-                        className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
-                      />
-                    </label>
-                  </div>
-                </fieldset>
-
                 <div className="border-t border-neutral-200 pt-6">
                   <button
                     type="submit"
@@ -647,7 +794,7 @@ export default function PublicTournamentRegistrationPage() {
                       ? "正在提交报名..."
                       : registrationType === "FULL_TEAM"
                         ? `提交整队报名（共 ${fullTeamMembers.length} 人）`
-                        : "提交散队报名"}
+                        : "提交个人报名"}
                   </button>
                 </div>
               </form>
