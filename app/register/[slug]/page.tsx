@@ -34,7 +34,7 @@ type MemberDraft = Readonly<{
   parentPhone: string;
   email: string;
   counselorSupport: "" | "是" | "否" | "无留学顾问";
-  englishScoreType: StructuredEnglishScoreType;
+  englishScoreType: "" | StructuredEnglishScoreType;
   englishScoreRaw: string;
   mockTrialExperience: string;
   preferredRole: "" | "Attorney" | "Witness" | "Both";
@@ -92,7 +92,7 @@ function createEmptyMember(key: number): MemberDraft {
     parentPhone: "",
     email: "",
     counselorSupport: "",
-    englishScoreType: "TOEFL_IBT",
+    englishScoreType: "",
     englishScoreRaw: "",
     mockTrialExperience: "",
     preferredRole: "",
@@ -127,9 +127,10 @@ function MemberFieldsCard({
   onChange: (next: MemberDraft) => void;
   onRemove: () => void;
 }>) {
-  const scoreOption =
-    SCORE_TYPE_OPTIONS.find((item) => item.value === member.englishScoreType) ??
-    SCORE_TYPE_OPTIONS[0];
+  const scoreOption = member.englishScoreType
+    ? (SCORE_TYPE_OPTIONS.find((item) => item.value === member.englishScoreType) ??
+      null)
+    : null;
 
   return (
     <div className="rounded-md border border-neutral-300 bg-white p-4 sm:p-5">
@@ -187,7 +188,7 @@ function MemberFieldsCard({
 
         {/* 3: Certificate Name */}
         <label className="block text-sm font-medium">
-          证书姓名（填写身份证/护照正式姓名，拼音/英文）*
+          证书姓名（拼音或英文）*
           <input
             type="text"
             required
@@ -196,7 +197,7 @@ function MemberFieldsCard({
             onChange={(event) =>
               onChange({ ...member, certificateName: event.target.value })
             }
-            placeholder="例如：San Zhang / ZHANG SAN"
+            placeholder="例如：San Zhang / Alex Zhang"
             className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
           />
         </label>
@@ -342,9 +343,12 @@ function MemberFieldsCard({
           <label className="block text-sm font-medium">
             英语能力（托福 / 雅思 / 其他）*
             <select
+              required
               value={member.englishScoreType}
               onChange={(event) => {
-                const nextType = event.target.value as StructuredEnglishScoreType;
+                const nextType = event.target.value as
+                  | ""
+                  | StructuredEnglishScoreType;
                 onChange({
                   ...member,
                   englishScoreType: nextType,
@@ -356,6 +360,7 @@ function MemberFieldsCard({
               }}
               className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
             >
+              <option value="">—</option>
               {SCORE_TYPE_OPTIONS.map((option) => (
                 <option key={option.value} value={option.value}>
                   {option.label}
@@ -368,6 +373,7 @@ function MemberFieldsCard({
             <label className="block text-sm font-medium">
               语言背景档位 *
               <select
+                required
                 value={member.englishScoreRaw || QUALITATIVE_ENGLISH_TIERS[2].code}
                 onChange={(event) =>
                   onChange({ ...member, englishScoreRaw: event.target.value })
@@ -381,7 +387,7 @@ function MemberFieldsCard({
                 ))}
               </select>
             </label>
-          ) : (
+          ) : scoreOption ? (
             <label className="block text-sm font-medium">
               具体分数 *
               <input
@@ -399,7 +405,7 @@ function MemberFieldsCard({
                 {scoreOption.hint}
               </span>
             </label>
-          )}
+          ) : null}
         </div>
 
         {/* 14: Mock Trial / Debate Experience */}
@@ -545,7 +551,7 @@ export default function PublicTournamentRegistrationPage() {
           | "无留学顾问",
         mockTrialExperience: m.mockTrialExperience.trim(),
         ...(m.preferredRole ? { preferredRole: m.preferredRole } : {}),
-        englishScoreType: m.englishScoreType,
+        englishScoreType: m.englishScoreType as StructuredEnglishScoreType,
         englishScoreRaw:
           m.englishScoreType === "QUALITATIVE"
             ? m.englishScoreRaw || QUALITATIVE_ENGLISH_TIERS[2].code
