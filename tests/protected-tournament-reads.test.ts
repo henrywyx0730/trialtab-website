@@ -231,12 +231,14 @@ test("tournament listing is live-membership scoped and minimally projected", () 
     );
     for (const tournament of tournaments) {
       assert.deepEqual(Object.keys(tournament).sort(), [
+        "createdAt",
         "format",
         "id",
         "name",
         "rankingFormulaVersion",
         "roles",
         "rounds",
+        "status",
       ]);
     }
     assert.deepEqual(

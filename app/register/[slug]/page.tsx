@@ -608,7 +608,7 @@ export default function PublicTournamentRegistrationPage() {
         ) : (
           <>
             <header className="border-b border-neutral-300 pb-6">
-              <p className="text-xs font-semibold uppercase tracking-wide text-[#0727bd]">
+              <p className="text-xs font-semibold text-[#0727bd]">
                 {loadState.data.tournament.format} · {loadState.data.tournament.rounds} Rounds
               </p>
               <h1 className="mt-2 text-3xl font-semibold tracking-tight sm:text-4xl">
@@ -624,7 +624,7 @@ export default function PublicTournamentRegistrationPage() {
                 aria-live="polite"
                 className="mt-8 rounded-md border-2 border-emerald-700 bg-emerald-50/40 p-6"
               >
-                <p className="text-xs font-semibold uppercase tracking-wide text-emerald-800">
+                <p className="text-xs font-semibold text-emerald-800">
                   Registration confirmed
                 </p>
                 <h2 className="mt-1 text-2xl font-semibold text-black">

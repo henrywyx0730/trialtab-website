@@ -1088,14 +1088,17 @@ test("an authenticated Official ADMIN cannot create a tournament by calling the 
       }
     }
 
-    // The route delegates to this handler, and the handler never reaches the database.
+    // The route delegates to this handler, which gates tournament creation
+    // behind the fail-closed platform-admin allowlist and never trusts a
+    // client-supplied rankingFormulaVersion.
     const route = readFileSync("app/api/tournaments/route.ts", "utf8");
     assert.match(route, /export async function POST[\s\S]*handleTournamentCreation\(request\)/u);
     const source = readFileSync("lib/authorization/critical-admin-mutations.ts", "utf8");
     const start = source.indexOf("async function createTournament(");
-    const handler = source.slice(start, source.indexOf("async function createTeam(", start));
-    assert.match(handler, /await authenticated\(request\);\s*return response\(\{ error: "FORBIDDEN" \}, 403\);/u);
-    assert.doesNotMatch(handler, /database|mode/u);
+    const handler = source.slice(start, source.indexOf("async function updateTournament(", start));
+    assert.match(handler, /isPlatformAdminUser\(/u);
+    assert.match(handler, /if \(!allowed\) \{\s*return response\(\{ error: "FORBIDDEN" \}, 403\);\s*\}/u);
+    assert.match(handler, /rankingFormulaVersion:\s*"opponent_adjusted_v2"/u);
   }));
 
 test("authentication infrastructure failure returns bounded 503 before transaction", async () => {

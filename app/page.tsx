@@ -493,7 +493,7 @@ function ModernHome() {
                   return (
                     <section key={group.status} aria-label={group.label}>
                       <div className="flex items-center gap-2.5 border-b border-black pb-2">
-                        <h2 className="text-sm font-semibold uppercase tracking-wide text-black">
+                        <h2 className="text-sm font-semibold text-black">
                           {group.label}
                         </h2>
                         <span

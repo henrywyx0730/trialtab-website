@@ -29,12 +29,16 @@ test("public provisioning is disabled while trusted defaults and historical impo
   );
 
   assert.match(tournamentRoute, /handleTournamentCreation/);
-  const disabledProvisioning = adminMutations.slice(
+  const provisioningHandler = adminMutations.slice(
     adminMutations.indexOf("async function createTournament"),
-    adminMutations.indexOf("async function createTeam")
+    adminMutations.indexOf("async function updateTournament")
   );
-  assert.match(disabledProvisioning, /error:\s*["']FORBIDDEN["']/);
-  assert.doesNotMatch(disabledProvisioning, /tournament\.create/);
+  assert.match(provisioningHandler, /isPlatformAdminUser\(/);
+  assert.match(provisioningHandler, /error:\s*["']FORBIDDEN["']/);
+  assert.match(
+    provisioningHandler,
+    /rankingFormulaVersion:\s*["']opponent_adjusted_v2["']/
+  );
   assert.match(
     schema,
     /rankingFormulaVersion\s+RankingFormulaVersion\s+@default\(opponent_adjusted_v2\)/
