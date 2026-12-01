@@ -491,9 +491,30 @@ export type ScoredCodeFreeAgent = Readonly<{
   scoreSource: "ADMIN_OVERRIDE" | "SUBMITTED" | "PARSED";
 }>;
 
+export const FREE_AGENT_GROUP_PREFIX = "FA_GROUP:";
+
+export function parseFreeAgentGroupOverride(
+  value: string | null | undefined
+): number | null {
+  if (typeof value !== "string" || !value.startsWith(FREE_AGENT_GROUP_PREFIX)) {
+    return null;
+  }
+  const raw = value.slice(FREE_AGENT_GROUP_PREFIX.length);
+  if (!/^\d{1,3}$/u.test(raw)) return null;
+  const parsed = Number(raw);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > 200) return null;
+  return parsed;
+}
+
+export function formatFreeAgentGroupOverride(groupNumber: number): string {
+  return `${FREE_AGENT_GROUP_PREFIX}${groupNumber}`;
+}
+
 export type FormedCodeFreeAgentTeam = Readonly<{
   kind: "FREE_AGENT";
-  status: "READY" | "INCOMPLETE";
+  groupNumber: number;
+  isManual: boolean;
+  status: "READY" | "INCOMPLETE" | "OVERSIZED";
   members: readonly ScoredCodeFreeAgent[];
   minScore: number;
   maxScore: number;
@@ -639,22 +660,99 @@ export function planCodeBasedTeamFormation(
   }));
 
   const byId = new Map(scored.map((item) => [item.record.id, item]));
-  const rawTeams = partitionFreeAgents(
-    adapted,
-    minTeamSize,
-    maxTeamSize,
-    preferredTeamSize
-  );
 
-  const freeAgentTeams: FormedCodeFreeAgentTeam[] = rawTeams.map((team) => ({
-    kind: "FREE_AGENT",
-    status: team.status,
-    members: team.members.map((member) => byId.get(member.entry.id)!),
-    minScore: team.minScore,
-    maxScore: team.maxScore,
-    averageScore: team.averageScore,
-    spread: team.spread,
-  }));
+  // Check whether Admin has manually assigned any Free Agents to explicit groups.
+  const manualBuckets = new Map<number, ScoredCodeFreeAgent[]>();
+  const autoPool: ScoredCodeFreeAgent[] = [];
+  for (const item of scored) {
+    const manualGroup = parseFreeAgentGroupOverride(item.record.teamName);
+    if (manualGroup !== null) {
+      const list = manualBuckets.get(manualGroup) ?? [];
+      list.push(item);
+      manualBuckets.set(manualGroup, list);
+    } else {
+      autoPool.push(item);
+    }
+  }
+
+  const buildCodeFreeAgentTeam = (
+    groupNumber: number,
+    isManual: boolean,
+    members: readonly ScoredCodeFreeAgent[]
+  ): FormedCodeFreeAgentTeam => {
+    const scores = members.map((item) => item.effectiveScore);
+    const minScore = Math.min(...scores);
+    const maxScore = Math.max(...scores);
+    const averageScore = Number(
+      (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1)
+    );
+    const status: FormedCodeFreeAgentTeam["status"] =
+      members.length > maxTeamSize
+        ? "OVERSIZED"
+        : members.length < minTeamSize
+          ? "INCOMPLETE"
+          : "READY";
+    return {
+      kind: "FREE_AGENT",
+      groupNumber,
+      isManual,
+      status,
+      members,
+      minScore,
+      maxScore,
+      averageScore,
+      spread: maxScore - minScore,
+    };
+  };
+
+  const freeAgentTeams: FormedCodeFreeAgentTeam[] = [];
+
+  if (manualBuckets.size > 0) {
+    const sortedGroupNumbers = [...manualBuckets.keys()].sort((a, b) => a - b);
+    for (const groupNumber of sortedGroupNumbers) {
+      const members = manualBuckets.get(groupNumber)!;
+      freeAgentTeams.push(buildCodeFreeAgentTeam(groupNumber, true, members));
+    }
+    let nextGroupNumber =
+      (sortedGroupNumbers[sortedGroupNumbers.length - 1] ?? 0) + 1;
+    if (autoPool.length > 0) {
+      const autoAdapted = autoPool.map((item) =>
+        adapted.find((candidate) => candidate.entry.id === item.record.id)!
+      );
+      const rawExtra = partitionFreeAgents(
+        autoAdapted,
+        minTeamSize,
+        maxTeamSize,
+        preferredTeamSize
+      );
+      for (const team of rawExtra) {
+        freeAgentTeams.push(
+          buildCodeFreeAgentTeam(
+            nextGroupNumber,
+            false,
+            team.members.map((member) => byId.get(member.entry.id)!)
+          )
+        );
+        nextGroupNumber += 1;
+      }
+    }
+  } else {
+    const rawTeams = partitionFreeAgents(
+      adapted,
+      minTeamSize,
+      maxTeamSize,
+      preferredTeamSize
+    );
+    rawTeams.forEach((team, index) => {
+      freeAgentTeams.push(
+        buildCodeFreeAgentTeam(
+          index + 1,
+          false,
+          team.members.map((member) => byId.get(member.entry.id)!)
+        )
+      );
+    });
+  }
 
   return {
     fullTeams,

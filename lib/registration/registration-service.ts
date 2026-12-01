@@ -25,6 +25,8 @@ import {
 import {
   DEFAULT_MAX_TEAM_SIZE,
   DEFAULT_MIN_TEAM_SIZE,
+  formatFreeAgentGroupOverride,
+  parseFreeAgentGroupOverride,
   planCodeBasedTeamFormation,
   type CodeBasedRegistrationRecord,
   type CodeBasedTeamFormationPlan,
@@ -871,9 +873,13 @@ export function createRegistrationHandlers(
       );
       const input = await readBoundedJsonObject(request, 16 * 1024);
       const tournamentId = requiredId(input.tournamentId);
-      const submissionId = requiredId(input.submissionId, "submissionId");
       const action = input.action;
-      if (action !== "UPDATE_SUBMISSION" && action !== "DELETE_SUBMISSION") {
+      if (
+        action !== "UPDATE_SUBMISSION" &&
+        action !== "DELETE_SUBMISSION" &&
+        action !== "MOVE_FREE_AGENT" &&
+        action !== "RESET_FREE_AGENT_GROUPS"
+      ) {
         reject("INVALID_REQUEST", "Unsupported action.");
       }
 
@@ -887,15 +893,15 @@ export function createRegistrationHandlers(
             tournamentId,
           });
 
-          const [form, submission] = await Promise.all([
-            tx.registrationForm.findUnique({
-              where: { tournamentId },
-              select: { id: true, status: true },
-            }),
-            tx.registrationSubmission.findUnique({
-              where: { id: submissionId },
-            }),
-          ]);
+          const form = await tx.registrationForm.findUnique({
+            where: { tournamentId },
+            select: {
+              id: true,
+              status: true,
+              minTeamSize: true,
+              maxTeamSize: true,
+            },
+          });
 
           if (form?.status === "LOCKED") {
             reject(
@@ -903,6 +909,24 @@ export function createRegistrationHandlers(
               "Cannot edit submissions after syncing to Official Teams."
             );
           }
+
+          if (action === "RESET_FREE_AGENT_GROUPS") {
+            await tx.registrationSubmission.updateMany({
+              where: {
+                tournamentId,
+                registrationType: "FREE_AGENT",
+                assignedTeamId: null,
+              },
+              data: { teamName: null },
+            });
+            return loadAdminRegistrationsPayload(tx, tournamentId);
+          }
+
+          const submissionId = requiredId(input.submissionId, "submissionId");
+          const submission = await tx.registrationSubmission.findUnique({
+            where: { id: submissionId },
+          });
+
           if (!submission || submission.tournamentId !== tournamentId) {
             reject("SUBMISSION_NOT_FOUND");
           }
@@ -911,6 +935,66 @@ export function createRegistrationHandlers(
               "FORM_LOCKED",
               "This submission has already been synced to an official Team."
             );
+          }
+
+          if (action === "MOVE_FREE_AGENT") {
+            if (submission.registrationType !== "FREE_AGENT") {
+              reject(
+                "INVALID_REQUEST",
+                "Only Free Agent submissions can be moved between Free-Agent teams."
+              );
+            }
+            const targetGroupNumber = Number(input.targetGroupNumber);
+            if (
+              !Number.isSafeInteger(targetGroupNumber) ||
+              targetGroupNumber < 1 ||
+              targetGroupNumber > 200
+            ) {
+              reject(
+                "INVALID_REQUEST",
+                "Target group number must be an integer between 1 and 200."
+              );
+            }
+
+            // Snapshot current auto-grouped Free Agents before applying the first
+            // manual move so moving one player never reshuffles other teams.
+            const freeAgents = await tx.registrationSubmission.findMany({
+              where: {
+                tournamentId,
+                registrationType: "FREE_AGENT",
+                assignedTeamId: null,
+              },
+              orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+            });
+            const hasManual = freeAgents.some(
+              (row) => parseFreeAgentGroupOverride(row.teamName) !== null
+            );
+            if (!hasManual) {
+              const plan = planCodeBasedTeamFormation(
+                freeAgents.map(serializeSubmission),
+                {
+                  minTeamSize: form?.minTeamSize ?? DEFAULT_MIN_TEAM_SIZE,
+                  maxTeamSize: form?.maxTeamSize ?? DEFAULT_MAX_TEAM_SIZE,
+                }
+              );
+              for (const team of plan.freeAgentTeams) {
+                const tag = formatFreeAgentGroupOverride(team.groupNumber);
+                await tx.registrationSubmission.updateMany({
+                  where: {
+                    id: { in: team.members.map((m) => m.record.id) },
+                  },
+                  data: { teamName: tag },
+                });
+              }
+            }
+
+            await tx.registrationSubmission.update({
+              where: { id: submission.id },
+              data: {
+                teamName: formatFreeAgentGroupOverride(targetGroupNumber),
+              },
+            });
+            return loadAdminRegistrationsPayload(tx, tournamentId);
           }
 
           if (action === "DELETE_SUBMISSION") {

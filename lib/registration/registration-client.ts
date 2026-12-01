@@ -338,6 +338,66 @@ export async function deleteAdminRegistrationSubmission(
   }
 }
 
+export async function moveAdminFreeAgentGroup(
+  input: Readonly<{
+    tournamentId: string;
+    submissionId: string;
+    targetGroupNumber: number;
+  }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<AdminRegistrationsResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/registrations",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "MOVE_FREE_AGENT", ...input }),
+      },
+      fetchImplementation
+    );
+    if (!response.ok) return mapAdminFailure(response);
+    const body = await readJson(response);
+    if (!isObject(body) || !isObject(body.tournament) || !isObject(body.plan)) {
+      return { kind: "UNAVAILABLE" };
+    }
+    return {
+      kind: "SUCCESS",
+      data: body as unknown as AdminRegistrationsData,
+    };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function resetAdminFreeAgentGroups(
+  tournamentId: string,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<AdminRegistrationsResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/registrations",
+      {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "RESET_FREE_AGENT_GROUPS", tournamentId }),
+      },
+      fetchImplementation
+    );
+    if (!response.ok) return mapAdminFailure(response);
+    const body = await readJson(response);
+    if (!isObject(body) || !isObject(body.tournament) || !isObject(body.plan)) {
+      return { kind: "UNAVAILABLE" };
+    }
+    return {
+      kind: "SUCCESS",
+      data: body as unknown as AdminRegistrationsData,
+    };
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
 export async function syncAdminRegistrationsToTeams(
   input: Readonly<{
     tournamentId: string;

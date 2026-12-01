@@ -21,6 +21,8 @@ import {
   configureAdminRegistrationForm,
   deleteAdminRegistrationSubmission,
   loadAdminRegistrations,
+  moveAdminFreeAgentGroup,
+  resetAdminFreeAgentGroups,
   syncAdminRegistrationsToTeams,
   updateAdminRegistrationSubmission,
   type AdminRegistrationsData,
@@ -299,6 +301,18 @@ function SubmissionRow({
   const [overrideInput, setOverrideInput] = useState(
     record.englishScoreOverride === null ? "" : String(record.englishScoreOverride)
   );
+  const [copiedWechat, setCopiedWechat] = useState(false);
+
+  async function handleCopyWechat() {
+    if (!record.wechatId) return;
+    try {
+      await navigator.clipboard.writeText(record.wechatId);
+      setCopiedWechat(true);
+      window.setTimeout(() => setCopiedWechat(false), 2000);
+    } catch {
+      setCopiedWechat(false);
+    }
+  }
 
   const scoreLabel = formatStructuredEnglishScoreLabel(
     record.englishScoreType,
@@ -350,7 +364,22 @@ function SubmissionRow({
       <td className="py-3 pr-3 text-xs text-neutral-700">
         {record.school ? <div>{record.school}</div> : null}
         {record.phone ? <div>Tel: {record.phone}</div> : null}
-        {record.wechatId ? <div>WeChat: {record.wechatId}</div> : null}
+        {record.wechatId ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span>WeChat: {record.wechatId}</span>
+            <button
+              type="button"
+              onClick={() => void handleCopyWechat()}
+              className={`rounded border px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                copiedWechat
+                  ? "border-emerald-700 bg-emerald-50 text-emerald-900"
+                  : "border-neutral-400 bg-white text-black hover:bg-neutral-100"
+              }`}
+            >
+              {copiedWechat ? "Copied ✓" : "Copy"}
+            </button>
+          </div>
+        ) : null}
         {record.parentPhone ? <div>Parent: {record.parentPhone}</div> : null}
         {record.counselorSupport ? (
           <div>Counselor: {record.counselorSupport}</div>
@@ -421,6 +450,9 @@ export default function AdminRegistrationsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [startingTeamNumber, setStartingTeamNumber] = useState("1");
   const [confirmSyncOpen, setConfirmSyncOpen] = useState(false);
+  const [draggingId, setDraggingId] = useState<string | null>(null);
+  const [dragOverGroup, setDragOverGroup] = useState<number | null>(null);
+  const [extraEmptyGroups, setExtraEmptyGroups] = useState<number[]>([]);
 
   const requestIdRef = useRef(0);
 
@@ -646,6 +678,85 @@ export default function AdminRegistrationsPage() {
     });
   }
 
+  async function handleMoveFreeAgent(
+    submissionId: string,
+    targetGroupNumber: number
+  ) {
+    if (!selectedTournament || busy) return;
+    setBusy(true);
+    setNotice(null);
+    const result = await moveAdminFreeAgentGroup({
+      tournamentId: selectedTournament.id,
+      submissionId,
+      targetGroupNumber,
+    });
+    setBusy(false);
+    setDraggingId(null);
+    setDragOverGroup(null);
+    if (result.kind === "SUCCESS") {
+      setWorkspaceState({ kind: "READY", data: result.data });
+      setExtraEmptyGroups((current) =>
+        current.filter(
+          (g) => !result.data.plan.freeAgentTeams.some((t) => t.groupNumber === g)
+        )
+      );
+      return;
+    }
+    if (result.kind === "ANONYMOUS" || result.kind === "FORBIDDEN") {
+      setPageState({ kind: result.kind });
+      return;
+    }
+    setNotice({
+      kind: "ERROR",
+      target: "page",
+      text:
+        result.kind === "INVALID"
+          ? (result.detail ?? result.error)
+          : "Could not move Free Agent.",
+    });
+  }
+
+  async function handleResetFreeAgentGroups() {
+    if (!selectedTournament || busy) return;
+    setBusy(true);
+    setNotice(null);
+    const result = await resetAdminFreeAgentGroups(selectedTournament.id);
+    setBusy(false);
+    setExtraEmptyGroups([]);
+    if (result.kind === "SUCCESS") {
+      setWorkspaceState({ kind: "READY", data: result.data });
+      setNotice({
+        kind: "SUCCESS",
+        target: "page",
+        text: "Reset Free-Agent teams back to automatic English-level grouping.",
+      });
+      return;
+    }
+    if (result.kind === "ANONYMOUS" || result.kind === "FORBIDDEN") {
+      setPageState({ kind: result.kind });
+      return;
+    }
+    setNotice({
+      kind: "ERROR",
+      target: "page",
+      text:
+        result.kind === "INVALID"
+          ? (result.detail ?? result.error)
+          : "Could not reset Free-Agent teams.",
+    });
+  }
+
+  function handleAddEmptyFreeAgentTeam() {
+    if (!data) return;
+    const existingNums = [
+      ...data.plan.freeAgentTeams.map((t) => t.groupNumber),
+      ...extraEmptyGroups,
+    ];
+    const nextGroup =
+      existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1;
+    setExtraEmptyGroups((current) => [...current, nextGroup]);
+  }
+
   const data = workspaceState.kind === "READY" ? workspaceState.data : null;
   const startNumberPreview =
     Number.isSafeInteger(Number(startingTeamNumber)) &&
@@ -698,13 +809,13 @@ export default function AdminRegistrationsPage() {
         `${data.plan.unparsedFreeAgents.length} Free Agent(s) need an Admin English score override.`
       );
     }
-    for (const team of data.plan.freeAgentTeams) {
+    data.plan.freeAgentTeams.forEach((team, index) => {
       if (team.status !== "READY") {
         blockers.push(
-          `Free Agent pool has ${team.members.length} members (fewer than minimum ${data.form.minTeamSize}).`
+          `Team ${startNumberPreview + data.plan.fullTeams.length + index} (Free Agent) has ${team.members.length} members (required: ${data.form!.minTeamSize}-${data.form!.maxTeamSize}).`
         );
       }
-    }
+    });
     return blockers;
   }, [data, startNumberPreview]);
 
@@ -908,14 +1019,45 @@ export default function AdminRegistrationsPage() {
                 )}
               </section>
 
-              {/* Auto-Grouped Free-Agent Teams */}
+              {/* Auto-Grouped Free-Agent Teams (Drag & Drop + Move Dropdown) */}
               <section className="mt-10" aria-labelledby="free-agent-teams-heading">
-                <h2
-                  id="free-agent-teams-heading"
-                  className="border-b border-black pb-2 text-2xl font-semibold"
-                >
-                  Auto-Grouped Free-Agent Teams ({data.plan.freeAgentTeams.length})
-                </h2>
+                <div className="flex flex-wrap items-end justify-between gap-3 border-b border-black pb-2">
+                  <div>
+                    <h2
+                      id="free-agent-teams-heading"
+                      className="text-2xl font-semibold"
+                    >
+                      Free-Agent Teams ({data.plan.freeAgentTeams.length})
+                    </h2>
+                    {!isLocked && data.plan.freeAgentTeams.length > 0 ? (
+                      <p className="mt-1 text-xs text-neutral-600">
+                        Drag any Free Agent onto another team card (or use their Move dropdown) to adjust teams before syncing.
+                      </p>
+                    ) : null}
+                  </div>
+                  {!isLocked && data.plan.freeAgentTeams.length > 0 ? (
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleAddEmptyFreeAgentTeam}
+                        className="min-h-9 rounded-md border border-black bg-white px-3 py-1.5 text-xs font-semibold hover:bg-neutral-100 disabled:opacity-50"
+                      >
+                        + New Empty Team
+                      </button>
+                      {data.plan.freeAgentTeams.some((team) => team.isManual) ? (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleResetFreeAgentGroups()}
+                          className="min-h-9 rounded-md border border-neutral-400 bg-white px-3 py-1.5 text-xs font-semibold text-neutral-800 hover:bg-neutral-100 disabled:opacity-50"
+                        >
+                          Reset to Auto Grouping
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
                 {data.plan.unparsedFreeAgents.length > 0 ? (
                   <div
                     role="alert"
@@ -927,54 +1069,227 @@ export default function AdminRegistrationsPage() {
                     before syncing. Set a 0–100 override in the Submissions table below.
                   </div>
                 ) : null}
-                {data.plan.freeAgentTeams.length === 0 ? (
+                {data.plan.freeAgentTeams.length === 0 &&
+                extraEmptyGroups.length === 0 ? (
                   <p className="py-6 text-sm text-neutral-600">
                     No Free Agent registrations yet.
                   </p>
                 ) : (
-                  <div className="mt-4 space-y-3">
-                    {data.plan.freeAgentTeams.map((team, index) => (
-                      <div
-                        key={index}
-                        className="rounded-md border border-neutral-300 p-4"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div>
-                            <strong className="text-base">
-                              Team {startNumberPreview + data.plan.fullTeams.length + index}
-                            </strong>
-                            <span className="ml-2 text-xs text-neutral-600">
-                              English score: {team.minScore}–{team.maxScore} (avg{" "}
-                              {team.averageScore}, spread {team.spread})
-                            </span>
-                          </div>
-                          <span
-                            className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                              team.status === "READY"
-                                ? "bg-emerald-100 text-emerald-900"
-                                : "bg-amber-100 text-amber-900"
-                            }`}
-                          >
-                            {team.status} · {team.members.length} members
-                          </span>
-                        </div>
-                        <ul className="mt-3 grid gap-1.5 text-sm sm:grid-cols-2">
-                          {team.members.map(({ record, effectiveScore }) => (
-                            <li key={record.id} className="text-neutral-800">
-                              {record.englishName} ({record.chineseName})
-                              <span className="text-xs text-neutral-600">
-                                {" "}
-                                · Score {effectiveScore}
-                                {record.preferredRole
-                                  ? ` · ${record.preferredRole}`
-                                  : ""}
-                              </span>
-                            </li>
-                          ))}
-                        </ul>
+                  (() => {
+                    const allTargetGroups = [
+                      ...data.plan.freeAgentTeams.map((team, idx) => ({
+                        groupNumber: team.groupNumber,
+                        teamLabel: `Team ${startNumberPreview + data.plan.fullTeams.length + idx}`,
+                      })),
+                      ...extraEmptyGroups.map((groupNumber, idx) => ({
+                        groupNumber,
+                        teamLabel: `Team ${startNumberPreview + data.plan.fullTeams.length + data.plan.freeAgentTeams.length + idx} (New)`,
+                      })),
+                    ];
+                    return (
+                      <div className="mt-4 space-y-3">
+                        {data.plan.freeAgentTeams.map((team, index) => {
+                          const isDropTarget = dragOverGroup === team.groupNumber;
+                          return (
+                            <div
+                              key={team.groupNumber}
+                              onDragOver={(event) => {
+                                if (isLocked || busy || !draggingId) return;
+                                event.preventDefault();
+                                setDragOverGroup(team.groupNumber);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverGroup === team.groupNumber) {
+                                  setDragOverGroup(null);
+                                }
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                const droppedId =
+                                  event.dataTransfer.getData("text/plain") ||
+                                  draggingId;
+                                setDragOverGroup(null);
+                                if (!droppedId || isLocked || busy) return;
+                                if (
+                                  team.members.some(
+                                    (m) => m.record.id === droppedId
+                                  )
+                                ) {
+                                  setDraggingId(null);
+                                  return;
+                                }
+                                void handleMoveFreeAgent(
+                                  droppedId,
+                                  team.groupNumber
+                                );
+                              }}
+                              className={`rounded-md border p-4 transition-colors ${
+                                isDropTarget
+                                  ? "border-[#0727bd] bg-blue-50/50 ring-2 ring-[#0727bd]"
+                                  : "border-neutral-300 bg-white"
+                              }`}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div>
+                                  <strong className="text-base">
+                                    Team {startNumberPreview + data.plan.fullTeams.length + index}
+                                  </strong>
+                                  {team.isManual ? (
+                                    <span className="ml-2 rounded bg-neutral-100 px-1.5 py-0.5 text-[11px] font-medium text-neutral-700">
+                                      Manual
+                                    </span>
+                                  ) : null}
+                                  <span className="ml-2 text-xs text-neutral-600">
+                                    English score: {team.minScore}–{team.maxScore} (avg{" "}
+                                    {team.averageScore}, spread {team.spread})
+                                  </span>
+                                </div>
+                                <span
+                                  className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
+                                    team.status === "READY"
+                                      ? "bg-emerald-100 text-emerald-900"
+                                      : "bg-amber-100 text-amber-900"
+                                  }`}
+                                >
+                                  {team.status} · {team.members.length} members
+                                </span>
+                              </div>
+                              <ul className="mt-3 grid gap-2 text-sm sm:grid-cols-2">
+                                {team.members.map(({ record, effectiveScore }) => (
+                                  <li
+                                    key={record.id}
+                                    draggable={!isLocked && !busy}
+                                    onDragStart={(event) => {
+                                      setDraggingId(record.id);
+                                      event.dataTransfer.setData(
+                                        "text/plain",
+                                        record.id
+                                      );
+                                      event.dataTransfer.effectAllowed = "move";
+                                    }}
+                                    onDragEnd={() => {
+                                      setDraggingId(null);
+                                      setDragOverGroup(null);
+                                    }}
+                                    className={`flex items-center justify-between gap-2 rounded border border-neutral-200 bg-neutral-50/70 px-2.5 py-1.5 text-neutral-800 ${
+                                      !isLocked && !busy
+                                        ? "cursor-grab active:cursor-grabbing hover:border-neutral-400"
+                                        : ""
+                                    } ${draggingId === record.id ? "opacity-50" : ""}`}
+                                  >
+                                    <div className="min-w-0">
+                                      {!isLocked ? (
+                                        <span
+                                          aria-hidden="true"
+                                          className="mr-1.5 select-none text-neutral-400"
+                                        >
+                                          ⋮⋮
+                                        </span>
+                                      ) : null}
+                                      <span className="font-medium">
+                                        {record.englishName} ({record.chineseName})
+                                      </span>
+                                      <span className="text-xs text-neutral-600">
+                                        {" "}
+                                        · Score {effectiveScore}
+                                        {record.preferredRole
+                                          ? ` · ${record.preferredRole}`
+                                          : ""}
+                                      </span>
+                                    </div>
+                                    {!isLocked && allTargetGroups.length > 1 ? (
+                                      <select
+                                        aria-label={`Move ${record.englishName} to another team`}
+                                        disabled={busy}
+                                        value={String(team.groupNumber)}
+                                        onChange={(event) => {
+                                          const nextGroup = Number(
+                                            event.target.value
+                                          );
+                                          if (nextGroup !== team.groupNumber) {
+                                            void handleMoveFreeAgent(
+                                              record.id,
+                                              nextGroup
+                                            );
+                                          }
+                                        }}
+                                        className="shrink-0 rounded border border-neutral-300 bg-white px-1.5 py-0.5 text-xs text-neutral-800"
+                                      >
+                                        {allTargetGroups.map((opt) => (
+                                          <option
+                                            key={opt.groupNumber}
+                                            value={String(opt.groupNumber)}
+                                          >
+                                            {opt.teamLabel}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          );
+                        })}
+
+                        {extraEmptyGroups.map((groupNumber, idx) => {
+                          const isDropTarget = dragOverGroup === groupNumber;
+                          return (
+                            <div
+                              key={`empty-${groupNumber}`}
+                              onDragOver={(event) => {
+                                if (isLocked || busy || !draggingId) return;
+                                event.preventDefault();
+                                setDragOverGroup(groupNumber);
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverGroup === groupNumber) {
+                                  setDragOverGroup(null);
+                                }
+                              }}
+                              onDrop={(event) => {
+                                event.preventDefault();
+                                const droppedId =
+                                  event.dataTransfer.getData("text/plain") ||
+                                  draggingId;
+                                setDragOverGroup(null);
+                                if (!droppedId || isLocked || busy) return;
+                                void handleMoveFreeAgent(
+                                  droppedId,
+                                  groupNumber
+                                );
+                              }}
+                              className={`rounded-md border-2 border-dashed p-4 transition-colors ${
+                                isDropTarget
+                                  ? "border-[#0727bd] bg-blue-50/50"
+                                  : "border-neutral-400 bg-neutral-50/50"
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <strong className="text-base">
+                                  Team {startNumberPreview + data.plan.fullTeams.length + data.plan.freeAgentTeams.length + idx} (New Empty Team)
+                                </strong>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExtraEmptyGroups((current) =>
+                                      current.filter((g) => g !== groupNumber)
+                                    )
+                                  }
+                                  className="text-xs font-semibold text-neutral-600 underline hover:text-black"
+                                >
+                                  Dismiss
+                                </button>
+                              </div>
+                              <p className="mt-2 text-xs text-neutral-600">
+                                Drag a Free Agent here or select this team from their dropdown to create this team.
+                              </p>
+                            </div>
+                          );
+                        })}
                       </div>
-                    ))}
-                  </div>
+                    );
+                  })()
                 )}
               </section>
 

@@ -651,3 +651,102 @@ test("public submission respects rate limiting and CLOSED form status", async ()
     await fx.cleanup();
   }
 });
+
+test("admin can move Free Agents between groups without reshuffling others and reset to auto grouping", async () => {
+  const fx = await createIntegrationFixture();
+  try {
+    await fx.handlers.configureAdminRegistrationForm(
+      fx.adminMutate(`${ORIGIN}/api/registrations`, "POST", {
+        tournamentId: fx.tournament.id,
+        slug: "drag-drop-test",
+        status: "OPEN",
+        minTeamSize: 4,
+        maxTeamSize: 8,
+      })
+    );
+
+    const scores = ["115", "112", "110", "108", "78", "76", "74", "72"];
+    for (let i = 0; i < scores.length; i += 1) {
+      const res = await fx.handlers.submitPublicRegistration(
+        fx.publicSubmit("drag-drop-test", {
+          registrationType: "FREE_AGENT",
+          members: [
+            makeMemberPayload({
+              email: `dd${i}@example.com`,
+              chineseName: `散队${i}`,
+              englishName: `Agent ${i}`,
+              englishScoreType: "TOEFL_IBT",
+              englishScoreRaw: scores[i],
+            }),
+          ],
+        }),
+        "drag-drop-test"
+      );
+      assert.equal(res.status, 201);
+    }
+
+    const initialRes = await fx.handlers.readAdminRegistrations(
+      fx.adminRead(`${ORIGIN}/api/registrations?tournamentId=${fx.tournament.id}`)
+    );
+    const initial = (await initialRes.json()) as AdminRegistrationsData;
+    assert.equal(initial.plan.freeAgentTeams.length, 2);
+    assert.deepEqual(
+      initial.plan.freeAgentTeams.map((t) => t.members.length),
+      [4, 4]
+    );
+    assert.equal(initial.plan.freeAgentTeams[0].isManual, false);
+
+    // Move first member of group 1 to group 2 -> 3 (INCOMPLETE) and 5 (READY)
+    const movedMemberId = initial.plan.freeAgentTeams[0].members[0].record.id;
+    const moveRes = await fx.handlers.mutateAdminSubmission(
+      fx.adminMutate(`${ORIGIN}/api/registrations`, "PATCH", {
+        action: "MOVE_FREE_AGENT",
+        tournamentId: fx.tournament.id,
+        submissionId: movedMemberId,
+        targetGroupNumber: 2,
+      })
+    );
+    assert.equal(moveRes.status, 200);
+    const afterMove = (await moveRes.json()) as AdminRegistrationsData;
+    assert.deepEqual(
+      afterMove.plan.freeAgentTeams.map((t) => ({
+        groupNumber: t.groupNumber,
+        count: t.members.length,
+        status: t.status,
+        isManual: t.isManual,
+      })),
+      [
+        { groupNumber: 1, count: 3, status: "INCOMPLETE", isManual: true },
+        { groupNumber: 2, count: 5, status: "READY", isManual: true },
+      ]
+    );
+    assert.ok(
+      afterMove.plan.freeAgentTeams[1].members.some(
+        (m) => m.record.id === movedMemberId
+      )
+    );
+
+    // Reset back to automatic DP grouping -> 4 + 4 (both READY, isManual: false)
+    const resetRes = await fx.handlers.mutateAdminSubmission(
+      fx.adminMutate(`${ORIGIN}/api/registrations`, "PATCH", {
+        action: "RESET_FREE_AGENT_GROUPS",
+        tournamentId: fx.tournament.id,
+      })
+    );
+    assert.equal(resetRes.status, 200);
+    const afterReset = (await resetRes.json()) as AdminRegistrationsData;
+    assert.deepEqual(
+      afterReset.plan.freeAgentTeams.map((t) => ({
+        count: t.members.length,
+        status: t.status,
+        isManual: t.isManual,
+      })),
+      [
+        { count: 4, status: "READY", isManual: false },
+        { count: 4, status: "READY", isManual: false },
+      ]
+    );
+  } finally {
+    await fx.cleanup();
+  }
+});

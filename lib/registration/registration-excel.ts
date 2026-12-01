@@ -40,7 +40,7 @@ export function buildRegistrationWorkbook(
     }
     teamRows.push({
       "Team 编号": label,
-      来源: "散队自动分队",
+      来源: team.isManual ? "散队（手动调整）" : "散队自动分队",
       状态: team.status,
       人数: team.members.length,
       英语分区间: `${team.minScore}-${team.maxScore} (均分 ${team.averageScore})`,

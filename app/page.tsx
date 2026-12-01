@@ -8,12 +8,16 @@ import TrialTabBrand from "@/components/trialtab-brand";
 import ApplicationModeSwitcher from "@/components/application-mode-switcher";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
 import {
+  addTournamentAdmin,
   createPlatformTournament,
   homepageTournamentDestinations,
   loadHomepage,
+  loadTournamentAdmins,
+  removeTournamentAdmin,
   updateTournamentStatus,
   type HomepageTournament,
   type HomepageLoadResult,
+  type TournamentAdminEntry,
   type TournamentStatus,
 } from "@/lib/identity/homepage-client";
 import { logoutAuthenticatedUser } from "@/lib/identity/authentication-entry-client";
@@ -73,6 +77,14 @@ function ModernHome() {
   const [newStatus, setNewStatus] = useState<TournamentStatus>("UPCOMING");
   const [creating, setCreating] = useState(false);
   const [updatingTournamentId, setUpdatingTournamentId] = useState("");
+
+  // Platform-owner per-tournament Admins panel
+  const [adminsPanelTournamentId, setAdminsPanelTournamentId] = useState<string | null>(null);
+  const [adminsList, setAdminsList] = useState<readonly TournamentAdminEntry[]>([]);
+  const [adminsLoading, setAdminsLoading] = useState(false);
+  const [adminsBusy, setAdminsBusy] = useState(false);
+  const [newAdminEmail, setNewAdminEmail] = useState("");
+  const [adminsError, setAdminsError] = useState("");
 
   const refresh = useCallback(async () => {
     setPageState({ kind: "LOADING" });
@@ -164,6 +176,79 @@ function ModernHome() {
       return;
     }
     setErrorMessage("Could not update tournament status.");
+  }
+
+  async function toggleAdminsPanel(tournamentId: string) {
+    if (adminsPanelTournamentId === tournamentId) {
+      setAdminsPanelTournamentId(null);
+      setAdminsError("");
+      setNewAdminEmail("");
+      return;
+    }
+    setAdminsPanelTournamentId(tournamentId);
+    setAdminsError("");
+    setNewAdminEmail("");
+    setAdminsList([]);
+    setAdminsLoading(true);
+    const result = await loadTournamentAdmins(tournamentId);
+    setAdminsLoading(false);
+    if (result.kind === "SUCCESS") {
+      setAdminsList(result.admins);
+    } else if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+    } else {
+      setAdminsError("Could not load Admins for this tournament.");
+    }
+  }
+
+  async function handleAddAdmin(
+    event: FormEvent<HTMLFormElement>,
+    tournamentId: string
+  ) {
+    event.preventDefault();
+    if (adminsBusy || !newAdminEmail.trim()) return;
+    setAdminsBusy(true);
+    setAdminsError("");
+    const result = await addTournamentAdmin({
+      tournamentId,
+      email: newAdminEmail.trim(),
+    });
+    setAdminsBusy(false);
+    if (result.kind === "SUCCESS") {
+      setAdminsList(result.admins);
+      setNewAdminEmail("");
+      return;
+    }
+    if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+      return;
+    }
+    setAdminsError(
+      result.kind === "INVALID" && result.detail
+        ? result.detail
+        : "Could not add Admin."
+    );
+  }
+
+  async function handleRemoveAdmin(tournamentId: string, userId: string) {
+    if (adminsBusy) return;
+    setAdminsBusy(true);
+    setAdminsError("");
+    const result = await removeTournamentAdmin({ tournamentId, userId });
+    setAdminsBusy(false);
+    if (result.kind === "SUCCESS") {
+      setAdminsList(result.admins);
+      return;
+    }
+    if (result.kind === "ANONYMOUS") {
+      setPageState({ kind: "ANONYMOUS" });
+      return;
+    }
+    setAdminsError(
+      result.kind === "INVALID" && result.detail
+        ? result.detail
+        : "Could not remove Admin."
+    );
   }
 
   return (
@@ -425,69 +510,175 @@ function ModernHome() {
                           const dateLabel = formatTournamentDate(
                             tournament.createdAt ?? null
                           );
-                          return (
-                            <li
-                              key={tournament.id}
-                              className="grid gap-4 px-2 py-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center"
-                            >
-                              <div className="min-w-0">
-                                <h3 className="text-lg font-semibold text-black">
-                                  {tournament.name}
-                                </h3>
-                                <p className="mt-1 text-sm leading-6 text-neutral-600">
-                                  {tournament.format} · {tournament.rounds}{" "}
-                                  {tournament.rounds === 1 ? "round" : "rounds"}
-                                  {dateLabel ? ` · Created ${dateLabel}` : ""}
-                                  {tournament.rankingFormulaVersion === "legacy_v1"
-                                    ? ` · Ranking: ${formatRankingFormula(tournament.rankingFormulaVersion)}`
-                                    : ""}
-                                </p>
-                              </div>
+                              return (
+                            <li key={tournament.id} className="px-2 py-5">
+                              <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
+                                <div className="min-w-0">
+                                  <h3 className="text-lg font-semibold text-black">
+                                    {tournament.name}
+                                  </h3>
+                                  <p className="mt-1 text-sm leading-6 text-neutral-600">
+                                    {tournament.format} · {tournament.rounds}{" "}
+                                    {tournament.rounds === 1 ? "round" : "rounds"}
+                                    {dateLabel ? ` · Created ${dateLabel}` : ""}
+                                    {tournament.rankingFormulaVersion === "legacy_v1"
+                                      ? ` · Ranking: ${formatRankingFormula(tournament.rankingFormulaVersion)}`
+                                      : ""}
+                                  </p>
+                                </div>
 
-                              <div className="flex flex-wrap items-center gap-2.5">
-                                {isAdmin ? (
-                                  <label className="inline-flex items-center text-xs font-medium text-neutral-600">
-                                    <span className="sr-only">
-                                      Status for {tournament.name}
+                                <div className="flex flex-wrap items-center gap-2.5">
+                                  {pageState.canCreateTournament ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        void toggleAdminsPanel(tournament.id)
+                                      }
+                                      className={`min-h-10 rounded-md border px-3 py-1.5 text-xs font-semibold ${
+                                        adminsPanelTournamentId === tournament.id
+                                          ? "border-black bg-black text-white"
+                                          : "border-neutral-400 bg-white text-black hover:bg-neutral-100"
+                                      }`}
+                                    >
+                                      Admins
+                                    </button>
+                                  ) : null}
+
+                                  {isAdmin ? (
+                                    <label className="inline-flex items-center text-xs font-medium text-neutral-600">
+                                      <span className="sr-only">
+                                        Status for {tournament.name}
+                                      </span>
+                                      <select
+                                        value={tournament.status ?? "IN_PROGRESS"}
+                                        disabled={
+                                          updatingTournamentId === tournament.id
+                                        }
+                                        onChange={(event) =>
+                                          void handleStatusChange(
+                                            tournament.id,
+                                            event.target.value as TournamentStatus
+                                          )
+                                        }
+                                        className="min-h-10 rounded-md border border-neutral-400 bg-white px-2.5 py-1.5 text-xs font-semibold text-black focus:border-[#0727bd] focus:outline-none"
+                                      >
+                                        <option value="UPCOMING">Upcoming</option>
+                                        <option value="IN_PROGRESS">
+                                          In Progress
+                                        </option>
+                                        <option value="PAST">Past</option>
+                                      </select>
+                                    </label>
+                                  ) : null}
+
+                                  {destinations.length === 0 ? (
+                                    <span className="shrink-0 text-sm font-medium text-neutral-500">
+                                      Participant membership
                                     </span>
-                                    <select
-                                      value={tournament.status ?? "IN_PROGRESS"}
-                                      disabled={
-                                        updatingTournamentId === tournament.id
-                                      }
-                                      onChange={(event) =>
-                                        void handleStatusChange(
-                                          tournament.id,
-                                          event.target.value as TournamentStatus
-                                        )
-                                      }
-                                      className="min-h-10 rounded-md border border-neutral-400 bg-white px-2.5 py-1.5 text-xs font-semibold text-black focus:border-[#0727bd] focus:outline-none"
-                                    >
-                                      <option value="UPCOMING">Upcoming</option>
-                                      <option value="IN_PROGRESS">
-                                        In Progress
-                                      </option>
-                                      <option value="PAST">Past</option>
-                                    </select>
-                                  </label>
-                                ) : null}
-
-                                {destinations.length === 0 ? (
-                                  <span className="shrink-0 text-sm font-medium text-neutral-500">
-                                    Participant membership
-                                  </span>
-                                ) : (
-                                  destinations.map((item) => (
-                                    <Link
-                                      key={item.href}
-                                      href={item.href}
-                                      className="inline-flex min-h-10 items-center rounded-md border border-[#0727bd] px-3.5 py-2 text-sm font-semibold text-[#0727bd] hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
-                                    >
-                                      {item.label} →
-                                    </Link>
-                                  ))
-                                )}
+                                  ) : (
+                                    destinations.map((item) => (
+                                      <Link
+                                        key={item.href}
+                                        href={item.href}
+                                        className="inline-flex min-h-10 items-center rounded-md border border-[#0727bd] px-3.5 py-2 text-sm font-semibold text-[#0727bd] hover:bg-blue-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                                      >
+                                        {item.label} →
+                                      </Link>
+                                    ))
+                                  )}
+                                </div>
                               </div>
+
+                              {pageState.canCreateTournament &&
+                              adminsPanelTournamentId === tournament.id ? (
+                                <div className="mt-4 rounded-md border border-neutral-300 bg-neutral-50 p-4">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <h4 className="text-sm font-semibold text-black">
+                                      Tournament Admins ({adminsList.length})
+                                    </h4>
+                                    <p className="text-xs text-neutral-600">
+                                      Added Admins sign in at /login with their email to manage this tournament (cannot create new tournaments).
+                                    </p>
+                                  </div>
+
+                                  {adminsError ? (
+                                    <p
+                                      role="alert"
+                                      className="mt-3 text-xs font-medium text-red-800"
+                                    >
+                                      {adminsError}
+                                    </p>
+                                  ) : null}
+
+                                  {adminsLoading ? (
+                                    <p className="mt-3 text-xs text-neutral-600">
+                                      Loading Admins...
+                                    </p>
+                                  ) : (
+                                    <ul className="mt-3 divide-y divide-neutral-200 border-y border-neutral-200 text-sm">
+                                      {adminsList.map((admin) => (
+                                        <li
+                                          key={admin.userId}
+                                          className="flex flex-wrap items-center justify-between gap-2 py-2"
+                                        >
+                                          <span className="break-all font-medium text-black">
+                                            {admin.displayEmail}
+                                            {admin.isSelf ? (
+                                              <span className="ml-2 rounded bg-neutral-200 px-1.5 py-0.5 text-[11px] font-semibold text-neutral-700">
+                                                You
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                          {!admin.isSelf ? (
+                                            <button
+                                              type="button"
+                                              disabled={adminsBusy}
+                                              onClick={() =>
+                                                void handleRemoveAdmin(
+                                                  tournament.id,
+                                                  admin.userId
+                                                )
+                                              }
+                                              className="text-xs font-semibold text-red-800 underline hover:text-red-950 disabled:opacity-50"
+                                            >
+                                              Remove
+                                            </button>
+                                          ) : null}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+
+                                  <form
+                                    onSubmit={(event) =>
+                                      void handleAddAdmin(event, tournament.id)
+                                    }
+                                    className="mt-3 flex flex-wrap items-end gap-2"
+                                  >
+                                    <label className="min-w-[14rem] flex-1 text-xs font-medium text-neutral-700">
+                                      Add Admin by email
+                                      <input
+                                        type="email"
+                                        required
+                                        disabled={adminsBusy}
+                                        value={newAdminEmail}
+                                        onChange={(event) =>
+                                          setNewAdminEmail(event.target.value)
+                                        }
+                                        placeholder="teacher@example.com"
+                                        className="mt-1 min-h-10 w-full rounded-md border border-neutral-400 bg-white px-3 py-1.5 text-sm text-black focus:border-[#0727bd] focus:outline-none"
+                                      />
+                                    </label>
+                                    <button
+                                      type="submit"
+                                      disabled={adminsBusy}
+                                      className="min-h-10 rounded-md bg-black px-4 py-1.5 text-xs font-semibold text-white hover:bg-neutral-800 disabled:opacity-50"
+                                    >
+                                      {adminsBusy ? "Saving..." : "Add Admin"}
+                                    </button>
+                                  </form>
+                                </div>
+                              ) : null}
                             </li>
                           );
                         })}

@@ -257,3 +257,99 @@ export async function updateTournamentStatus(
     return { kind: "UNAVAILABLE" };
   }
 }
+
+export type TournamentAdminEntry = Readonly<{
+  userId: string;
+  displayEmail: string;
+  normalizedEmail: string;
+  createdAt: string;
+  isSelf: boolean;
+}>;
+
+export type TournamentAdminsResult =
+  | Readonly<{ kind: "SUCCESS"; admins: readonly TournamentAdminEntry[] }>
+  | Readonly<{ kind: "ANONYMOUS" }>
+  | Readonly<{ kind: "FORBIDDEN" }>
+  | Readonly<{ kind: "INVALID"; detail: string | null }>
+  | Readonly<{ kind: "UNAVAILABLE" }>;
+
+async function parseTournamentAdminsResponse(
+  response: Response
+): Promise<TournamentAdminsResult> {
+  if (response.status === 401) return { kind: "ANONYMOUS" };
+  if (response.status === 403) return { kind: "FORBIDDEN" };
+  const body = await readJson(response);
+  if (response.ok && isObject(body) && Array.isArray(body.admins)) {
+    return {
+      kind: "SUCCESS",
+      admins: body.admins as readonly TournamentAdminEntry[],
+    };
+  }
+  if (response.status === 400 || response.status === 404 || response.status === 409) {
+    return {
+      kind: "INVALID",
+      detail:
+        isObject(body) && typeof body.detail === "string"
+          ? body.detail
+          : isObject(body) && typeof body.error === "string"
+            ? body.error
+            : null,
+    };
+  }
+  return { kind: "UNAVAILABLE" };
+}
+
+export async function loadTournamentAdmins(
+  tournamentId: string,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentAdminsResult> {
+  try {
+    const response = await fetchImplementation(
+      `/api/tournaments/admins?tournamentId=${encodeURIComponent(tournamentId)}`,
+      { cache: "no-store", credentials: "same-origin" }
+    );
+    return parseTournamentAdminsResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function addTournamentAdmin(
+  input: Readonly<{ tournamentId: string; email: string }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentAdminsResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/tournaments/admins",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      fetchImplementation
+    );
+    return parseTournamentAdminsResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}
+
+export async function removeTournamentAdmin(
+  input: Readonly<{ tournamentId: string; userId: string }>,
+  fetchImplementation: BrowserFetch = fetch
+): Promise<TournamentAdminsResult> {
+  try {
+    const response = await authenticatedMutationFetch(
+      "/api/tournaments/admins",
+      {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(input),
+      },
+      fetchImplementation
+    );
+    return parseTournamentAdminsResponse(response);
+  } catch {
+    return { kind: "UNAVAILABLE" };
+  }
+}

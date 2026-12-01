@@ -8,6 +8,7 @@ import { createAuthorizationPolicyService } from "../lib/authorization/authoriza
 import { createAuthenticatedAuthorizationService } from "../lib/authorization/authorization-request";
 import { createCriticalAdminMutationHandlers } from "../lib/authorization/critical-admin-mutations";
 import { createProtectedTournamentReadHandlers } from "../lib/authorization/protected-tournament-reads";
+import { createTournamentAdminHandlers } from "../lib/authorization/tournament-admins";
 import { createSessionCsrfToken, parseCsrfKeyring } from "../lib/identity/csrf";
 import {
   isPlatformAdminUser,
@@ -253,6 +254,71 @@ test("only allowlisted platform owner can create tournaments; tournament admins 
       "UPCOMING"
     );
     assert.ok(list.every((item) => typeof item.createdAt === "string"));
+
+    // 6. Platform owner can add/remove tournament Admins; non-owner tournament ADMIN gets 403.
+    const adminMgmt = createTournamentAdminHandlers({
+      database,
+      authenticateRead: authService.authenticateRead,
+      authenticateMutation: authService.authenticateMutation,
+      now: () => NOW,
+      environment: envWithOwner,
+    });
+
+    const nonOwnerAdd = await adminMgmt.addAdmin(
+      otherAdmin.mutate("POST", "/api/tournaments/admins", {
+        tournamentId: existingTournament.id,
+        email: "teacher@example.com",
+      })
+    );
+    assert.equal(nonOwnerAdd.status, 403);
+
+    const ownerAdd = await adminMgmt.addAdmin(
+      owner.mutate("POST", "/api/tournaments/admins", {
+        tournamentId: created.id,
+        email: "teacher@example.com",
+      })
+    );
+    assert.equal(ownerAdd.status, 200);
+    const addedBody = (await ownerAdd.json()) as {
+      admins: Array<{ userId: string; displayEmail: string; isSelf: boolean }>;
+    };
+    const teacherEntry = addedBody.admins.find(
+      (a) => a.displayEmail === "teacher@example.com"
+    );
+    assert.ok(teacherEntry);
+
+    // Cannot remove self.
+    const removeSelf = await adminMgmt.removeAdmin(
+      new Request(`${ORIGIN}/api/tournaments/admins`, {
+        method: "DELETE",
+        headers: owner.mutate("POST", "/api/tournaments/admins", {}).headers,
+        body: JSON.stringify({
+          tournamentId: created.id,
+          userId: ownerUser.id,
+        }),
+      })
+    );
+    assert.equal(removeSelf.status, 409);
+
+    // Can remove teacher Admin.
+    const removeTeacher = await adminMgmt.removeAdmin(
+      new Request(`${ORIGIN}/api/tournaments/admins`, {
+        method: "DELETE",
+        headers: owner.mutate("POST", "/api/tournaments/admins", {}).headers,
+        body: JSON.stringify({
+          tournamentId: created.id,
+          userId: teacherEntry.userId,
+        }),
+      })
+    );
+    assert.equal(removeTeacher.status, 200);
+    const afterRemove = (await removeTeacher.json()) as {
+      admins: Array<{ displayEmail: string }>;
+    };
+    assert.equal(
+      afterRemove.admins.some((a) => a.displayEmail === "teacher@example.com"),
+      false
+    );
   } finally {
     await database.$disconnect();
     temporary.cleanup();

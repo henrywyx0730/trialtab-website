@@ -12,6 +12,18 @@
 ### 规划中
 - 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
 
+## [0.7.4] - 2026-11-30
+
+新增 Admin 散队拖拽换组、微信号一键复制，以及仅限平台 Owner 的单场赛事协办 Admin 授权管理（零数据库迁移）。
+
+### 新增
+- **散队拖拽换组（`/registrations`）**：Admin 在查看自动分组的散装（Free Agent）队伍时，可直接将任意选手拖拽到另一支散队卡片，或使用卡片内的快捷下拉菜单移动；支持 `+ New Empty Team` 新建空散队与 `Reset to Auto Grouping` 一键恢复自动分组。首次手动调整会冻结所有现有散队快照，避免微调 1 名选手导致其他队伍重新洗牌；Excel 导出（`.xlsx`）与 **Sync to Official Teams & Lock** 均严格遵循手动调整结果。
+- **微信号一键复制（`/registrations`）**：在 All Submissions 列表中每个 `WeChat:` 编号旁新增 **Copy**（复制后显示 `Copied ✓`）按钮，方便老师实时查看报名后台并添加选手微信。
+- **单场赛事 Admin 权限管理（`/` 与 `/api/tournaments/admins`）**：仅限平台 Owner（`TRIALTAB_PLATFORM_ADMIN_EMAILS`）在首页「Your tournaments」每张赛事卡片上点击 **Admins**，按邮箱添加或移除该场赛事的协办 `ADMIN`（禁止移除自己）；若邮箱尚未注册，系统会自动建号并预验证邮箱，受邀老师直接通过 `/login` 登录即可实时管理该赛事的 `/registrations` 等页面，但无法新建其他赛事。
+
+### 变更
+- 公开报名页（`/register/[slug]`）英语能力下拉菜单默认置空为 `—`（必填），并将证书姓名字段文案精简为 `证书姓名（拼音或英文）*`。
+
 ## [0.7.3] - 2026-11-30
 
 对齐组委会报名表必填字段、隐藏公开页分队规则说明，并在 Admin 报名管理页新增 Excel（`.xlsx`）导出。
