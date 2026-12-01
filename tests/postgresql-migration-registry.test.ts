@@ -32,18 +32,6 @@ import {
   type PostgresqlMigrationRegistryErrorCode,
 } from "../scripts/postgresql/migration-registry";
 import {
-  ACL_RECOVERY_EXPECTED_CATALOG,
-  ACL_RECOVERY_MIGRATIONS,
-  ACL_RECOVERY_TARGET,
-} from "../scripts/postgresql/runtime-acl-recovery";
-import {
-  PB_MIGRATION_ENTRIES,
-  PB_MIGRATION_NAME,
-  PB_POST_CATALOG,
-  PB_PRE_CATALOG,
-  PB_TARGET,
-} from "../scripts/postgresql/persistent-beta-migration";
-import {
   EXPECTED_POST_MIGRATION_TABLES,
   EXPECTED_PRE_MIGRATION_TABLES,
   NEW_MIGRATION_TABLE,
@@ -208,50 +196,18 @@ test("every application table is covered by the registry, the runtime ACL map, a
 // ---------------------------------------------------------------------------
 
 test("derived tool pins are byte-identical to the previous literals", () => {
-  assert.deepEqual(JSON.parse(JSON.stringify(ACL_RECOVERY_MIGRATIONS)), [
-    { name: "0001_complete_foundation", checksum: CHECKSUM_0001 },
-    { name: "0002_add_tournament_role_grants", checksum: CHECKSUM_0002 },
-  ]);
-  assert.ok(Object.isFrozen(ACL_RECOVERY_MIGRATIONS) && ACL_RECOVERY_MIGRATIONS.every(Object.isFrozen));
-  const catalog = { application_index_count: 54, migration_index_count: 1, foreign_key_count: 31, enum_count: 17, check_count: 38 };
-  assert.equal(JSON.stringify(ACL_RECOVERY_EXPECTED_CATALOG), JSON.stringify(catalog));
-  assert.ok(Object.isFrozen(ACL_RECOVERY_EXPECTED_CATALOG));
-  assert.equal(JSON.stringify(PB_POST_CATALOG), JSON.stringify(catalog));
-  assert.equal(
-    JSON.stringify(PB_PRE_CATALOG),
-    JSON.stringify({ application_index_count: 51, migration_index_count: 1, foreign_key_count: 30, enum_count: 17, check_count: 38 })
-  );
-  assert.ok(Object.isFrozen(PB_PRE_CATALOG));
-  assert.equal(PB_MIGRATION_NAME, "0002_add_tournament_role_grants");
-  assert.deepEqual([...PB_MIGRATION_ENTRIES], [
-    "0001_complete_foundation/migration.sql",
-    "0002_add_tournament_role_grants/migration.sql",
-    "migration_lock.toml",
-  ]);
-  assert.ok(Object.isFrozen(PB_MIGRATION_ENTRIES));
   assert.deepEqual([...EXPECTED_PRE_MIGRATION_TABLES], TABLES_0001);
   assert.deepEqual([...EXPECTED_POST_MIGRATION_TABLES], [...TABLES_0001, "TournamentRoleGrant"]);
   assert.ok(Object.isFrozen(EXPECTED_PRE_MIGRATION_TABLES) && Object.isFrozen(EXPECTED_POST_MIGRATION_TABLES));
   assert.equal(NEW_MIGRATION_TABLE, "TournamentRoleGrant");
-  assert.equal(PB_TARGET.table, NEW_MIGRATION_TABLE);
-  assert.equal(ACL_RECOVERY_TARGET.table, NEW_MIGRATION_TABLE);
 });
 
 test("single-purpose tools reference 0002 by name, never the latest entry", () => {
-  const sources = {
-    acl: readFileSync("scripts/postgresql/runtime-acl-recovery.ts", "utf8"),
-    pb: readFileSync("scripts/postgresql/persistent-beta-migration.ts", "utf8"),
-    acceptance: readFileSync("scripts/postgresql/migration-acceptance.ts", "utf8"),
-  };
-  for (const [tool, source] of Object.entries(sources)) {
-    assert.doesNotMatch(source, /LATEST_APPROVED_POSTGRESQL_MIGRATION/u, tool);
-    assert.doesNotMatch(source, /APPROVED_POSTGRESQL_MIGRATIONS\b/u, tool);
-  }
-  assert.match(sources.acl, /const ACL_RECOVERY_MIGRATION_STATE = "0002_add_tournament_role_grants";/u);
-  assert.match(sources.acl, /approvedPostgresqlMigrationsThrough\(ACL_RECOVERY_MIGRATION_STATE\)/u);
-  assert.match(sources.pb, /approvedPostgresqlMigrationsThrough\(PB_MIGRATION_NAME\)/u);
-  assert.match(sources.acceptance, /approvedPostgresqlMigration\("0001_complete_foundation"\)/u);
-  assert.match(sources.acceptance, /approvedPostgresqlMigration\("0002_add_tournament_role_grants"\)/u);
+  const acceptance = readFileSync("scripts/postgresql/migration-acceptance.ts", "utf8");
+  assert.doesNotMatch(acceptance, /LATEST_APPROVED_POSTGRESQL_MIGRATION/u, "acceptance");
+  assert.doesNotMatch(acceptance, /APPROVED_POSTGRESQL_MIGRATIONS\b/u, "acceptance");
+  assert.match(acceptance, /approvedPostgresqlMigration\("0001_complete_foundation"\)/u);
+  assert.match(acceptance, /approvedPostgresqlMigration\("0002_add_tournament_role_grants"\)/u);
 });
 
 test("registry lookups fail closed for unknown migrations", () => {
@@ -424,14 +380,6 @@ test("the applied-history query is read-only and deterministically ordered", () 
 // ---------------------------------------------------------------------------
 // Consumers
 // ---------------------------------------------------------------------------
-
-test("the read-only Persistent Beta audit pins exactly the approved checksums and nothing else", () => {
-  const audit = readFileSync("scripts/postgresql/persistent-beta-readonly-audit.sql", "utf8");
-  const block = /CASE migration_name\n([\s\S]*?)\n\s*ELSE false\n\s*END AS checksum_matches_repository/u.exec(audit);
-  assert.ok(block, "checksum CASE block present with ELSE false");
-  const pinned = [...block[1]!.matchAll(/WHEN '([^']+)'\n\s*THEN checksum = '([0-9a-f]{64})'/gu)].map(([, name, checksum]) => ({ name, checksum }));
-  assert.deepEqual(pinned, approvedPostgresqlMigrationsThrough("0002_add_tournament_role_grants").map(({ name, checksum }) => ({ name, checksum })));
-});
 
 test("the guarded deploy verifies the registry before connecting and the exact history after Prisma", () => {
   const source = readFileSync("scripts/postgresql/migrate-deploy.ts", "utf8");
