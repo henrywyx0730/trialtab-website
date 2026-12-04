@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
@@ -272,4 +273,12 @@ test("All Loss mutation and conflicts remain bounded", async () => {
     ),
     { kind: "CONFLICT", error: "CONCURRENT_MODIFICATION" }
   );
+});
+
+test("Paper Ballot Entry never claims an unconfirmed save failed and explains a repeated entry", () => {
+  const source = readFileSync("app/ballots/page.tsx", "utf8");
+  assert.doesNotMatch(source, /No success was recorded/);
+  assert.match(source, /could not confirm whether this ballot was saved/);
+  assert.match(source, /Check Ballot Review/);
+  assert.match(source, /result\.error === "DUPLICATE_JUDGE_BALLOT"/);
 });

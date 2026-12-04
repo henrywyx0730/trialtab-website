@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
@@ -241,6 +241,10 @@ export default function ChampionshipPage() {
   const [ballotCount, setBallotCount] = useState(1);
   const [ballotForms, setBallotForms] = useState<BallotForm[]>([]);
   const [message, setMessage] = useState("");
+  // One championship ballot save at a time: a second click before the first
+  // response would otherwise store a second, undeletable ballot.
+  const [savingBallotIndex, setSavingBallotIndex] = useState<number | null>(null);
+  const savingBallotRef = useRef(false);
 
   const selectedTournament = useMemo(
     () => tournaments.find((tournament) => tournament.id === selectedTournamentId),
@@ -485,34 +489,45 @@ export default function ChampionshipPage() {
       return;
     }
 
+    if (savingBallotRef.current) return;
+    savingBallotRef.current = true;
+    setSavingBallotIndex(index);
     setMessage("");
 
-    const res = await authenticatedMutationFetch("/api/championship", {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        pairingId: pairing.id,
-        ballotId: form.ballotId,
-        expectedRevisionNumber: form.revisionNumber,
-        reason: form.ballotId ? form.correctionReason : undefined,
-        judgeName: form.judgeName,
-        scores: form.scores.map((score) => ({
-          side: score.side,
-          category: score.category,
-          slot: score.slot,
-          value: Number(score.value),
-        })),
-      }),
-    });
-    const data = await res.json();
+    try {
+      const res = await authenticatedMutationFetch("/api/championship", {
+        method: "PUT",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          pairingId: pairing.id,
+          ballotId: form.ballotId,
+          expectedRevisionNumber: form.revisionNumber,
+          reason: form.ballotId ? form.correctionReason : undefined,
+          judgeName: form.judgeName,
+          scores: form.scores.map((score) => ({
+            side: score.side,
+            category: score.category,
+            slot: score.slot,
+            value: Number(score.value),
+          })),
+        }),
+      });
+      const data = await res.json().catch(() => null);
 
-    if (res.ok) {
-      syncChampionshipState(data);
-      setMessage(`Saved championship ballot ${index + 1}.`);
-    } else {
-      setMessage(championshipErrorMessage(data.error, "SAVE_BALLOT", res.status));
+      if (res.ok && data) {
+        syncChampionshipState(data);
+        setMessage(`Saved championship ballot ${index + 1}.`);
+      } else {
+        setMessage(championshipErrorMessage(data?.error, "SAVE_BALLOT", res.status));
+      }
+    } catch {
+      // The request may have reached the server; never claim it did not.
+      setMessage(championshipErrorMessage(undefined, "SAVE_BALLOT"));
+    } finally {
+      savingBallotRef.current = false;
+      setSavingBallotIndex(null);
     }
   }
 
@@ -799,9 +814,10 @@ export default function ChampionshipPage() {
                   <button
                     type="button"
                     onClick={() => saveBallot(index)}
-                    className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd]"
+                    disabled={savingBallotIndex !== null}
+                    className="inline-flex min-h-11 items-center justify-center rounded-md border border-black bg-white px-4 py-2 text-sm font-semibold text-black hover:bg-neutral-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] disabled:cursor-not-allowed disabled:border-neutral-300 disabled:text-neutral-400 disabled:hover:bg-white"
                   >
-                    Save Championship Ballot
+                    {savingBallotIndex === index ? "Saving…" : "Save Championship Ballot"}
                   </button>
                 </div>
               </div>
