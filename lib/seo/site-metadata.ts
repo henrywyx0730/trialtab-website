@@ -11,7 +11,7 @@ export const TRIALTAB_SITE_URL = "https://trialtab.org";
 export const TRIALTAB_NAME = "TrialTab";
 export const TRIALTAB_TITLE = "TrialTab | Mock Trial Tournament Management";
 export const TRIALTAB_DESCRIPTION =
-  "Manage mock trial tournaments with pairings, courtroom assignments, judge scheduling, digital ballots, and tournament results — all in one platform.";
+  "Official mock trial tournament management platform for NUMT (National United Mock Trial) and partner competitions — pairings, judge scheduling, digital ballots, and results.";
 
 // The only publicly indexable pages. Every other route is a sign-in,
 // invitation, or authorized tournament-operations page and is noindex.

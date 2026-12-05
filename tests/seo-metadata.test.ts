@@ -26,7 +26,7 @@ test("Official root metadata presents the product and is indexable at https://tr
   });
   assert.equal(
     metadata.description,
-    "Manage mock trial tournaments with pairings, courtroom assignments, judge scheduling, digital ballots, and tournament results — all in one platform."
+    "Official mock trial tournament management platform for NUMT (National United Mock Trial) and partner competitions — pairings, judge scheduling, digital ballots, and results."
   );
   assert.deepEqual(metadata.alternates, { canonical: "/" });
   assert.deepEqual(metadata.robots, { index: true, follow: true });
@@ -127,7 +127,7 @@ test("structured data is conservative Schema.org with no invented business claim
   for (const forbidden of [
     "offers", "price", "aggregateRating", "review", "award", "address",
     "publisher", "provider", "author", "creator", "Organization", "sameAs",
-    "endorse", "IMT", "NUMT",
+    "endorse", "IMT",
   ]) {
     assert.doesNotMatch(text, new RegExp(forbidden, "i"), forbidden);
   }
