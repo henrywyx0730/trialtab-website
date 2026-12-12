@@ -16,6 +16,11 @@ import AutoSizeTextarea from "@/components/auto-size-textarea";
 import BallotSubmittedConfirmation from "@/components/ballot-submitted-confirmation";
 import CaseSideMark from "@/components/case-side-mark";
 import JudgeAvailabilityConflicts from "@/components/judge-availability-conflicts";
+import {
+  JudgeBallotMobileNav,
+  JudgeBallotSidebarNav,
+  useBallotNavState,
+} from "@/components/judge-ballot-nav";
 import JudgeBallotFeedbackRecord from "@/components/judge-ballot-print-record";
 import JudgeFeedbackExportControls from "@/components/judge-feedback-export-controls";
 import TrialTabBrand from "@/components/trialtab-brand";
@@ -249,6 +254,11 @@ export default function JudgePortal() {
   const preview = useMemo(
     () => calculateBallotPreview(scoreFields),
     [scoreFields]
+  );
+  const ballotNav = useBallotNavState(
+    selectedTournament?.format ?? "4v4",
+    scoreFields,
+    awardFields
   );
   // Participant-facing feedback export choices belong to one open Ballot; any
   // other Ballot starts with no recipient and General Comments included.
@@ -1334,7 +1344,19 @@ export default function JudgePortal() {
             >
               <span aria-hidden="true">←</span> Back to Judge Portal
             </button>
-                  <form onSubmit={saveDraft} className="space-y-8" data-confidential-scoring="">
+                  <form onSubmit={saveDraft} className="space-y-6" data-confidential-scoring="">
+                    <JudgeBallotMobileNav
+                      items={ballotNav.items}
+                      scoredCount={ballotNav.scoredCount}
+                      totalScores={ballotNav.totalScores}
+                      activeId={ballotNav.activeId}
+                      prosecutionTotal={preview.prosecutionTotal}
+                      defenseTotal={preview.defenseTotal}
+                      differential={preview.differential}
+                      onSelect={ballotNav.setActiveId}
+                    />
+                    <div className="lg:grid lg:grid-cols-[minmax(0,1fr)_14rem] lg:items-start lg:gap-10">
+                      <div className="min-w-0 space-y-8">
                     <BallotHeading
                       entry={selectedEntry}
                       requestState={requestState}
@@ -1392,7 +1414,8 @@ export default function JudgePortal() {
                     />
 
                     <section
-                      className="border-t-4 border-neutral-300 pt-4"
+                      id="judge-section-general-comments"
+                      className="scroll-mt-20 border-t-4 border-neutral-300 pt-4 lg:scroll-mt-6"
                       data-trial-section="general-comments"
                       aria-labelledby="judge-comments-heading"
                     >
@@ -1410,7 +1433,10 @@ export default function JudgePortal() {
                       />
                     </section>
 
-                    <section className="border-t border-black bg-white py-4">
+                    <section
+                      id="judge-section-submit"
+                      className="scroll-mt-20 border-t border-black bg-white py-4 lg:scroll-mt-6"
+                    >
                       <div className="flex flex-col gap-4 xl:flex-row xl:items-center xl:justify-between">
                         <div>
                           <p className="font-semibold">{resultLabel(preview)}</p>
@@ -1470,6 +1496,22 @@ export default function JudgePortal() {
                         )}
                       </div>
                     </section>
+                      </div>
+                      <JudgeBallotSidebarNav
+                        items={ballotNav.items}
+                        scoredCount={ballotNav.scoredCount}
+                        totalScores={ballotNav.totalScores}
+                        activeId={ballotNav.activeId}
+                        prosecutionTotal={preview.prosecutionTotal}
+                        defenseTotal={preview.defenseTotal}
+                        differential={preview.differential}
+                        dirty={dirty}
+                        editable={editable}
+                        saving={requestState === "SAVING"}
+                        disabled={requestState !== "IDLE"}
+                        onSelect={ballotNav.setActiveId}
+                      />
+                    </div>
                   </form>
           </section>
         ) : selectedTournament ? (
@@ -1766,9 +1808,62 @@ function TrialSequenceScoreSheet(props: Readonly<{
       />
     ) : null;
   };
+  const sections = trialSequenceSections(props.format);
+  const openingSections = sections.filter((section) => section.phase === "opening");
+  const caseSections = sections.filter((section) => section.phase === "case_in_chief");
+  const closingSections = sections.filter((section) => section.phase === "closing");
+
+  const renderSpeechSection = (section: (typeof sections)[number]) => {
+    const side = caseSideLabel(section.side);
+    const team = section.side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam;
+    const headingId = `judge-section-${section.id.replace(":", "-")}`;
+    return (
+      <section
+        key={section.id}
+        aria-labelledby={headingId}
+        data-trial-section={section.id}
+        className={`min-w-0 border-t-4 pt-4 ${
+          section.side === "P" ? "border-black" : "border-[#0727bd]"
+        }`}
+      >
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+          <h2 id={headingId} className="text-lg font-semibold leading-snug">
+            <span className={section.side === "P" ? "text-black" : "text-[#0727bd]"}>
+              {side.full}
+            </span>
+            {" "}
+            <span className="text-neutral-400">—</span>
+            {" "}
+            {section.title}
+          </h2>
+          <p className="text-sm text-neutral-700">{teamLabel(team)}</p>
+        </div>
+        <div className="mt-4">{section.keys.map((key) => scoreInput(key))}</div>
+        {section.phase === "closing" ? (
+          <p
+            className="mt-4 flex items-baseline justify-end gap-3 border-t border-neutral-200 pt-3"
+            data-side-total={section.side}
+          >
+            <span className="text-sm font-medium text-neutral-600">
+              {side.full} total
+            </span>
+            <strong className="text-2xl tabular-nums">{props.totals[section.side]}</strong>
+          </p>
+        ) : null}
+      </section>
+    );
+  };
+
   return (
     <div className="space-y-8" data-trial-sequence="">
-      {trialSequenceSections(props.format).map((section) => {
+      <div
+        id="judge-section-openings"
+        className="grid scroll-mt-20 gap-6 md:grid-cols-2 lg:scroll-mt-6"
+      >
+        {openingSections.map(renderSpeechSection)}
+      </div>
+
+      {caseSections.map((section) => {
         const side = caseSideLabel(section.side);
         const team = section.side === "P" ? pairing.prosecutionTeam : pairing.defenseTeam;
         const headingId = `judge-section-${section.id.replace(":", "-")}`;
@@ -1793,42 +1888,35 @@ function TrialSequenceScoreSheet(props: Readonly<{
               </h2>
               <p className="text-sm text-neutral-700">{teamLabel(team)}</p>
             </div>
-            {section.phase === "case_in_chief" ? (
-              <div className="mt-4 space-y-6">
-                {section.witnesses.map((witness) => (
-                  <fieldset
-                    key={witness.slot}
-                    data-witness-block={`${section.side}:${witness.slot}`}
-                    className="min-w-0 border-t border-neutral-200 pt-4"
-                  >
-                    <legend className="float-left mb-3 w-full text-base font-semibold text-black">
-                      <span className="sr-only">{side.name} </span>
-                      Witness {witness.slot}
-                    </legend>
-                    {/* Row 1 is the direct examination, row 2 the cross. */}
-                    <div className="clear-both grid gap-x-6 gap-y-5 md:grid-cols-2">
-                      {witness.keys.map((key) => scoreInput(key, section.side))}
-                    </div>
-                  </fieldset>
-                ))}
-              </div>
-            ) : (
-              <div className="mt-4">{section.keys.map((key) => scoreInput(key, undefined, "row"))}</div>
-            )}
-            {section.phase === "closing" ? (
-              <p
-                className="mt-4 flex items-baseline justify-end gap-3 border-t border-neutral-200 pt-3"
-                data-side-total={section.side}
-              >
-                <span className="text-sm font-medium text-neutral-600">
-                  {side.full} total
-                </span>
-                <strong className="text-2xl tabular-nums">{props.totals[section.side]}</strong>
-              </p>
-            ) : null}
+            <div className="mt-4 space-y-6">
+              {section.witnesses.map((witness) => (
+                <fieldset
+                  key={witness.slot}
+                  id={`judge-witness-${section.side}-${witness.slot}`}
+                  data-witness-block={`${section.side}:${witness.slot}`}
+                  className="min-w-0 scroll-mt-20 border-t border-neutral-200 pt-4 lg:scroll-mt-6"
+                >
+                  <legend className="float-left mb-3 w-full text-base font-semibold text-black">
+                    <span className="sr-only">{side.name} </span>
+                    Witness {witness.slot}
+                  </legend>
+                  {/* Row 1 is the direct examination, row 2 the cross. */}
+                  <div className="clear-both grid gap-x-6 gap-y-5 md:grid-cols-2">
+                    {witness.keys.map((key) => scoreInput(key, section.side))}
+                  </div>
+                </fieldset>
+              ))}
+            </div>
           </section>
         );
       })}
+
+      <div
+        id="judge-section-closings"
+        className="grid scroll-mt-20 gap-6 md:grid-cols-2 lg:scroll-mt-6"
+      >
+        {closingSections.map(renderSpeechSection)}
+      </div>
     </div>
   );
 }
@@ -2091,7 +2179,11 @@ function AwardSection(props: Readonly<{
   // members falls back to a typed name, which still needs its side.
   const pickFromMembers = props.pairing.teamMembers.length > 0;
   return (
-    <section className="border-t-4 border-neutral-300 pt-4" data-trial-section="awards">
+    <section
+      id="judge-section-awards"
+      className="scroll-mt-20 border-t-4 border-neutral-300 pt-4 lg:scroll-mt-6"
+      data-trial-section="awards"
+    >
       <h2 className="text-lg font-semibold leading-snug">Individual Awards</h2>
       <p className="mt-1 text-sm text-neutral-700">
         Optional. Enter up to four ranked attorneys and four ranked witnesses.
