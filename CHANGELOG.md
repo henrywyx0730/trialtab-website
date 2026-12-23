@@ -12,6 +12,26 @@
 ### 规划中
 - 春季第二版测试（Spring Beta 2）赛期实测反馈与优化。
 
+## [0.7.5] - 2026-12-23
+
+新增 Team Portal（选手赛前自助填 Round Roster）、Admin 队伍账号授权、Sync 自动开通队长权限、Standings Case Balance 面板、Judge Portal 右侧吸顶 Ballot 导航，以及仓库瘦身与 CI 绿灯修复（零数据库迁移）。
+
+### 新增
+- **Team Portal 赛前自助填 Round Roster（`/team` 与 `/api/rosters`）**：完全重写旧版 `/team` 页面，改为现代 Session 鉴权；队长/选手登录后可按轮次切换查看己方 side（`P`/`D`）、房间与对手，并自助填写 Opening、Closing、Witnesses、Directing & Crossing Attorneys（支持 `4v4` / `6v6` 与 `ETag` 并发保护）。保存后直接写入 `RoundRoleAssignment`，Judge 打开 Ballot 时自动预填选手名字。
+- **Admin 队伍账号授权（`/teams` 与 `/api/teams/access`）**：每支队伍行新增 **Team Access** 展开面板，支持 Admin 按邮箱为队伍绑定/移除 `PARTICIPANT` 账号（未注册邮箱自动建号并预验证，禁止同一账号在同一赛事绑定多支队伍）。
+- **报名 Sync 自动开通整队队长权限（`/api/registrations/sync`）**：执行 **Sync to Official Teams & Lock** 时，自动为每支 `FULL_TEAM` 的首位成员（**队长（联系人）**）开通对应 `Team` 的 Team Portal 权限。
+- **Case Balance / Side Balance 面板（`/standings` 与 `/api/standings`）**：在 Standings 页面新增仅 Admin/Staff 可见的 **Case Balance** 面板，支持 **Ballots** 与 **Trials** 双视角切换，按轮次及全赛统计 `P wins`、`Ties`、`D wins` 与 `Avg. PD`（自动排除草稿、重开、All Loss 与 Championship）。
+- **Judge Portal 右侧吸顶 Ballot 导航（`/judge`）**：新增 `JudgeBallotNav`（桌面端右侧 `sticky` 目录含打分进度条、完成计数、`IntersectionObserver` 滚动高亮、实时 `P / D` 总分与快捷 **Save Draft**；移动端自动切换为顶部横向条），并将 **Openings** 与 **Closings** 调整为桌面端左右两栏（左 `P` 右 `D`）。
+
+### 变更
+- **公开报名页文案调整（`/register/[slug]`）**：整队报名首张卡片标题改为 **队长（联系人）**，后续队员从 **队员 1**、**队员 2** 依次编号。
+- **SEO 描述更新（`lib/seo/site-metadata.ts`）**：在站点简介与结构化数据中明确标注 `NUMT (National United Mock Trial)` 与合作赛事，避免与同名站点混淆。
+
+### 优化与清理
+- 拆分 `app/registrations/page.tsx`（1,451 → 597 行）与 `lib/registration/registration-service.ts`（1,246 → 342 行）为高内聚子模块。
+- 移除已退役的 Railway/Docker/Litestream 部署文件与秋季一次性 PostgreSQL Beta 迁移/ACL 抢修脚本（净删 11,703 行），全量 CI 耗时从 11m 32s 降至 8m 8s。
+- 修复 4 处积压的 CI 测试断言与装饰性 `uppercase` eyebrow 样式，恢复全量 CI 绿灯。
+
 ## [0.7.4] - 2026-11-30
 
 新增 Admin 散队拖拽换组、微信号一键复制，以及仅限平台 Owner 的单场赛事协办 Admin 授权管理（零数据库迁移）。
