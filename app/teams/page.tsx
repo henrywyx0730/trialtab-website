@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import TeamAccessPanel from "@/components/team-access-panel";
 import TeamMemberImport from "@/components/team-member-import";
 import TeamRosterPanel from "@/components/team-roster-panel";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
@@ -138,6 +139,7 @@ export default function TeamsPage() {
   const teamRequestId = useRef(0);
   const [rosterState, setRosterState] = useState<RosterState>({ kind: "LOADING" });
   const [openRosterTeamId, setOpenRosterTeamId] = useState<string | null>(null);
+  const [openAccessTeamId, setOpenAccessTeamId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const rosterRequestId = useRef(0);
 
@@ -594,18 +596,33 @@ export default function TeamsPage() {
                               Members{" "}
                               <span className="font-normal text-neutral-600">· {team.members.length}</span>
                             </p>
-                            <button
-                              type="button"
-                              aria-expanded={openRosterTeamId === team.id}
-                              aria-controls={`team-roster-${team.id}`}
-                              aria-label={`${openRosterTeamId === team.id ? "Hide" : "Manage"} Team ${team.teamNumber} members`}
-                              onClick={() =>
-                                setOpenRosterTeamId((current) => (current === team.id ? null : team.id))
-                              }
-                              className="inline-flex min-h-11 items-center text-xs font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] md:min-h-0"
-                            >
-                              {openRosterTeamId === team.id ? "Hide" : "Manage"}
-                            </button>
+                            <div className="flex items-center gap-3">
+                              <button
+                                type="button"
+                                aria-expanded={openAccessTeamId === team.id}
+                                aria-controls={`team-access-${team.id}`}
+                                onClick={() =>
+                                  setOpenAccessTeamId((current) =>
+                                    current === team.id ? null : team.id
+                                  )
+                                }
+                                className="inline-flex min-h-11 items-center text-xs font-semibold text-neutral-700 underline decoration-transparent underline-offset-4 hover:text-black hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] md:min-h-0"
+                              >
+                                {openAccessTeamId === team.id ? "Hide access" : "Team Access"}
+                              </button>
+                              <button
+                                type="button"
+                                aria-expanded={openRosterTeamId === team.id}
+                                aria-controls={`team-roster-${team.id}`}
+                                aria-label={`${openRosterTeamId === team.id ? "Hide" : "Manage"} Team ${team.teamNumber} members`}
+                                onClick={() =>
+                                  setOpenRosterTeamId((current) => (current === team.id ? null : team.id))
+                                }
+                                className="inline-flex min-h-11 items-center text-xs font-semibold text-[#0727bd] underline decoration-transparent underline-offset-4 hover:decoration-current focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0727bd] md:min-h-0"
+                              >
+                                {openRosterTeamId === team.id ? "Hide" : "Manage"}
+                              </button>
+                            </div>
                           </div>
                           {team.members.length > 0 ? (
                             <p className="mt-2 text-sm leading-6 text-neutral-600">
@@ -625,6 +642,16 @@ export default function TeamsPage() {
                           {savingTeamId === team.id ? "Saving..." : "Save name"}
                         </button>
                       </form>
+                      {openAccessTeamId === team.id ? (
+                        <div id={`team-access-${team.id}`}>
+                          <TeamAccessPanel
+                            tournamentId={selectedTournament.id}
+                            teamId={team.id}
+                            teamNumber={team.teamNumber}
+                            onAccessLost={(kind) => setPageState({ kind })}
+                          />
+                        </div>
+                      ) : null}
                       {openRosterTeamId === team.id ? (
                         <div id={`team-roster-${team.id}`}>
                           {rosterState.kind === "READY" &&

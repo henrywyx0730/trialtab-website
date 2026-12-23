@@ -59,7 +59,10 @@ test("homepage destinations derive only from validated live membership roles", (
   );
   assert.deepEqual(
     homepageTournamentDestinations({ ...tournament, roles: ["PARTICIPANT"] }),
-    []
+    [{
+      href: "/team?tournamentId=tournament-a",
+      label: "Open Team Portal",
+    }]
   );
   assert.deepEqual(
     homepageTournamentDestinations({ ...tournament, roles: ["ADMIN", "JUDGE"] }),

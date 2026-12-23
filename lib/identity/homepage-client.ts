@@ -20,7 +20,7 @@ export type HomepageTournament = Readonly<{
 
 export type HomepageTournamentDestination = Readonly<{
   href: string;
-  label: "Manage tournament" | "Open Judge Portal";
+  label: "Manage tournament" | "Open Judge Portal" | "Open Team Portal";
 }>;
 
 export type HomepageLoadResult =
@@ -101,6 +101,12 @@ export function homepageTournamentDestinations(
     destinations.push({
       href: `/judge?tournamentId=${tournamentId}`,
       label: "Open Judge Portal",
+    });
+  }
+  if (tournament.roles.includes("PARTICIPANT")) {
+    destinations.push({
+      href: `/team?tournamentId=${tournamentId}`,
+      label: "Open Team Portal",
     });
   }
   return destinations;

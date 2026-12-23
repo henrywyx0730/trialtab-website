@@ -89,6 +89,11 @@ const apiInventory: Record<string, Readonly<Record<string, readonly Access[]>>> 
     POST: ["ADMIN"],
     PATCH: ["ADMIN"],
   },
+  "teams/access": {
+    GET: ["ADMIN"],
+    POST: ["ADMIN"],
+    DELETE: ["ADMIN"],
+  },
   tournaments: { GET: ["AUTHENTICATED"], POST: ["AUTHENTICATED"], PATCH: ["ADMIN"] },
   "tournaments/admins": { GET: ["ADMIN"], POST: ["ADMIN"], DELETE: ["ADMIN"] },
   "webhooks/resend": { POST: ["WEBHOOK"] },

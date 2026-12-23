@@ -238,6 +238,7 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
         }
 
         const policy = createAuthorizationPolicyService({ database: tx });
+        let participantTeamId: string | null = null;
         try {
           await policy.requireTournamentAdmin({
             userId: actor.userId,
@@ -249,20 +250,25 @@ export function createRosterMutationHandlers(dependencies: Dependencies) {
             error.code === "FORBIDDEN"
           ) {
             try {
-              await policy.requireTournamentMembership({
+              const participant = await policy.requireTournamentParticipant({
                 userId: actor.userId,
                 tournamentId: pairing.tournamentId,
               });
+              participantTeamId = participant.teamId;
             } catch {
               throw new AuthorizationError("RESOURCE_NOT_FOUND");
             }
+          } else {
+            throw error;
           }
-          throw error;
         }
 
         const expectedTeamId =
           side === "P" ? pairing.prosecutionId : pairing.defenseId;
         if (teamId !== expectedTeamId) reject("RESOURCE_NOT_FOUND");
+        if (participantTeamId !== null && participantTeamId !== teamId) {
+          reject("RESOURCE_NOT_FOUND");
+        }
 
         if (pairing.prosecutionId === pairing.defenseId) {
           reject("RESOURCE_NOT_FOUND");
