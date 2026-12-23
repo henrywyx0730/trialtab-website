@@ -37,13 +37,194 @@ type TeamAccessErrorCode =
   | "ALREADY_ASSIGNED_OTHER_TEAM"
   | "ACCESS_NOT_FOUND";
 
-class TeamAccessError extends Error {
+export class TeamAccessError extends Error {
   constructor(
     readonly code: TeamAccessErrorCode,
     readonly detail?: string
   ) {
     super(detail ?? code);
     this.name = "TeamAccessError";
+  }
+}
+
+export async function grantParticipantTeamAccessInTransaction(
+  tx: Prisma.TransactionClient,
+  input: Readonly<{
+    tournamentId: string;
+    teamId: string;
+    email: string;
+    displayName?: string | null;
+    now: Date;
+  }>
+) {
+  const { displayEmail, normalizedEmail } = normalizeAuthenticationEmail(
+    input.email
+  );
+  const optionalName =
+    typeof input.displayName === "string" && input.displayName.trim()
+      ? input.displayName.trim().slice(0, 120)
+      : null;
+
+  const team = await tx.team.findUnique({
+    where: { id: input.teamId },
+    select: { id: true, tournamentId: true, teamNumber: true },
+  });
+  if (!team || team.tournamentId !== input.tournamentId) {
+    reject("TEAM_NOT_FOUND");
+  }
+
+  const userEmail = await tx.userEmail.findUnique({
+    where: { normalizedEmail },
+    select: {
+      userId: true,
+      user: { select: { id: true, status: true } },
+    },
+  });
+
+  let userId: string;
+  if (userEmail) {
+    if (userEmail.user.status !== "ACTIVE") {
+      reject(
+        "ACCOUNT_DISABLED",
+        "This account is disabled and cannot be granted Team Portal access."
+      );
+    }
+    userId = userEmail.userId;
+  } else {
+    const createdUser = await tx.user.create({
+      data: { status: "ACTIVE" },
+      select: { id: true },
+    });
+    await tx.userEmail.create({
+      data: {
+        userId: createdUser.id,
+        displayEmail,
+        normalizedEmail,
+        isPrimary: true,
+        verifiedAt: input.now,
+      },
+    });
+    userId = createdUser.id;
+  }
+
+  const existingIdentity = await tx.tournamentIdentity.findFirst({
+    where: {
+      claimedByUserId: userId,
+      tournamentId: input.tournamentId,
+      type: "PARTICIPANT",
+    },
+    select: {
+      id: true,
+      teamMember: {
+        select: { teamId: true, team: { select: { teamNumber: true } } },
+      },
+    },
+  });
+
+  if (
+    existingIdentity &&
+    existingIdentity.teamMember?.teamId &&
+    existingIdentity.teamMember.teamId !== input.teamId
+  ) {
+    reject(
+      "ALREADY_ASSIGNED_OTHER_TEAM",
+      `This account already has Team Portal access for Team ${existingIdentity.teamMember.team.teamNumber}.`
+    );
+  }
+
+  const existingMembership = await tx.tournamentMembership.findUnique({
+    where: {
+      userId_tournamentId: { userId, tournamentId: input.tournamentId },
+    },
+    select: { id: true },
+  });
+
+  const membership =
+    existingMembership ??
+    (await tx.tournamentMembership.create({
+      data: { userId, tournamentId: input.tournamentId, role: "PARTICIPANT" },
+      select: { id: true },
+    }));
+
+  const existingGrant = await tx.tournamentRoleGrant.findUnique({
+    where: {
+      membershipId_role: {
+        membershipId: membership.id,
+        role: "PARTICIPANT",
+      },
+    },
+    select: { id: true },
+  });
+
+  if (!existingGrant) {
+    await tx.tournamentRoleGrant.create({
+      data: {
+        membershipId: membership.id,
+        role: "PARTICIPANT",
+      },
+    });
+  }
+
+  if (!existingIdentity) {
+    const teamMembers = await tx.teamMember.findMany({
+      where: { teamId: input.teamId },
+      select: {
+        id: true,
+        name: true,
+        tournamentIdentity: { select: { id: true, claimedByUserId: true } },
+      },
+      orderBy: { name: "asc" },
+    });
+
+    const unclaimedMembers = teamMembers.filter(
+      (member) =>
+        !member.tournamentIdentity || !member.tournamentIdentity.claimedByUserId
+    );
+    const matchedMember =
+      (optionalName
+        ? unclaimedMembers.find(
+            (member) => member.name.toLowerCase() === optionalName.toLowerCase()
+          )
+        : undefined) ?? unclaimedMembers[0];
+
+    let anchorMemberId: string;
+    let anchorIdentityId: string | null = null;
+    if (matchedMember) {
+      anchorMemberId = matchedMember.id;
+      anchorIdentityId = matchedMember.tournamentIdentity?.id ?? null;
+    } else {
+      const createdMember = await tx.teamMember.create({
+        data: {
+          teamId: input.teamId,
+          name: optionalName ?? displayEmail,
+          notes: "Team Portal account",
+        },
+        select: { id: true },
+      });
+      anchorMemberId = createdMember.id;
+    }
+
+    if (anchorIdentityId) {
+      await tx.tournamentIdentity.update({
+        where: { id: anchorIdentityId },
+        data: {
+          claimedByUserId: userId,
+          claimedAt: input.now,
+          contactEmail: displayEmail,
+        },
+      });
+    } else {
+      await tx.tournamentIdentity.create({
+        data: {
+          tournamentId: input.tournamentId,
+          type: "PARTICIPANT",
+          teamMemberId: anchorMemberId,
+          claimedByUserId: userId,
+          claimedAt: input.now,
+          contactEmail: displayEmail,
+        },
+      });
+    }
   }
 }
 
@@ -218,9 +399,6 @@ export function createTeamAccessHandlers(dependencies: Dependencies) {
       if (typeof input.email !== "string") {
         reject("INVALID_REQUEST", "Email is required.");
       }
-      const { displayEmail, normalizedEmail } = normalizeAuthenticationEmail(
-        input.email
-      );
       const optionalName =
         typeof input.displayName === "string" && input.displayName.trim()
           ? input.displayName.trim().slice(0, 120)
@@ -233,170 +411,13 @@ export function createTeamAccessHandlers(dependencies: Dependencies) {
             database: tx,
           }).requireTournamentAdmin({ userId: actor.userId, tournamentId });
 
-          const team = await tx.team.findUnique({
-            where: { id: teamId },
-            select: { id: true, tournamentId: true, teamNumber: true },
+          await grantParticipantTeamAccessInTransaction(tx, {
+            tournamentId,
+            teamId,
+            email: input.email as string,
+            displayName: optionalName,
+            now,
           });
-          if (!team || team.tournamentId !== tournamentId) {
-            reject("TEAM_NOT_FOUND");
-          }
-
-          let userEmail = await tx.userEmail.findUnique({
-            where: { normalizedEmail },
-            select: {
-              userId: true,
-              user: { select: { id: true, status: true } },
-            },
-          });
-
-          let userId: string;
-          if (userEmail) {
-            if (userEmail.user.status !== "ACTIVE") {
-              reject(
-                "ACCOUNT_DISABLED",
-                "This account is disabled and cannot be granted Team Portal access."
-              );
-            }
-            userId = userEmail.userId;
-          } else {
-            const createdUser = await tx.user.create({
-              data: { status: "ACTIVE" },
-              select: { id: true },
-            });
-            await tx.userEmail.create({
-              data: {
-                userId: createdUser.id,
-                displayEmail,
-                normalizedEmail,
-                isPrimary: true,
-                verifiedAt: now,
-              },
-            });
-            userId = createdUser.id;
-            userEmail = null;
-          }
-
-          const existingIdentity = await tx.tournamentIdentity.findFirst({
-            where: {
-              claimedByUserId: userId,
-              tournamentId,
-              type: "PARTICIPANT",
-            },
-            select: {
-              id: true,
-              teamMember: { select: { teamId: true, team: { select: { teamNumber: true } } } },
-            },
-          });
-
-          if (
-            existingIdentity &&
-            existingIdentity.teamMember?.teamId &&
-            existingIdentity.teamMember.teamId !== teamId
-          ) {
-            reject(
-              "ALREADY_ASSIGNED_OTHER_TEAM",
-              `This account already has Team Portal access for Team ${existingIdentity.teamMember.team.teamNumber}.`
-            );
-          }
-
-          const existingMembership = await tx.tournamentMembership.findUnique({
-            where: {
-              userId_tournamentId: { userId, tournamentId },
-            },
-            select: { id: true },
-          });
-
-          const membership =
-            existingMembership ??
-            (await tx.tournamentMembership.create({
-              data: { userId, tournamentId, role: "PARTICIPANT" },
-              select: { id: true },
-            }));
-
-          const existingGrant = await tx.tournamentRoleGrant.findUnique({
-            where: {
-              membershipId_role: {
-                membershipId: membership.id,
-                role: "PARTICIPANT",
-              },
-            },
-            select: { id: true },
-          });
-
-          if (!existingGrant) {
-            await tx.tournamentRoleGrant.create({
-              data: {
-                membershipId: membership.id,
-                role: "PARTICIPANT",
-              },
-            });
-          }
-
-          if (!existingIdentity) {
-            // Find an unclaimed member row on this team to anchor the identity,
-            // preferring a name match; create a lightweight captain record if needed.
-            const teamMembers = await tx.teamMember.findMany({
-              where: { teamId },
-              select: {
-                id: true,
-                name: true,
-                tournamentIdentity: { select: { id: true, claimedByUserId: true } },
-              },
-              orderBy: { name: "asc" },
-            });
-
-            const unclaimedMembers = teamMembers.filter(
-              (member) =>
-                !member.tournamentIdentity ||
-                !member.tournamentIdentity.claimedByUserId
-            );
-            const matchedMember =
-              (optionalName
-                ? unclaimedMembers.find(
-                    (member) =>
-                      member.name.toLowerCase() === optionalName.toLowerCase()
-                  )
-                : undefined) ?? unclaimedMembers[0];
-
-            let anchorMemberId: string;
-            let anchorIdentityId: string | null = null;
-            if (matchedMember) {
-              anchorMemberId = matchedMember.id;
-              anchorIdentityId = matchedMember.tournamentIdentity?.id ?? null;
-            } else {
-              const createdMember = await tx.teamMember.create({
-                data: {
-                  teamId,
-                  name: optionalName ?? displayEmail,
-                  notes: "Team Portal account",
-                },
-                select: { id: true },
-              });
-              anchorMemberId = createdMember.id;
-            }
-
-            if (anchorIdentityId) {
-              await tx.tournamentIdentity.update({
-                where: { id: anchorIdentityId },
-                data: {
-                  claimedByUserId: userId,
-                  claimedAt: now,
-                  contactEmail: displayEmail,
-                },
-              });
-            } else {
-              await tx.tournamentIdentity.create({
-                data: {
-                  tournamentId,
-                  type: "PARTICIPANT",
-                  teamMemberId: anchorMemberId,
-                  claimedByUserId: userId,
-                  claimedAt: now,
-                  contactEmail: displayEmail,
-                },
-              });
-            }
-          }
 
           return loadTeamAccessList(tx, tournamentId, teamId);
         }

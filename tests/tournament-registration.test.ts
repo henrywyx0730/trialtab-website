@@ -562,6 +562,15 @@ test("full lifecycle: captain submits whole team with all required teacher field
     assert.ok(team2);
     assert.equal(team2.name, null);
     assert.equal(team2.members.length, 5);
+    const team2CaptainIdentity = await fx.database.tournamentIdentity.findFirst({
+      where: {
+        tournamentId: tournament.id,
+        type: "PARTICIPANT",
+        claimedByUserId: { not: null },
+        teamMember: { teamId: team2.id },
+      },
+    });
+    assert.ok(team2CaptainIdentity, "Full Team captain should automatically get Team Portal access on sync");
     assert.ok(
       team2.members.some(
         (m) =>

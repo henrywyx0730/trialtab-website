@@ -1,5 +1,9 @@
 import type { PrismaClient } from "@/app/generated/prisma/client";
 import { createAuthorizationPolicyService } from "@/lib/authorization/authorization-policy";
+import {
+  grantParticipantTeamAccessInTransaction,
+  TeamAccessError,
+} from "@/lib/authorization/team-access";
 import { runSerializableTransactionWithRetry } from "@/lib/database/serializable-transaction";
 import { readBoundedJsonObject } from "@/lib/identity/authentication-http-security";
 
@@ -153,6 +157,9 @@ export function createRegistrationSyncHandler(dependencies: {
           }> = [];
           let syncedMemberCount = 0;
 
+          const now = dependencies.operationNow();
+          let grantedCaptainAccessCount = 0;
+
           // Teams are simply numbered (Team 1, Team 2, ...); no team names.
           const createOfficialTeam = async (
             members: readonly CodeBasedRegistrationRecord[],
@@ -177,6 +184,29 @@ export function createRegistrationSyncHandler(dependencies: {
               where: { id: { in: members.map((member) => member.id) } },
               data: { assignedTeamId: createdTeam.id },
             });
+
+            // Auto-grant Team Portal access to the Full Team captain (first member).
+            if (source === "FULL_TEAM" && members[0]) {
+              const captain = members[0];
+              try {
+                await grantParticipantTeamAccessInTransaction(tx, {
+                  tournamentId,
+                  teamId: createdTeam.id,
+                  email: captain.displayEmail,
+                  displayName: `${captain.englishName} (${captain.chineseName})`,
+                  now,
+                });
+                grantedCaptainAccessCount += 1;
+              } catch (error) {
+                if (
+                  !(error instanceof TeamAccessError) ||
+                  (error.code !== "ACCOUNT_DISABLED" &&
+                    error.code !== "ALREADY_ASSIGNED_OTHER_TEAM")
+                ) {
+                  throw error;
+                }
+              }
+            }
 
             createdTeams.push({
               id: createdTeam.id,
@@ -206,6 +236,7 @@ export function createRegistrationSyncHandler(dependencies: {
           return {
             syncedTeamCount: createdTeams.length,
             syncedMemberCount,
+            grantedCaptainAccessCount,
             createdTeams,
             state,
           };
