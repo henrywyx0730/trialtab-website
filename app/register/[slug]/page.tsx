@@ -138,8 +138,8 @@ function MemberFieldsCard({
         <h3 className="text-base font-semibold">
           {isFullTeam
             ? index === 0
-              ? "队员 1（队长 / 联系人）"
-              : `队员 ${index + 1}`
+              ? "队长（联系人）"
+              : `队员 ${index}`
             : "选手信息"}
         </h3>
         {canRemove ? (
