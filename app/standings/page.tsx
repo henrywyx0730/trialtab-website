@@ -3,10 +3,12 @@
 import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
+import CaseBalancePanel from "@/components/case-balance-panel";
 import TournamentOperationsShell from "@/components/tournament-operations-shell";
 import { useOperationsNavigation } from "@/components/trialtab-interface-context";
 import ReconciliationSnapshotExport from "@/components/reconciliation-snapshot-export";
 import { PUBLIC_TRIALTAB_APPLICATION_MODE } from "@/lib/application-mode";
+import type { CaseBalanceSummary } from "@/lib/standings/case-balance";
 import type {
   RankingFormulaMetadata,
   RankingFormulaVersion,
@@ -118,6 +120,7 @@ export default function StandingsPage() {
   const [selectedTournamentId, setSelectedTournamentId] = useState("");
   const [standings, setStandings] = useState<Standing[]>([]);
   const [formula, setFormula] = useState<RankingFormulaMetadata | null>(null);
+  const [caseBalance, setCaseBalance] = useState<CaseBalanceSummary | null>(null);
   const [message, setMessage] = useState("");
 
   const selectedTournament = useMemo(
@@ -164,6 +167,7 @@ export default function StandingsPage() {
     if (!selectedTournamentId) {
       setStandings([]);
       setFormula(null);
+      setCaseBalance(null);
       return;
     }
 
@@ -173,10 +177,12 @@ export default function StandingsPage() {
     if (response.ok) {
       setStandings(data.standings);
       setFormula(data.formula);
+      setCaseBalance(data.caseBalance ?? null);
       setMessage("Standings refreshed.");
     } else {
       setStandings([]);
       setFormula(null);
+      setCaseBalance(null);
       setMessage(data.error || "Failed to load standings");
     }
   }
@@ -194,10 +200,12 @@ export default function StandingsPage() {
       if (response.ok) {
         setStandings(data.standings);
         setFormula(data.formula);
+        setCaseBalance(data.caseBalance ?? null);
         setMessage("");
       } else {
         setStandings([]);
         setFormula(null);
+        setCaseBalance(null);
         setMessage(data.error || "Failed to load standings");
       }
     }
@@ -491,6 +499,8 @@ export default function StandingsPage() {
             </p>
           )}
         </section>
+
+        {caseBalance ? <CaseBalancePanel caseBalance={caseBalance} /> : null}
 
         {formula && (
           <section

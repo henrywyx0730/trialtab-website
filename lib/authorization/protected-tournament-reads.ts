@@ -5,6 +5,7 @@ import {
   UNSUPPORTED_RANKING_FORMULA_MESSAGE,
   UnsupportedRankingFormulaError,
 } from "@/lib/standings";
+import { calculateCaseBalance } from "@/lib/standings/case-balance";
 import { calculateTournamentStandings } from "@/lib/standings/service";
 import {
   OfficialScoringPolicyError,
@@ -172,6 +173,7 @@ export function createProtectedTournamentReadHandlers(options: {
         pairings: {
           select: {
             id: true,
+            roundNumber: true,
             prosecutionId: true,
             defenseId: true,
             prosecutionAllLossPenalty: true,
@@ -221,6 +223,10 @@ export function createProtectedTournamentReadHandlers(options: {
           (id) => opponentNumbers[id] ?? "?"
         ),
       })),
+      caseBalance: calculateCaseBalance({
+        rounds: tournament.rounds,
+        pairings: tournament.pairings,
+      }),
     };
   }
 
