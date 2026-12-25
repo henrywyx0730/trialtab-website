@@ -335,6 +335,11 @@ function MemberFieldsCard({
               placeholder="you@example.com"
               className="mt-1.5 min-h-11 w-full rounded-md border border-neutral-400 bg-white px-3 py-2 text-sm focus:border-[#0727bd] focus:outline-none focus:ring-2 focus:ring-[#0727bd]/20"
             />
+            {isFullTeam && index === 0 ? (
+              <span className="mt-1 block text-xs font-normal leading-5 text-neutral-600">
+                组队完成后，队长可使用此邮箱在 trialtab.org/login 接收登录验证码，进入 Team Portal 填报每轮 Role Assignment。
+              </span>
+            ) : null}
           </label>
         </div>
 
